@@ -2,9 +2,8 @@
 
 These outstanding documentation repairs follow the 2026-09-08 and 2026-09-10 audits,
 with a source review against `3b4dd665` on 2026-09-14.
-The backend, native-boundary, and component-guide entries below were rechecked
-at `e2dd8979` on 2026-11-05 and are unchanged at `c6c90588`.
-Completed repairs and migration histories have been removed from this work list.
+The component-guide entry below was rechecked at `e2dd8979` on 2026-11-05 and remains open; completed backend,
+native-boundary, and WASI repairs have been removed from this work list.
 The [reference ownership map](../references/README.md#rule-ownership) locates each canonical account;
 [CONTRIBUTING](../../CONTRIBUTING.md#maintain-documentation) defines the consolidation workflow.
 
@@ -45,42 +44,6 @@ not a missing positivity guarantee to add to the reference.
   Audit each section against its [reference owner](../references/README.md#rule-ownership),
   preserve implemented rationale there, and shorten the secondary account to orientation and links.
   Keep library recipes and component module maps in their local guides.
-
-## Execution backend and representation scope
-
-- [ ] **Stale four-backend sentences.** Two reference sentences still say the corresponding tests run
-  "on all four backends": the [C14 argument-lookup account](../references/compiler/src/builtins-and-foreign-calls.md)
-  at `compiler.md:3076` and [L14 foreign decoding](../references/language/src/foreign-interfaces.md#foreign-decoding)
-  at `language.md:2407`.
-  Commit `5e4f4e46` removed the abstract-machine Wasm backend,
-  and [CLI backend selection](../../cli/README.md#selecting-an-execution-backend) now names `interpreter`,
-  `exe` (AMD64), and `wasm-sps`.
-  The tests register exactly those three ([builtin.rs:82-103](../../lang/tests/tests/suite/builtin.rs)
-  and [ffi_examples.rs:165](../../lang/tests/tests/suite/ffi_examples.rs)).
-  Repair both sentences to say three backends and keep the existing test and specimen lists.
-- [x] **`--representation` scope.** Updated
-  in [C10 policy selection](../references/compiler/src/representation-and-scalar-regions.md#policy-selection)
-  so `--representation` matches `exe`, `wasm-sps`, `object`, `staticlib`, and `sharedlib` (while `zir` rejects it).
-  Remaining optional follow-up: add an end-to-end C-library or native-unit test observing the selected policy directly
-  in emitted code.
-
-## Native and host boundary accounts
-
-- [ ] **Bundled numeric decimal spelling.** [wasm-numeric.mjs:1](../../cli/wasm/wasm-numeric.mjs) calls
-  the decimal spelling "shared by the interpreter and native numeric builtins".
-  The file is a JavaScript re-implementation
-  of the [L13 Rust Display spelling](../references/language/src/primitives-and-capabilities.md) (`language.md:1824`),
-  imported by the [Node host](../../cli/wasm/wasm-host.mjs) at `wasm-host.mjs:3` and checked against Rust
-  by the [Wasm float-text parity test](../../lang/tests/tests/suite/wasm_float_text.rs) at `wasm_float_text.rs:62`;
-  the [execution runner](../../cli/src/execution.rs) bundles it for Wasm execution at `execution.rs:162`.
-  [C13 module and host ABI](../references/compiler/src/webassembly.md#module-and-host-abi) already treats the Node host
-  as a separate implementation.
-  Repair the comment to describe a cross-language copy checked by the parity test,
-  or share one table across the implementations; do not imply shared code.
-- [x] **Exported host-symbol prefix.** Retired when `zydeco-cranelift` replaced `zydeco-amd64`;
-  `cranelift-object` handles platform symbol mangling (leading underscore on Mach-O) automatically
-  from standard `extern "C"` exports in [`runtime/clif.rs`](../../runtime/clif.rs)
-  and [`CLIF_ENTRY_SYMBOL`](../../lang/machine/build.rs).
 
 ## Component and client accounts
 

@@ -13,7 +13,6 @@ as current behavior.
 
 | Proposal | Remaining work | Implemented starting point |
 | --- | --- | --- |
-| [Master architecture refactor](architecture-refactor.md) | Six-phase refactor across dense arenas, `zydeco-ir`, per-file Salsa frontend, shared `zydeco-host` (WASI), and `zydeco-cranelift` | [C1 architecture](../references/compiler/src/architecture.md) and the [reference ownership map](../references/README.md#rule-ownership) |
 | [Constructor-aware normalization](constructor-normalization.md) | Safe branch selection through aliases, trivial or unused payloads, and evaluated payload recovery | [Local reductions](../references/compiler/src/sps/normalization-and-demand.md#local-reductions) and [sharing](../references/compiler/src/sps/normalization-and-demand.md#sharing-and-discardability) |
 | [Join-point optimization](join-point-optimization.md) | Sharing-preserving case-of-case conversion, stack abstraction, and selective procedure expansion | [Second-class procedures](../references/compiler/src/sps/normalization-and-demand.md#second-class-procedures) and the short-circuit fixtures |
 | [Procedure environment sharing](procedure-environments.md) | Proven same-activation native entries without repeated capture transport | [Procedure labels](../references/compiler/src/closure-conversion.md#correspondence-with-sps_l) and [native preparation](../references/compiler/src/native-emission.md) |

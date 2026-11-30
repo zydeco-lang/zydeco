@@ -76,7 +76,7 @@ The [source argument library](../../../../lib/std/system/arguments.zy) supplies 
 These use the ordinary closure, activation, and collection protocols, including reuse and abandonment.
 The former native host closure and fixed host-root table have been removed.
 [Argument regressions](../../../../lib/tests/builtin/argument-contract.zy) exercise repeated forcing
-across collection, live captured `Float64` values, discarded tails, and invalid indices on all four backends.
+across collection, live captured `Float64` values, discarded tails, and invalid indices on all three backends.
 Source observations belong to [L13](../../language/src/primitives-and-capabilities.md).
 
 [HostIoRuntime](../../../../lang/host/src/io.rs) and OS entropy helpers

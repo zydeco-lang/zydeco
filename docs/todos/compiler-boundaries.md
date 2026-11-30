@@ -182,15 +182,15 @@ This difference is not reported.
 
 ## Unused non-query source lifecycle
 
-Observed at `e2dd8979` on 2026-11-05; unchanged at `c6c90588`.
+Observed at `e2dd8979` on 2026-11-05 and still present at `815a10bc`.
 [C3 query and checker ownership](../references/compiler/src/sessions-and-queries.md#query-and-checker-ownership)
 gives allocation-producing judgments producer queries with immutable outcomes
 and keeps the coarse source query as the single owner of the mutable checker pipeline.
 The checker also exposes a second source lifecycle:
-[driver.rs](../../lang/statics/src/check/driver.rs) defines `run_source` at line 76,
-`check_source` at line 124, and `check_source_outcome` at line 131.
+[driver.rs](../../lang/statics/src/check/driver.rs) defines `run_source` at line 191,
+`check_source` at line 212, and `check_source_outcome` at line 219.
 Those methods re-implement the orchestration
-that the [coarse source request](../../lang/statics/src/query/source.rs) performs at lines 152-190,
+that the [coarse source request](../../lang/statics/src/query/source.rs) performs at lines 113–152,
 including judgment execution, finalization, and static elaboration.
 The two entry points form a closed leaf: `check_source` calls `check_source_outcome`,
 which calls `run_source`, and no caller outside that trio exists in the tree.
@@ -204,9 +204,3 @@ while `run_source` returns early on that failure.
 - [ ] Confirm no external consumer depends on `Tycker::{run_source, check_source, check_source_outcome}`.
 - [ ] Remove the duplicate lifecycle or absorb it into the coarse query, keeping the rejected outcome
   and one orchestration point.
-
-## Host-call arity above the SysV register limit (resolved by Cranelift)
-
-Observed at `e2dd8979` on 2026-11-05; retired with `zydeco-assembly` and `zydeco-amd64`
-in favor of [`emit_host_call`](../../lang/cranelift/src/externs.rs), which passes C helper arguments
-through Cranelift signatures rather than a hardcoded register array.
