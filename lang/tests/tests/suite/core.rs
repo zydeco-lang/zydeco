@@ -68,6 +68,30 @@ mod normalization {
                 .collect::<Vec<_>>()
                 .join("\n")
         }
+        fn sps_source(body: &str) -> String {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("program.zy");
+            let std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/std");
+            let source = format!(
+                "param (/process; builtin) : @(import(\"{}\")) in\n\
+                 let (/numeric) = @(import(\"{}\")) in\n\
+                 begin\n\
+                 let int = numeric/int that\n\
+                 {body}\n\
+                 end\n",
+                std.join("builtin.zy").display(),
+                std.join("primitive/package.zy").display(),
+            );
+            std::fs::write(&path, source).unwrap();
+            CommandCompiler::default()
+                .lower(&path)
+                .unwrap_or_else(|error| panic!("inline fixture: {error}"))
+                .render_sps_low()
+                .lines()
+                .filter(|line| !line.starts_with("[function:"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
     }
 
     #[test]
@@ -93,31 +117,97 @@ mod normalization {
 
     #[test]
     fn local_reductions_preserve_shared_bodies_and_remove_dead_branch_dependencies() {
+        // Small shared helpers inline and constant-fold completely while dropping dead branches.
         let sps = Fixture::sps("local-normalization.zy");
-        // `shared` is called twice, so its body stays shared: one closed label, since the second
-        // call waits inside a continuation, and no closure package.
+        assert!(sps.contains("<extern:exit/1> arg(0) :: •"), "{sps}");
+        assert!(!sps.contains("pack-closure("), "{sps}");
+        assert!(!sps.contains("pack-continuation("), "{sps}");
+        assert!(!sps.contains("<extern:int_add/2>"), "{sps}");
+        assert!(!sps.contains("<extern:int_mul/2>"), "{sps}");
+
+        // Oversized shared helpers stay shared as a single closed label with zero closure packages.
+        let sps = Fixture::sps_source(
+            "let shared : Thk (Int -> Ret Int) = { fn x =>
+               do a <- ! int/add x 1;
+               do b <- ! int/add a x;
+               do c <- ! int/add b a;
+               do d <- ! int/add c b;
+               do e <- ! int/add d c;
+               do f <- ! int/add e d;
+               do g <- ! int/add f e;
+               ! int/add g f
+             } that
+             do first <- ! shared 1;
+             do second <- ! shared first;
+             ! process/exit second",
+        );
         assert_eq!(sps.matches("closed label ").count(), 1, "{sps}");
         assert_eq!(label_jumps(&sps), 2, "{sps}");
         assert!(!sps.contains("pack-closure("), "{sps}");
         assert!(!sps.contains("open-closure "), "{sps}");
-        assert_eq!(sps.matches("<primitive:int/add>").count(), 1, "{sps}");
-        assert!(!sps.contains("<extern:int_add/2>"), "{sps}");
-        assert_eq!(sps.matches("pack-continuation(").count(), 2, "{sps}");
-        assert!(!sps.contains("<extern:int_mul/2>"), "{sps}");
     }
 
     #[test]
     fn procedures_replace_shared_closures_and_share_their_frame_when_they_can() {
+        // Small non-recursive `dispatch.zy` inlines and folds completely.
         let sps = Fixture::sps("dispatch.zy");
-        assert_eq!(sps.matches("closed label ").count(), 1, "{sps}");
-        assert_eq!(label_jumps(&sps), 2, "{sps}");
-        assert!(!sps.contains("pack-closure("), "{sps}");
+        assert!(sps.contains("<extern:exit/1> arg(0) :: •"), "dispatch.zy: {sps}");
+        assert!(!sps.contains("pack-closure("), "dispatch.zy: {sps}");
+        assert!(!sps.contains("pack-continuation("), "dispatch.zy: {sps}");
 
-        // `finish` is called from both arms of its own block, so its label is local and reads
-        // `offset` from that frame, while `scale` pushes `factor` at each of its two calls.
+        // In `procedures.zy`, small helpers `scale` and `finish` inline while larger `dispatch`
+        // localizes to a single closed label with zero closure packages.
         let sps = Fixture::sps("procedures.zy");
+        assert_eq!(sps.matches("closed label ").count(), 1, "procedures.zy: {sps}");
+        assert_eq!(label_jumps(&sps), 2, "procedures.zy: {sps}");
+        assert!(!sps.contains("pack-closure("), "procedures.zy: {sps}");
+
+        // Oversized shared closures still localize into closed labels across continuations and
+        // local labels within the same frame.
+        let sps = Fixture::sps_source(
+            "def Choice = data | +Left : Int | +Right : Int end that
+             def ! dispatch : Choice -> Int -> Ret Int = fn (choice : Choice) (offset : Int) =>
+               let finish : Thk (Int -> Ret Int) = { fn x =>
+                 do a <- ! int/add x offset;
+                 do b <- ! int/add a x;
+                 do c <- ! int/add b a;
+                 do d <- ! int/add c b;
+                 do e <- ! int/add d c;
+                 do f <- ! int/add e d;
+                 do g <- ! int/add f e;
+                 ! int/add g f
+               } in
+               match choice
+               | +Left(x) => ! finish x
+               | +Right(x) =>
+                 do doubled <- ! int/mul x 2;
+                 ! finish doubled
+               end that
+             let factor = 3 that
+             let scale : Thk (Int -> Ret Int) = { fn x =>
+               do a <- ! int/mul x factor;
+               do b <- ! int/add a factor;
+               do c <- ! int/add b a;
+               do d <- ! int/add c b;
+               do e <- ! int/add d c;
+               do f <- ! int/add e d;
+               do g <- ! int/add f e;
+               ! int/add g f
+             } that
+             do first <- ! scale 2;
+             do second <- ! scale first;
+             do left <- ! dispatch (+Left(5) : Choice) 1;
+             do right <- ! dispatch (+Right(5) : Choice) 1;
+             do total <- ! int/add second left;
+             do total <- ! int/add total right;
+             ! process/exit total",
+        );
         assert_eq!(sps.matches("closed label ").count(), 2, "{sps}");
-        assert_eq!(sps.lines().filter(|line| line.trim_start().starts_with("label ")).count(), 1);
+        assert_eq!(
+            sps.lines().filter(|line| line.trim_start().starts_with("label ")).count(),
+            1,
+            "{sps}"
+        );
         assert_eq!(label_jumps(&sps), 6, "{sps}");
         assert!(!sps.contains("pack-closure("), "{sps}");
     }

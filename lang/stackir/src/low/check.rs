@@ -1,6 +1,5 @@
 //! Structural validation for first-order SPS.
 
-use super::entry::EntryKind;
 use super::syntax::*;
 use super::traverse::{Edge, Node, Occurrence, Scopes, Together, Traversal, Visitor};
 use super::variables::Variables;
@@ -38,8 +37,6 @@ pub enum SpsLowValidationError {
         "computation {compu:?} jumps from inside a block to local label {label:?}, whose body reads the frame of the block that binds it"
     )]
     LocalLabelAcrossBlock { compu: CompuId, label: DefId },
-    #[error("computation {compu:?} jumps to label {label:?} from inside a closure block")]
-    LabelUnderClosure { compu: CompuId, label: DefId },
     #[error("closed SPSLow label {label:?} still reads variables: {captures:?}")]
     ImplicitLabelCapture { label: DefId, captures: Vec<DefId> },
     #[error("SPSLow root still has free value variables: {variables:?}")]
@@ -140,8 +137,8 @@ struct SpsLowValidator<'a> {
 enum LabelScope {
     /// The tail of a label binding.
     Bound(DefId, LabelKind),
-    /// The body of a block, which a jump to a label bound outside it leaves the label's frame to reach.
-    Block(EntryKind),
+    /// The body of a block, which a jump to a local label bound outside it cannot cross.
+    Block,
 }
 
 impl ContinuationEntry {
@@ -269,12 +266,12 @@ impl<'a> SpsLowValidator<'a> {
         self.scopes.enter(node.id());
         match node {
             | Node::Pattern(_, _) => {}
-            | Node::Value(id, Value::Ext(ValueExt::Block(Block { label, entry, .. }))) => {
+            | Node::Value(id, Value::Ext(ValueExt::Block(Block { label, .. }))) => {
                 if !self.labels.insert(*label) {
                     return Err(SpsLowValidationError::DuplicateBlockLabel { label: *label });
                 }
                 self.blocks.push(id);
-                self.scopes.push(node.id(), LabelScope::Block(entry.kind()));
+                self.scopes.push(node.id(), LabelScope::Block);
             }
             | Node::Value(_, _) => {}
             | Node::Stack(id, _) => {
@@ -314,15 +311,13 @@ impl<'a> SpsLowValidator<'a> {
     }
 
     /// A jump reaches a label bound around it. A local label's body reads its binding block's
-    /// frame, so its jumps stay in that block; no jump leaves a closure block.
+    /// frame, so its jumps stay in that block; a closed label reads no variable and is reachable
+    /// from continuation and closure blocks alike.
     fn resolve(&self, compu: CompuId, label: DefId) -> Result<(), SpsLowValidationError> {
         let mut crossed = false;
         for scope in self.scopes.innermost_first() {
             match *scope {
-                | LabelScope::Block(EntryKind::Closure) => {
-                    return Err(SpsLowValidationError::LabelUnderClosure { compu, label });
-                }
-                | LabelScope::Block(EntryKind::Continuation) => crossed = true,
+                | LabelScope::Block => crossed = true,
                 | LabelScope::Bound(bound, kind) if bound == label => {
                     return if crossed && kind == LabelKind::Local {
                         Err(SpsLowValidationError::LocalLabelAcrossBlock { compu, label })
@@ -729,16 +724,17 @@ mod tests {
     }
 
     #[test]
-    fn labels_accept_jumps_from_their_block_and_closed_labels_from_continuations() {
+    fn labels_accept_jumps_from_their_block_and_closed_labels_from_nested_blocks() {
         let mut labels = Labels::new();
         let body = labels.abort();
         let tail = labels.jump();
         let root = labels.bind(LabelKind::Local, body, tail);
         assert_eq!(labels.check(root), Ok(()));
 
-        let (labels, root) =
-            Labels::new().jump_from_block(LabelKind::Closed, EntryKind::Continuation);
-        assert_eq!(labels.check(root), Ok(()));
+        for entry in [EntryKind::Continuation, EntryKind::Closure] {
+            let (labels, root) = Labels::new().jump_from_block(LabelKind::Closed, entry);
+            assert_eq!(labels.check(root), Ok(()), "closed label reachable from {entry:?}");
+        }
     }
 
     #[test]
@@ -751,20 +747,18 @@ mod tests {
             Err(SpsLowValidationError::UnboundLabel { compu: root, label })
         );
 
-        let (labels, root) =
-            Labels::new().jump_from_block(LabelKind::Local, EntryKind::Continuation);
-        let label = labels.label;
-        assert!(matches!(
-            labels.check(root),
-            Err(SpsLowValidationError::LocalLabelAcrossBlock { label: rejected, .. }) if rejected == label
-        ));
-
-        let (labels, root) = Labels::new().jump_from_block(LabelKind::Closed, EntryKind::Closure);
-        let label = labels.label;
-        assert!(matches!(
-            labels.check(root),
-            Err(SpsLowValidationError::LabelUnderClosure { label: rejected, .. }) if rejected == label
-        ));
+        for entry in [EntryKind::Continuation, EntryKind::Closure] {
+            let (labels, root) = Labels::new().jump_from_block(LabelKind::Local, entry);
+            let label = labels.label;
+            assert!(
+                matches!(
+                    labels.check(root),
+                    Err(SpsLowValidationError::LocalLabelAcrossBlock { label: rejected, .. })
+                        if rejected == label
+                ),
+                "local label must be rejected across {entry:?} block"
+            );
+        }
     }
 
     #[test]

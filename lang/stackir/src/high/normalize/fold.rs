@@ -41,7 +41,7 @@ pub(super) enum ComputationParent {
     Force,
     Ret,
     CallProc(DefId),
-    LetArg(VPatId),
+    LetArg(VPatId, HashMap<DefId, DefId>),
     CoCase(Vec<Cons<DtorIdx, StackVar>>),
 }
 
@@ -84,6 +84,7 @@ pub(super) enum Work {
     ContinuationBody {
         source: StackId,
         binder: VPatId,
+        renamings: HashMap<DefId, DefId>,
     },
     Computation(CompuId, Scope),
     MemoryAddress(MemoryFrame),
@@ -117,6 +118,7 @@ pub(super) enum Work {
     ProcedureBody {
         source: CompuId,
         procedure: DefId,
+        output: DefId,
         recursive: bool,
         body: CompuId,
         env: EnvId,
@@ -129,6 +131,7 @@ pub(super) enum Work {
     ArgumentBody {
         source: CompuId,
         binder: VPatId,
+        renamings: HashMap<DefId, DefId>,
         stack: ScopedStack,
     },
     Binding {
@@ -140,15 +143,18 @@ pub(super) enum Work {
     },
     BindingComponents {
         remaining: std::vec::IntoIter<(VPatId, ScopedValue)>,
+        renamings: Rc<HashMap<DefId, DefId>>,
         site: Option<crate::ir::TermId>,
     },
     ResidualBinding {
         binder: VPatId,
         bindee: ScopedValue,
+        renamings: Rc<HashMap<DefId, DefId>>,
         site: Option<crate::ir::TermId>,
     },
     FinishBinding {
         binder: VPatId,
+        renamings: Rc<HashMap<DefId, DefId>>,
         site: Option<crate::ir::TermId>,
     },
     ComparisonChildren {
@@ -173,7 +179,7 @@ pub(super) enum Work {
         scope: Scope,
         known: Rc<KnownValue>,
     },
-    FinishBranchArm(VPatId),
+    FinishBranchArm(VPatId, HashMap<DefId, DefId>),
     BranchScrutinee {
         scrut: ValueId,
         count: usize,
@@ -309,15 +315,19 @@ impl<'a> NormalizationFolder<'a> {
         let protocol = matches!(demand, Demand::Used);
         match self.norm.source.inner.values[&id].clone() {
             | Value::Var(def) => {
-                let (value, demands): (Value, _) = match self.norm.lookup(env, def).as_ref() {
+                let (known, output) = self.norm.lookup_binding(env, def);
+                let (value, demands): (Value, _) = match known.as_ref() {
                     | KnownValue::Alias(alias) => {
+                        ((*alias).into(), Demands::singleton(*alias, demand))
+                    }
+                    | KnownValue::SmallClosure { fallback: Some(alias), .. } => {
                         ((*alias).into(), Demands::singleton(*alias, demand))
                     }
                     | KnownValue::Triv => (Triv.into(), Demands::default()),
                     | KnownValue::Literal(literal) if self.norm.occurrences.get(&def) == Some(&1) => {
                         (literal.clone().into(), Demands::default())
                     }
-                    | _ => (def.into(), Demands::singleton(def, demand)),
+                    | _ => (output.into(), Demands::singleton(output, demand)),
                 };
                 self.build_value(id, value, demands, protocol);
             }
@@ -424,10 +434,11 @@ impl<'a> NormalizationFolder<'a> {
                 {
                     return Step::TailCall(Work::Stack(ScopedStack { node: stack, scope }));
                 }
-                let values = self.norm.bind(scope.values, binder, Rc::default());
+                let (values, renamings) =
+                    self.norm.bind_pattern(scope.values, binder, Rc::default());
                 return Step::Call {
                     input: Work::Computation(body, Scope { values, ..scope }),
-                    frame: Work::ContinuationBody { source: id, binder },
+                    frame: Work::ContinuationBody { source: id, binder, renamings },
                 };
             }
         }
@@ -470,7 +481,8 @@ impl<'a> NormalizationFolder<'a> {
                     && self.norm.can_enter_with_stack(*body, stack.clone())
                 {
                     let stack = Some(self.norm.delay_stack(stack));
-                    Step::TailCall(Work::Computation(*body, Scope { values: scope.values, stack }))
+                    let values = self.norm.freshen_env(scope.values);
+                    Step::TailCall(Work::Computation(*body, Scope { values, stack }))
                 } else if let Value::Ext(ValueExt::Closure(Closure { body, .. })) =
                     self.norm.source.inner.values[&thunk]
                     && self.norm.can_enter_with_stack(body, stack.clone())
@@ -481,7 +493,14 @@ impl<'a> NormalizationFolder<'a> {
                     && self.norm.can_enter_with_stack(*body, stack.clone())
                 {
                     let stack = Some(self.norm.delay_stack(stack));
-                    Step::TailCall(Work::Computation(*body, Scope { values: *env, stack }))
+                    let values = self.norm.inherit_inline_context(*env, scope.values);
+                    Step::TailCall(Work::Computation(*body, Scope { values, stack }))
+                } else if let KnownValue::SmallClosure { body, env, .. } = known.as_ref()
+                    && let Some((target, values, entry_stack)) =
+                        self.norm.enter_small_closure(*body, *env, stack.clone(), scope.values)
+                {
+                    let stack = Some(self.norm.delay_stack(entry_stack));
+                    Step::TailCall(Work::Computation(target, Scope { values, stack }))
                 } else {
                     Step::Call {
                         input: Work::Stack(stack),
@@ -529,31 +548,43 @@ impl<'a> NormalizationFolder<'a> {
                 ..
             })) => {
                 let env = scope.values;
+                let output = self.norm.freshen_def(env, procedure);
                 let fact = if recursive {
                     Rc::default()
                 } else {
                     self.norm.procedure_fact(procedure, body, env)
                 };
-                let values = self.norm.extend(env, [(procedure, fact)]);
+                let values = self
+                    .norm
+                    .extend_bindings(env, [(procedure, EnvBinding { known: fact, output })]);
                 Step::Call {
                     input: Work::Computation(tail, Scope { values, ..scope }),
-                    frame: Work::ProcedureBody { source: id, procedure, recursive, body, env },
+                    frame: Work::ProcedureBody {
+                        source: id,
+                        procedure,
+                        output,
+                        recursive,
+                        body,
+                        env,
+                    },
                 }
             }
             | Computation::Ext(CompuExt::CallProc(CallProc { procedure, stack })) => {
-                let known = self.norm.lookup(scope.values, procedure);
+                let (known, output) = self.norm.lookup_binding(scope.values, procedure);
+                let caller = scope.values;
                 let stack = ScopedStack { node: stack, scope };
                 if let KnownValue::Procedure { body, env } = known.as_ref()
                     && self.norm.can_enter_with_stack(*body, stack.clone())
                 {
                     let stack = Some(self.norm.delay_stack(stack));
-                    Step::TailCall(Work::Computation(*body, Scope { values: *env, stack }))
+                    let values = self.norm.inherit_inline_context(*env, caller);
+                    Step::TailCall(Work::Computation(*body, Scope { values, stack }))
                 } else {
                     Step::Call {
                         input: Work::Stack(stack),
                         frame: Work::FinishComputation {
                             source: id,
-                            parent: ComputationParent::CallProc(procedure),
+                            parent: ComputationParent::CallProc(output),
                         },
                     }
                 }
@@ -598,10 +629,11 @@ impl<'a> NormalizationFolder<'a> {
                         site,
                     })
                 } else {
-                    let values = self.norm.bind(scope.values, binder, Rc::default());
+                    let (values, renamings) =
+                        self.norm.bind_pattern(scope.values, binder, Rc::default());
                     Step::Call {
                         input: Work::Computation(tail, Scope { values, stack: None }),
-                        frame: Work::ArgumentBody { source: id, binder, stack },
+                        frame: Work::ArgumentBody { source: id, binder, renamings, stack },
                     }
                 }
             }
@@ -670,6 +702,7 @@ impl<'a> NormalizationFolder<'a> {
         else {
             unreachable!("a stack let guards a branch")
         };
+        let scrut_known = self.norm.known(scrut, scope.values);
         let known = self.norm.shared(scrut, scope.values);
         if selectable {
             for arm in &arms {
@@ -686,22 +719,40 @@ impl<'a> NormalizationFolder<'a> {
                             else {
                                 unreachable!()
                             };
-                            if let KnownValue::Constructor(_, payload_known) = known.as_ref()
+                            if let KnownValue::Constructor {
+                                payload: payload_known,
+                                product_payload,
+                                ..
+                            } = scrut_known.as_ref()
                                 && self.norm.discardable_scoped(value)
-                                && self
+                            {
+                                if self
                                     .norm
                                     .can_elide_pattern_binding(payload_pat, payload_known.as_ref())
-                            {
-                                let scope = self.selected(guard, scope);
-                                let values = self.norm.bind(
-                                    scope.values,
-                                    payload_pat,
-                                    payload_known.clone(),
-                                );
-                                return Step::TailCall(Work::Computation(
-                                    arm.tail,
-                                    Scope { values, ..scope },
-                                ));
+                                {
+                                    let scope = self.selected(guard, scope);
+                                    let values = self.norm.bind(
+                                        scope.values,
+                                        payload_pat,
+                                        payload_known.clone(),
+                                    );
+                                    return Step::TailCall(Work::Computation(
+                                        arm.tail,
+                                        Scope { values, ..scope },
+                                    ));
+                                }
+                                if let Some(mut bindee) = *product_payload {
+                                    let scope = self.selected(guard, scope);
+                                    bindee.env =
+                                        self.norm.inherit_inline_context(bindee.env, scope.values);
+                                    return Step::TailCall(Work::Binding {
+                                        binder: payload_pat,
+                                        bindee,
+                                        tail: arm.tail,
+                                        scope,
+                                        site,
+                                    });
+                                }
                             }
                             // A known tag without alias-safe payload stays a match.
                             break;
@@ -788,7 +839,7 @@ impl<'a> NormalizationFolder<'a> {
         while let Computation::LetStack(Let { bindee, tail, .. }) =
             self.norm.source.inner.compus[&kont_body]
         {
-            if !self.norm.movable_stack(bindee) {
+            if !matches!(self.norm.source.inner.stacks[&bindee], Stack::Var(StackVar)) {
                 return None;
             }
             kont_body = tail;
@@ -804,17 +855,11 @@ impl<'a> NormalizationFolder<'a> {
             return None;
         }
 
-        let inner_arms = self.commutable_branch_arms(branch)?;
+        let inner_arms = self.commutable_branch_arms(branch, &known, scope.values)?;
 
         let mut hit = vec![false; kont_arms.len()];
-        for (binder, ret_value) in inner_arms {
-            let arm_env = match (binder, &known) {
-                | (Some(binder), Some(known)) => {
-                    self.norm.bind(scope.values, binder, known.clone())
-                }
-                | _ => scope.values,
-            };
-            let ret_known = self.norm.shared(ret_value, arm_env);
+        for scoped_ret in inner_arms {
+            let ret_known = self.norm.shared(scoped_ret.node, scoped_ret.env);
             let mut matched_idx = None;
             for (idx, kont_arm) in kont_arms.iter().enumerate() {
                 match self.norm.matches(kont_arm.binder, &ret_known) {
@@ -831,7 +876,6 @@ impl<'a> NormalizationFolder<'a> {
                 return None;
             }
             let kont_binder = kont_arms[idx].binder;
-            let scoped_ret = ScopedValue { node: ret_value, env: arm_env };
             if matches!(self.norm.source.inner.vpats[&kont_binder], ValuePattern::Ctor(_))
                 && self.norm.components(kont_binder, scoped_ret).is_none()
             {
@@ -840,7 +884,8 @@ impl<'a> NormalizationFolder<'a> {
                 else {
                     unreachable!()
                 };
-                let KnownValue::Constructor(_, payload_known) = ret_known.as_ref() else {
+                let KnownValue::Constructor { payload: payload_known, .. } = ret_known.as_ref()
+                else {
                     return None;
                 };
                 if !self.norm.discardable_scoped(scoped_ret)
@@ -852,34 +897,64 @@ impl<'a> NormalizationFolder<'a> {
             hit[idx] = true;
         }
 
-        let kont_stack = if keep_inner_stack { candidate.scope.stack } else { None };
+        let kont_values = if self.norm.envs[candidate.scope.values.0].freshen {
+            candidate.scope.values
+        } else {
+            self.norm.freshen_env(candidate.scope.values)
+        };
+        let kont_stack = if keep_inner_stack {
+            candidate.scope.stack.map(|id| self.norm.freshen_stack(id))
+        } else {
+            None
+        };
         let delayed_kont = self.norm.delay_stack(ScopedStack {
             node: candidate.node,
-            scope: Scope { values: candidate.scope.values, stack: kont_stack },
+            scope: Scope { values: kont_values, stack: kont_stack },
         });
         Some((Scope { values: scope.values, stack: Some(delayed_kont) }, join))
     }
 
-    fn commutable_branch_arms(&self, branch: CompuId) -> Option<Vec<(Option<VPatId>, ValueId)>> {
-        let returned_arm = |binder, tail| {
+    fn commutable_branch_arms(
+        &mut self, branch: CompuId, known: &Option<Rc<KnownValue>>, env: EnvId,
+    ) -> Option<Vec<ScopedValue>> {
+        let returned_arm = |norm: &mut Normalization, binder: Option<VPatId>, tail: CompuId| {
+            let arm_env = match (binder, known) {
+                | (Some(binder), Some(known)) => norm.bind(env, binder, known.clone()),
+                | _ => env,
+            };
+            let (body, body_env) = match norm.source.inner.compus[&tail] {
+                | Computation::Ext(CompuExt::Force(SForce { thunk, stack }))
+                    if matches!(norm.source.inner.stacks[&stack], Stack::Var(StackVar)) =>
+                {
+                    match norm.source.inner.values[&thunk] {
+                        | Value::Ext(ValueExt::Closure(Closure { body, .. })) => (body, arm_env),
+                        | _ => match norm.known(thunk, arm_env).as_ref() {
+                            | KnownValue::Closure { body, env } => (*body, *env),
+                            | _ => return None,
+                        },
+                    }
+                }
+                | _ => (tail, arm_env),
+            };
             let Computation::Ext(CompuExt::Ret(SReturn { stack, value })) =
-                self.norm.source.inner.compus[&tail]
+                norm.source.inner.compus[&body]
             else {
                 return None;
             };
-            matches!(self.norm.source.inner.stacks[&stack], Stack::Var(StackVar))
-                .then_some((binder, value))
+            matches!(norm.source.inner.stacks[&stack], Stack::Var(StackVar))
+                .then_some(ScopedValue { node: value, env: body_env })
         };
-        match &self.norm.source.inner.compus[&branch] {
-            | Computation::Compare(CompareBranch { when_true, when_false, .. }) => {
-                [returned_arm(None, *when_true), returned_arm(None, *when_false)]
-                    .into_iter()
-                    .collect()
-            }
+        match self.norm.source.inner.compus[&branch].clone() {
+            | Computation::Compare(CompareBranch { when_true, when_false, .. }) => [
+                returned_arm(self.norm, None, when_true),
+                returned_arm(self.norm, None, when_false),
+            ]
+            .into_iter()
+            .collect(),
             | Computation::CoprodMatch(SCoprodMatch { arms, .. })
                 if !arms.is_empty() && arms.len() <= 4 =>
             {
-                arms.iter().map(|arm| returned_arm(Some(arm.binder), arm.tail)).collect()
+                arms.iter().map(|arm| returned_arm(self.norm, Some(arm.binder), arm.tail)).collect()
             }
             | _ => None,
         }
@@ -941,7 +1016,7 @@ impl<'a> NormalizationFolder<'a> {
     /// The scope unknown arms run in, and the stack a rebuilt branch names above it. The arms of
     /// a guarded branch consume the guard's `•`. The full scheme names a bare branch's delayed
     /// consumer above it, while the duplicating scheme lets every arm rebuild that consumer.
-    fn unknown(&self, guard: Option<StackId>, scope: Scope) -> (Scope, BranchJoin) {
+    fn unknown(&mut self, guard: Option<StackId>, scope: Scope) -> (Scope, BranchJoin) {
         match guard {
             | Some(bindee) => (
                 Scope { values: scope.values, stack: None },
@@ -955,7 +1030,10 @@ impl<'a> NormalizationFolder<'a> {
                     .map_or(BranchJoin::None, BranchJoin::Stack);
                 (Scope { values: scope.values, stack: None }, join)
             }
-            | None => (scope, BranchJoin::None),
+            | None => {
+                let stack = scope.stack.map(|id| self.norm.freshen_stack(id));
+                (Scope { values: scope.values, stack }, BranchJoin::None)
+            }
         }
     }
 
@@ -1066,12 +1144,15 @@ impl<'a> NormalizationFolder<'a> {
         Step::Return(())
     }
 
-    fn resume_continuation_body(&mut self, source: StackId, binder: VPatId) -> Step<Self> {
+    fn resume_continuation_body(
+        &mut self, source: StackId, binder: VPatId, renamings: HashMap<DefId, DefId>,
+    ) -> Step<Self> {
         let mut body = self.computation();
         for def in binder.vars(&self.norm.source) {
-            body.demands.remove(&def);
+            let output = renamings.get(&def).copied().unwrap_or(def);
+            body.demands.remove(&output);
         }
-        let binder = self.norm.pattern(binder);
+        let binder = self.norm.pattern_with(binder, &renamings);
         let site = self.norm.source.admin.term_site(source);
         let node = Kont { binder, body: body.node }.build(self.norm, site);
         self.stacks.push(StackResidual { node, spine: Vec::new(), demands: body.demands });
@@ -1188,11 +1269,11 @@ impl<'a> NormalizationFolder<'a> {
                     demands.join(value.demands),
                 );
             }
-            | ComputationParent::LetArg(binder) => {
+            | ComputationParent::LetArg(binder, renamings) => {
                 let tail = self.computation();
                 let bindee = self.stack();
                 let (bindee, spine, demands) = self.consumed(bindee);
-                let binder = Cons(self.norm.pattern(binder), StackVar);
+                let binder = Cons(self.norm.pattern_with(binder, &renamings), StackVar);
                 self.finish_computation(
                     source,
                     Let { binder, bindee, tail: tail.node },
@@ -1223,10 +1304,13 @@ impl<'a> NormalizationFolder<'a> {
     fn resume_fix_body(
         &mut self, source: CompuId, param: DefId, body: CompuId, scope: Scope,
     ) -> Step<Self> {
-        let values = self.norm.extend(scope.values, [(param, Rc::default())]);
+        let output = self.norm.freshen_def(scope.values, param);
+        let values = self
+            .norm
+            .extend_bindings(scope.values, [(param, EnvBinding { known: Rc::default(), output })]);
         Step::Call {
             input: Work::Computation(body, Scope { values, stack: None }),
-            frame: Work::FinishFix { source, param },
+            frame: Work::FinishFix { source, param: output },
         }
     }
 
@@ -1245,18 +1329,23 @@ impl<'a> NormalizationFolder<'a> {
     }
 
     fn resume_procedure_body(
-        &mut self, source: CompuId, procedure: DefId, recursive: bool, body: CompuId, env: EnvId,
+        &mut self, source: CompuId, procedure: DefId, output: DefId, recursive: bool,
+        body: CompuId, env: EnvId,
     ) -> Step<Self> {
         // The tail is complete; a procedure that no rebuilt call reaches is dead.
-        let called = self.computations.last().is_some_and(|tail| tail.demands.contains(&procedure));
+        let called = self.computations.last().is_some_and(|tail| tail.demands.contains(&output));
         if !called {
             return Step::Return(());
         }
-        let values =
-            if recursive { self.norm.extend(env, [(procedure, Rc::default())]) } else { env };
+        let values = if recursive {
+            self.norm
+                .extend_bindings(env, [(procedure, EnvBinding { known: Rc::default(), output })])
+        } else {
+            env
+        };
         Step::Call {
             input: Work::Computation(body, Scope { values, stack: None }),
-            frame: Work::FinishProcedure { source, procedure, recursive },
+            frame: Work::FinishProcedure { source, procedure: output, recursive },
         }
     }
 
@@ -1284,15 +1373,20 @@ impl<'a> NormalizationFolder<'a> {
     }
 
     fn resume_argument_body(
-        &mut self, source: CompuId, binder: VPatId, stack: ScopedStack,
+        &mut self, source: CompuId, binder: VPatId, renamings: HashMap<DefId, DefId>,
+        stack: ScopedStack,
     ) -> Step<Self> {
         let tail = self.computations.last_mut().expect("argument consumer body");
         for def in binder.vars(&self.norm.source) {
-            tail.demands.remove(&def);
+            let output = renamings.get(&def).copied().unwrap_or(def);
+            tail.demands.remove(&output);
         }
         Step::Call {
             input: Work::Stack(stack),
-            frame: Work::FinishComputation { source, parent: ComputationParent::LetArg(binder) },
+            frame: Work::FinishComputation {
+                source,
+                parent: ComputationParent::LetArg(binder, renamings),
+            },
         }
     }
 
@@ -1300,20 +1394,24 @@ impl<'a> NormalizationFolder<'a> {
         &mut self, binder: VPatId, bindee: ScopedValue, tail: CompuId, scope: Scope,
         site: Option<crate::ir::TermId>,
     ) -> Step<Self> {
-        let values = self.norm.extend(scope.values, self.norm.binding_facts(binder, bindee));
+        let facts = self.norm.binding_facts(binder, bindee);
+        let (values, renamings) = self.norm.extend_with_freshen(scope.values, facts);
         Step::Call {
             input: Work::Computation(tail, Scope { values, ..scope }),
-            frame: Work::ResidualBinding { binder, bindee, site },
+            frame: Work::ResidualBinding { binder, bindee, renamings: Rc::new(renamings), site },
         }
     }
 
     fn resume_residual_binding(
-        &mut self, binder: VPatId, bindee: ScopedValue, site: Option<crate::ir::TermId>,
+        &mut self, binder: VPatId, bindee: ScopedValue, renamings: Rc<HashMap<DefId, DefId>>,
+        site: Option<crate::ir::TermId>,
     ) -> Step<Self> {
         let bound = binder.vars(&self.norm.source);
         let mut tail = self.computation();
-        if !bound.iter().any(|def| tail.demands.contains(def))
-            && self.norm.discardable_scoped(bindee)
+        if !bound.iter().any(|def| {
+            let output = renamings.get(def).copied().unwrap_or(*def);
+            tail.demands.contains(&output)
+        }) && self.norm.discardable_scoped(bindee)
         {
             self.computations.push(tail);
             return Step::Return(());
@@ -1324,38 +1422,41 @@ impl<'a> NormalizationFolder<'a> {
             // still execute from the first component to the last.
             return Step::TailCall(Work::BindingComponents {
                 remaining: components.into_iter(),
+                renamings,
                 site,
             });
         }
-        let demand = tail.demands.pattern(&self.norm.source, binder);
+        let demand = tail.demands.pattern(&self.norm.source, binder, &renamings);
         for def in bound {
-            tail.demands.remove(&def);
+            let output = renamings.get(&def).copied().unwrap_or(def);
+            tail.demands.remove(&output);
         }
         self.computations.push(tail);
         Step::Call {
             input: Work::Value(bindee.node, bindee.env, demand),
-            frame: Work::FinishBinding { binder, site },
+            frame: Work::FinishBinding { binder, renamings, site },
         }
     }
 
     fn resume_binding_components(
         &mut self, mut remaining: std::vec::IntoIter<(VPatId, ScopedValue)>,
-        site: Option<crate::ir::TermId>,
+        renamings: Rc<HashMap<DefId, DefId>>, site: Option<crate::ir::TermId>,
     ) -> Step<Self> {
         if let Some((binder, bindee)) = remaining.next_back() {
             return Step::Call {
-                input: Work::ResidualBinding { binder, bindee, site },
-                frame: Work::BindingComponents { remaining, site },
+                input: Work::ResidualBinding { binder, bindee, renamings: renamings.clone(), site },
+                frame: Work::BindingComponents { remaining, renamings, site },
             };
         }
         Step::Return(())
     }
 
     fn resume_finish_binding(
-        &mut self, binder: VPatId, site: Option<crate::ir::TermId>,
+        &mut self, binder: VPatId, renamings: Rc<HashMap<DefId, DefId>>,
+        site: Option<crate::ir::TermId>,
     ) -> Step<Self> {
         let bindee = self.value();
-        let binder = self.norm.pattern(binder);
+        let binder = self.norm.pattern_with(binder, &renamings);
         let tail = self.computation();
         let node = Let { binder, bindee: bindee.node, tail: tail.node }.build(self.norm, site);
         self.computations.push(Residual { node, demands: tail.demands.join(bindee.demands) });
@@ -1459,20 +1560,23 @@ impl<'a> NormalizationFolder<'a> {
     fn resume_branch_arm(
         &mut self, binder: VPatId, tail: CompuId, scope: Scope, known: Rc<KnownValue>,
     ) -> Step<Self> {
-        let values = self.norm.bind(scope.values, binder, known);
+        let (values, renamings) = self.norm.bind_pattern(scope.values, binder, known);
         Step::Call {
             input: Work::Computation(tail, Scope { values, ..scope }),
-            frame: Work::FinishBranchArm(binder),
+            frame: Work::FinishBranchArm(binder, renamings),
         }
     }
 
-    fn resume_finish_branch_arm(&mut self, binder: VPatId) -> Step<Self> {
+    fn resume_finish_branch_arm(
+        &mut self, binder: VPatId, renamings: HashMap<DefId, DefId>,
+    ) -> Step<Self> {
         let mut tail = self.computation();
-        let demand = tail.demands.pattern(&self.norm.source, binder);
+        let demand = tail.demands.pattern(&self.norm.source, binder, &renamings);
         for def in binder.vars(&self.norm.source) {
-            tail.demands.remove(&def);
+            let output = renamings.get(&def).copied().unwrap_or(def);
+            tail.demands.remove(&output);
         }
-        let binder = self.norm.pattern(binder);
+        let binder = self.norm.pattern_with(binder, &renamings);
         self.arms.push((Matcher { binder, tail: tail.node }, tail.demands, demand));
         Step::Return(())
     }
@@ -1605,8 +1709,8 @@ impl Folder for NormalizationFolder<'_> {
             }
             | Work::FinishStack { source, parent } => self.resume_finish_stack(source, parent),
             | Work::StackRest { source, stack } => self.resume_stack_rest(source, stack),
-            | Work::ContinuationBody { source, binder } => {
-                self.resume_continuation_body(source, binder)
+            | Work::ContinuationBody { source, binder, renamings } => {
+                self.resume_continuation_body(source, binder, renamings)
             }
             | Work::MemoryAddress(frame) => self.resume_memory_address(frame),
             | Work::MemoryValue(frame) => self.resume_memory_value(frame),
@@ -1624,25 +1728,27 @@ impl Folder for NormalizationFolder<'_> {
                 self.resume_fix_body(source, param, body, scope)
             }
             | Work::FinishFix { source, param } => self.resume_finish_fix(source, param),
-            | Work::ProcedureBody { source, procedure, recursive, body, env } => {
-                self.resume_procedure_body(source, procedure, recursive, body, env)
+            | Work::ProcedureBody { source, procedure, output, recursive, body, env } => {
+                self.resume_procedure_body(source, procedure, output, recursive, body, env)
             }
             | Work::FinishProcedure { source, procedure, recursive } => {
                 self.resume_finish_procedure(source, procedure, recursive)
             }
-            | Work::ArgumentBody { source, binder, stack } => {
-                self.resume_argument_body(source, binder, stack)
+            | Work::ArgumentBody { source, binder, renamings, stack } => {
+                self.resume_argument_body(source, binder, renamings, stack)
             }
             | Work::Binding { binder, bindee, tail, scope, site } => {
                 self.resume_binding(binder, bindee, tail, scope, site)
             }
-            | Work::BindingComponents { remaining, site } => {
-                self.resume_binding_components(remaining, site)
+            | Work::BindingComponents { remaining, renamings, site } => {
+                self.resume_binding_components(remaining, renamings, site)
             }
-            | Work::ResidualBinding { binder, bindee, site } => {
-                self.resume_residual_binding(binder, bindee, site)
+            | Work::ResidualBinding { binder, bindee, renamings, site } => {
+                self.resume_residual_binding(binder, bindee, renamings, site)
             }
-            | Work::FinishBinding { binder, site } => self.resume_finish_binding(binder, site),
+            | Work::FinishBinding { binder, renamings, site } => {
+                self.resume_finish_binding(binder, renamings, site)
+            }
             | Work::ComparisonChildren { source, compare, position, arms, join, site } => {
                 self.resume_comparison_children(source, compare, position, arms, join, site)
             }
@@ -1652,7 +1758,9 @@ impl Folder for NormalizationFolder<'_> {
             | Work::BranchArm { binder, tail, scope, known } => {
                 self.resume_branch_arm(binder, tail, scope, known)
             }
-            | Work::FinishBranchArm(binder) => self.resume_finish_branch_arm(binder),
+            | Work::FinishBranchArm(binder, renamings) => {
+                self.resume_finish_branch_arm(binder, renamings)
+            }
             | Work::BranchScrutinee { scrut, count, tail, env, join, site } => {
                 self.resume_branch_scrutinee(scrut, count, tail, env, join, site)
             }

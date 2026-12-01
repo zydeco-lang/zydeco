@@ -3,9 +3,9 @@
 use super::*;
 use zydeco_foundation::fold::{Folder, Step};
 
-pub(super) struct PatternFolder<'a> {
+pub(super) struct PatternFolder<'a, 'b> {
     pub norm: &'a mut Normalization,
-    pub renamings: HashMap<DefId, DefId>,
+    pub renamings: &'b HashMap<DefId, DefId>,
 }
 
 pub(super) struct PatternFrame {
@@ -32,7 +32,7 @@ impl PatternFrame {
     }
 }
 
-impl Folder for PatternFolder<'_> {
+impl Folder for PatternFolder<'_, '_> {
     type Input = VPatId;
     type Output = VPatId;
     type Frame = PatternFrame;
@@ -49,7 +49,7 @@ impl Folder for PatternFolder<'_> {
     }
 }
 
-impl PatternFolder<'_> {
+impl PatternFolder<'_, '_> {
     fn advance(&mut self, mut frame: PatternFrame) -> Step<Self> {
         if let Some(&mut input) = frame.child() {
             return Step::Call { input, frame };

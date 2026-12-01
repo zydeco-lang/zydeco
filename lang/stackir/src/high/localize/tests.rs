@@ -136,21 +136,39 @@ fn a_closure_that_escapes_or_is_never_called_stays_bound() {
 }
 
 #[test]
-fn a_closure_called_under_a_closure_or_escaping_fixed_point_stays_bound() {
-    let mut fixture = Fixture::new();
-    let root = fixture.unit_procedure(|fixture, x| {
-        let ambient = fixture.ambient();
-        let call = fixture.call(x, ambient);
-        let thunk = fixture.closure(call);
-        fixture.returns(thunk)
-    });
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
-    assert_eq!(
-        forms,
-        Forms { procedures: 0, recursive_procedures: 0, calls: 0, forces: 1, fixes: 0 }
-    );
+fn closed_closures_localize_under_closures_and_escaping_fixed_points() {
+    use crate::{SpsLowConverter, low::syntax as low};
 
-    // `param` escapes in the comparison arm, so `SFix` stays a closure and keeps `x` bound.
+    for scheme in [SpsScheme::BranchJoin, SpsScheme::Duplicating, SpsScheme::Full] {
+        let mut fixture = Fixture::new();
+        let root = fixture.unit_procedure(|fixture, x| {
+            let ambient = fixture.ambient();
+            let call = fixture.call(x, ambient);
+            let thunk = fixture.closure(call);
+            fixture.returns(thunk)
+        });
+        let program =
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+        let localized = Localizer.run(program).unwrap();
+        let mut forms = Forms::default();
+        Traversal { arena: &localized.as_program().arena().inner }
+            .run(localized.as_program().root().into(), &mut forms);
+        assert_eq!(
+            forms,
+            Forms { procedures: 1, recursive_procedures: 0, calls: 1, forces: 0, fixes: 0 }
+        );
+        // Must validate cleanly through closure conversion into a `Closed` label with zero captures.
+        let low = SpsLowConverter.run(localized).unwrap();
+        assert!(low.arena().inner.compus.iter().any(|(_, c)| matches!(
+            c,
+            low::Computation::Ext(low::CompuExt::LetLabel(low::LetLabel {
+                kind: low::LabelKind::Closed,
+                ..
+            }))
+        )));
+    }
+
+    // Closed `x` called under an escaping `SFix`: `SFix` stays a fix, while closed `x` localizes.
     let mut fixture = Fixture::new();
     let root = fixture.unit_procedure(|fixture, x| {
         let param = fixture.def();
@@ -173,6 +191,182 @@ fn a_closure_called_under_a_closure_or_escaping_fixed_point_stays_bound() {
         let stack = fixture.ambient();
         SFix { param, stack, body }.build(&mut fixture.arena, None)
     });
+    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    assert_eq!(
+        forms,
+        Forms { procedures: 1, recursive_procedures: 0, calls: 1, forces: 0, fixes: 1 }
+    );
+}
+
+#[test]
+fn transitive_closed_helpers_localize_under_nested_closures() {
+    use crate::{SpsLowConverter, low::syntax as low};
+
+    // Mirrors `avl-map`: `g` is closed, `f` calls `g`, and a nested closure calls `f` and `g`.
+    let mut fixture = Fixture::new();
+    let root = fixture.unit_procedure(|fixture, g| {
+        let f = fixture.def();
+        let ambient = fixture.ambient();
+        let f_body = fixture.call(g, ambient);
+        let f_closure = fixture.closure(f_body);
+        let ambient = fixture.ambient();
+        let call_f = fixture.call(f, ambient);
+        let kont = fixture.kont(call_f);
+        let call_g = fixture.call(g, kont);
+        let inner = fixture.closure(call_g);
+        let outer = fixture.returns(inner);
+        let outer_closure = fixture.closure(outer);
+        let tail = fixture.returns(outer_closure);
+        fixture.bind(f, f_closure, tail)
+    });
+    let program =
+        FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+            .unwrap();
+    let localized = Localizer.run(program).unwrap();
+    let mut forms = Forms::default();
+    Traversal { arena: &localized.as_program().arena().inner }
+        .run(localized.as_program().root().into(), &mut forms);
+    assert_eq!(
+        forms,
+        Forms { procedures: 2, recursive_procedures: 0, calls: 3, forces: 0, fixes: 0 }
+    );
+    let low = SpsLowConverter.run(localized).unwrap();
+    // Both helpers lower to closed labels; the returned closures capture empty environments.
+    let closed_labels = low
+        .arena()
+        .inner
+        .compus
+        .iter()
+        .filter(|(_, c)| {
+            matches!(
+                c,
+                low::Computation::Ext(low::CompuExt::LetLabel(low::LetLabel {
+                    kind: low::LabelKind::Closed,
+                    ..
+                }))
+            )
+        })
+        .count();
+    assert_eq!(closed_labels, 2);
+}
+
+#[test]
+fn closed_recursive_fix_called_from_inner_closure_localizes() {
+    // Mirrors `codata-streams`: `fix f -> return { • -> f ! • }`.
+    let mut fixture = Fixture::new();
+    let f = fixture.def();
+    let ambient = fixture.ambient();
+    let self_call = fixture.call(f, ambient);
+    let thunk = fixture.closure(self_call);
+    let body = fixture.returns(thunk);
+    let stack = fixture.ambient();
+    let root = SFix { param: f, stack, body }.build(&mut fixture.arena, None);
+    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    assert_eq!(
+        forms,
+        Forms { procedures: 1, recursive_procedures: 1, calls: 2, forces: 0, fixes: 0 }
+    );
+}
+
+#[test]
+fn capturing_closures_called_under_closures_or_escaping_fixed_points_stay_bound() {
+    // Direct capture: `let y = () in let x = { • -> • @ y } in • @ { • -> x ! • }`
+    let mut fixture = Fixture::new();
+    let y = fixture.def();
+    let x = fixture.def();
+    let y_val = fixture.var(y);
+    let x_body = fixture.returns(y_val);
+    let x_closure = fixture.closure(x_body);
+    let ambient = fixture.ambient();
+    let call = fixture.call(x, ambient);
+    let thunk = fixture.closure(call);
+    let tail = fixture.returns(thunk);
+    let bind_x = fixture.bind(x, x_closure, tail);
+    let unit = Triv.build(&mut fixture.arena, None);
+    let root = fixture.bind(y, unit, bind_x);
+    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    assert_eq!(
+        forms,
+        Forms { procedures: 0, recursive_procedures: 0, calls: 0, forces: 1, fixes: 0 }
+    );
+
+    // Transitive capture: `g` captures `y`, `f` calls `g`, closure calls `f` -> neither localizes.
+    let mut fixture = Fixture::new();
+    let y = fixture.def();
+    let g = fixture.def();
+    let f = fixture.def();
+    let y_val = fixture.var(y);
+    let g_body = fixture.returns(y_val);
+    let g_closure = fixture.closure(g_body);
+    let ambient = fixture.ambient();
+    let f_body = fixture.call(g, ambient);
+    let f_closure = fixture.closure(f_body);
+    let ambient = fixture.ambient();
+    let call_f = fixture.call(f, ambient);
+    let thunk = fixture.closure(call_f);
+    let tail = fixture.returns(thunk);
+    let bind_f = fixture.bind(f, f_closure, tail);
+    let bind_g = fixture.bind(g, g_closure, bind_f);
+    let unit = Triv.build(&mut fixture.arena, None);
+    let root = fixture.bind(y, unit, bind_g);
+    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    assert_eq!(
+        forms,
+        Forms { procedures: 0, recursive_procedures: 0, calls: 0, forces: 2, fixes: 0 }
+    );
+
+    // Escaping dependency: `g` is closed but escapes as a value, so `f` (which calls `g`) is open
+    // and cannot localize under a closure.
+    let mut fixture = Fixture::new();
+    let root = fixture.unit_procedure(|fixture, g| {
+        let f = fixture.def();
+        let ambient = fixture.ambient();
+        let f_body = fixture.call(g, ambient);
+        let f_closure = fixture.closure(f_body);
+        let ambient = fixture.ambient();
+        let call_f = fixture.call(f, ambient);
+        let thunk = fixture.closure(call_f);
+        let g_val = fixture.var(g);
+        let pair = VCons::new(vec![g_val, thunk], ProductLayout { arity: 2 })
+            .build(&mut fixture.arena, None);
+        let tail = fixture.returns(pair);
+        fixture.bind(f, f_closure, tail)
+    });
+    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    assert_eq!(
+        forms,
+        Forms { procedures: 0, recursive_procedures: 0, calls: 0, forces: 2, fixes: 0 }
+    );
+
+    // Capturing `x` called under an escaping `SFix` stays bound.
+    let mut fixture = Fixture::new();
+    let y = fixture.def();
+    let x = fixture.def();
+    let y_val = fixture.var(y);
+    let x_body = fixture.returns(y_val);
+    let x_closure = fixture.closure(x_body);
+    let param = fixture.def();
+    let ambient = fixture.ambient();
+    let call = fixture.call(x, ambient);
+    let escaping = fixture.var(param);
+    let ret_escape = fixture.returns(escaping);
+    let operands =
+        [0, 1].map(|v| Literal::Integer(IntegerLiteral::Int(v)).build(&mut fixture.arena, None));
+    let branch = CompareBranch {
+        operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Lt),
+        operands,
+        when_true: call,
+        when_false: ret_escape,
+    }
+    .build(&mut fixture.arena, None);
+    let stack = fixture.ambient();
+    let body =
+        Let { binder: StackVar, bindee: stack, tail: branch }.build(&mut fixture.arena, None);
+    let stack = fixture.ambient();
+    let fix = SFix { param, stack, body }.build(&mut fixture.arena, None);
+    let bind_x = fixture.bind(x, x_closure, fix);
+    let unit = Triv.build(&mut fixture.arena, None);
+    let root = fixture.bind(y, unit, bind_x);
     let forms = fixture.localize(root, SpsScheme::BranchJoin);
     assert_eq!(
         forms,
@@ -252,4 +446,92 @@ fn localization_preserves_the_full_fragment() {
         forms,
         Forms { procedures: 1, recursive_procedures: 0, calls: 2, forces: 0, fixes: 0 }
     );
+}
+
+#[test]
+fn sibling_branches_reusing_def_ids_resolve_dependencies_lexically() {
+    use crate::SpsLowConverter;
+
+    // Arm 0 binds `shared_def` as an open closure capturing `cap` (or a value), and `f` calls it
+    // under a permanent escaping closure; Arm 1 binds the SAME `DefId` as a value-closed closure.
+    // Lexical scope resolution must keep Arm 0's `f` unlocalized while localizing Arm 1's closure.
+    for arm0_is_open_closure in [false, true] {
+        let mut fixture = Fixture::new();
+        let shared_def = fixture.def();
+        let cap = fixture.def();
+        let f = fixture.def();
+        let g = fixture.def();
+
+        let arm0 = if arm0_is_open_closure {
+            // let shared_def = { ret cap } in
+            // let f = { shared_def ! • } in
+            // let esc = { f ! • } in ret esc
+            let cap_val = cap.build(&mut fixture.arena, None);
+            let h_body = fixture.returns(cap_val);
+            let h_closure = fixture.closure(h_body);
+            let amb = fixture.ambient();
+            let f_body = fixture.call(shared_def, amb);
+            let f_closure = fixture.closure(f_body);
+            let amb = fixture.ambient();
+            let esc_body = fixture.call(f, amb);
+            let esc = fixture.closure(esc_body);
+            let ret_esc = fixture.returns(esc);
+            let bind_f = fixture.bind(f, f_closure, ret_esc);
+            let bind_h = fixture.bind(shared_def, h_closure, bind_f);
+            let unit = Triv.build(&mut fixture.arena, None);
+            fixture.bind(cap, unit, bind_h)
+        } else {
+            // let shared_def = () in
+            // let f = { ret shared_def } in
+            // let esc = { f ! • } in ret esc
+            let val = shared_def.build(&mut fixture.arena, None);
+            let f_body = fixture.returns(val);
+            let f_closure = fixture.closure(f_body);
+            let amb = fixture.ambient();
+            let esc_body = fixture.call(f, amb);
+            let esc = fixture.closure(esc_body);
+            let ret_esc = fixture.returns(esc);
+            let bind_f = fixture.bind(f, f_closure, ret_esc);
+            let unit = Triv.build(&mut fixture.arena, None);
+            fixture.bind(shared_def, unit, bind_f)
+        };
+
+        // Arm 1: let shared_def = { ret () } in let g = { shared_def ! • } in ret g
+        // Both `shared_def` (closed!) and calling it from escaping `g` are valid in Arm 1.
+        let closed_body = fixture.returns_unit();
+        let closed_closure = fixture.closure(closed_body);
+        let amb = fixture.ambient();
+        let g_body = fixture.call(shared_def, amb);
+        let g_closure = fixture.closure(g_body);
+        let ret_g = fixture.returns(g_closure);
+        let arm1 = fixture.bind(shared_def, closed_closure, ret_g);
+        let _ = g;
+
+        let operands = [0, 1]
+            .map(|v| Literal::Integer(IntegerLiteral::Int(v)).build(&mut fixture.arena, None));
+        let branch = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Lt),
+            operands,
+            when_true: arm0,
+            when_false: arm1,
+        }
+        .build(&mut fixture.arena, None);
+        let amb = fixture.ambient();
+        let root =
+            Let { binder: StackVar, bindee: amb, tail: branch }.build(&mut fixture.arena, None);
+
+        let program =
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+                .unwrap();
+        let localized = Localizer.run(program).unwrap();
+        localized.validate().unwrap();
+        let mut forms = Forms::default();
+        Traversal { arena: &localized.as_program().arena().inner }
+            .run(localized.as_program().root().into(), &mut forms);
+        // Only Arm 1's closed `shared_def` localizes; Arm 0's open `f` (and `shared_def` when
+        // open-closure) stays bound because it is called under an escaping closure.
+        assert_eq!(forms.procedures, 1, "arm0_is_open_closure={arm0_is_open_closure}: {forms:?}");
+        assert_eq!(forms.calls, 1, "arm0_is_open_closure={arm0_is_open_closure}: {forms:?}");
+        SpsLowConverter.run(localized).unwrap();
+    }
 }

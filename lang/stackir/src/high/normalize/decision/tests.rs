@@ -15,6 +15,9 @@ impl Fixture {
     fn other() -> CtorIdx {
         CtorIdx { idx: 1, name: CtorName::new("other") }
     }
+    fn ctor_fact(tag: CtorIdx) -> KnownValue {
+        KnownValue::Constructor { tag, payload: Rc::default(), product_payload: None }
+    }
 }
 
 #[test]
@@ -24,7 +27,7 @@ fn decisions_preserve_the_first_uncertain_or_rejected_alias_member() {
     let nested = Ctor(Fixture::tag(), hole).build(&mut arena, None);
     let uncertain = Ctor(Fixture::tag(), nested).build(&mut arena, None);
     let rejected = Ctor(Fixture::other(), hole).build(&mut arena, None);
-    let known = KnownValue::Constructor(Fixture::tag(), Rc::default());
+    let known = Fixture::ctor_fact(Fixture::tag());
     let first_unknown =
         Alias(ConsN::from_vec(vec![uncertain, rejected]).unwrap()).build(&mut arena, None);
     let first_false =
@@ -48,8 +51,8 @@ fn suffix_decisions_borrow_physical_fields_and_preserve_shape_uncertainty() {
     let pattern =
         VCons::new(vec![first, suffix], ProductLayout { arity: 3 }).build(&mut arena, None);
     let fields = vec![
-        Rc::new(KnownValue::Constructor(Fixture::tag(), Rc::default())),
-        Rc::new(KnownValue::Constructor(Fixture::other(), Rc::default())),
+        Rc::new(Fixture::ctor_fact(Fixture::tag())),
+        Rc::new(Fixture::ctor_fact(Fixture::other())),
         Rc::default(),
     ];
     let known = KnownValue::Product(fields);
@@ -70,7 +73,7 @@ fn false_and_uncertain_prefixes_do_not_inspect_later_children() {
     let hole = Hole.build(&mut arena, None);
     let rejected = Ctor(Fixture::other(), hole).build(&mut arena, None);
     let alias = Alias(ConsN::from_vec(vec![rejected, missing]).unwrap()).build(&mut arena, None);
-    let known = KnownValue::Constructor(Fixture::tag(), Rc::default());
+    let known = Fixture::ctor_fact(Fixture::tag());
     assert_eq!(Fixture::decide(&arena.inner, alias, &known), Some(false));
     assert_eq!(Fixture::decide(&arena.inner, alias, &KnownValue::Unknown), None);
 }
@@ -85,7 +88,7 @@ fn wide_alias_decisions_preserve_every_matching_component() {
         })
         .collect();
     let binder = Alias(ConsN::from_vec(patterns).unwrap()).build(&mut arena, None);
-    let known = KnownValue::Constructor(Fixture::tag(), Rc::default());
+    let known = Fixture::ctor_fact(Fixture::tag());
     assert_eq!(Fixture::decide(&arena.inner, binder, &known), Some(true));
 }
 

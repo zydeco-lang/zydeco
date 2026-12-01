@@ -26,9 +26,11 @@ Delayed ambient stacks are stored in a flat table whose IDs refer to both the st
 This preserves substitutions across nested closure and argument reductions while allowing long substitution chains
 to be resolved and destroyed without recursive Rust calls.
 The existing environment table and occurrence counts retain their distinct roles
-in forwarding and exclusive body movement.
-Reconstruction preserves definition identities, source sites, applicable protocol evidence,
-and the lexical ownership and branch-join validation boundary.
+in forwarding and exclusive body movement; bindings also carry an output definition identity
+so multi-use inlined scopes allocate fresh `DefId`s for every binder without colliding
+with enclosing or sibling expansions.
+Reconstruction preserves source sites, applicable protocol evidence, and the lexical ownership
+and branch-join validation boundary.
 
 The bounded normalization behavior fixtures check generated syntax, source provenance, and protocol evidence.
 They cover sharing, branch demands, primitive folding, and preservation of potentially trapping operations,
@@ -70,12 +72,36 @@ The popped head argument is bound before the consumer executes.
 
 ## Sharing and Discardability
 
-A directly forced closure literal reduces. A variable-bound general closure can move into its force only
-with one syntactic occurrence; counts conservatively include dead code.
-Shared closures stay bound, and aliases do not establish exclusive ownership.
-Recursion is never unfolded. Value aliases forward without copying compound values;
-nontrivial literals substitute only through singly used bindings, while trivial values can forward freely.
-A returned value used repeatedly keeps one binding.
+A directly forced closure literal reduces, and a variable-bound general closure moves into its force
+when it has one syntactic occurrence; counts conservatively include dead code.
+Recursion (`SFix` and recursive `LetProc`) is never unfolded.
+Small non-recursive closures and known-tag comatch arms within a conservative,
+scheme-invariant cost budget (`MAX_INLINE_COST`, ignoring administrative `LetStack` frames) may also inline
+across multiple force sites, bounded by a nesting depth cap (`MAX_INLINE_DEPTH`) and a program-wide growth budget.
+Bodies containing string literals (`Literal::String`), direct host external calls (`ExternCall`),
+or captures resolving to host externals (`KnownValue::External`) or string literals are excluded from multi-use inlining
+so shared I/O and error handlers stay bound for localization without duplicating host calls or string data.
+Because an inlined body may expand more than once or coexist with a surviving escaping binding,
+multi-use inlining constructs a flat, sanitized capture environment—forwarding only aliases,
+trivial and scalar constants, builtins, and other small closures while demoting exclusive single-use closures,
+procedures, and compound values back to their outer binding—and freshens every `ValuePattern`,
+`LetProc`, and `SFix` binder in the inlined scope with fresh `DefId`s from `arena.admin`,
+propagating both freshening and inline depth across entered single-use closures and procedures.
+Under `SpsScheme::Duplicating`, duplicating a delayed continuation
+across residual branch arms likewise freshens binders inside the duplicated continuation chain
+so output definition IDs remain unique.
+A comatch dictionary inlines at a force site only when the call stack exposes a known destructor tag,
+measuring and expanding solely the selected arm; if all uses inline, `Demand::Absent` drops the original binding,
+whereas surviving value-position or unknown-tag uses keep it bound once.
+Oversized shared closures stay bound, and aliases do not establish exclusive ownership.
+Value aliases forward without copying compound values; nontrivial literals substitute only
+through singly used bindings, while trivial values can forward freely.
+A returned value used repeatedly keeps one binding, and a singly used constructor binding
+with a discardable product payload splits directly into its payload binding at a matching `CoprodMatch`.
+When a comparison or coproduct branch returns distinct constructors through either direct `Ret` arms
+or known single-use branch thunks into an immediately enclosing `Kont` match (guarded only
+by ambient `LetStack(•)` frames, never a non-ambient continuation), normalization commutes that continuation
+into the arms with freshened binders without duplicating continuation code.
 
 Discardability determines whether an unused producer may disappear.
 Variables, literals, trivial values, and suspended closures are discardable;
@@ -88,30 +114,41 @@ These conditions preserve the order and multiplicity of effects while local redu
 
 ## Second-Class Procedures
 
-Sharing keeps a closure that several calls use bound, so each call still opens a closure package
-and copies the environment it captured.
+Sharing keeps an oversized closure that several calls use bound,
+so each call still opens a closure package and copies the environment it captured.
 The stack-passing-style paper's second-class procedures share such code without a package.
-`letproc p • = N in M` binds `N` as code over the stack that each call supplies,
-bound to its own `•`, and `p ! S` calls it with a stack built over the ambient one.
-A procedure is not a value: it can only be called, every call lies in the tail of its binding,
-and a closure or fixed-point body hides the procedures bound outside it, because that body runs at a later call.
-The implementation has the paper's minimal, non-recursive form: `p` is not in scope in `N`, so a `fix` stays a closure.
+`letproc p • = N in M` (and recursive `letproc rec p • = N in M`) binds `N` as code over the stack
+that each call supplies, bound to its own `•`, and `p ! S` calls it with a stack built over the ambient one.
+A procedure is not a value: it can only be called, and every call lies in the tail
+of its binding (or in its own body when recursive).
+Procedures separate into **open** procedures, whose bodies read free value variables directly or
+through another open procedure, and **value-closed** procedures, whose bodies read no free value variables
+and reference only other value-closed procedures or themselves.
+A closure or fixed-point body hides outer open procedures because that body runs at a later call
+without the enclosing frame; value-closed procedures require no environment capture and remain callable
+across closure and fixed-point boundaries.
 
 The [fragment validator](../../../../../lang/stackir/src/high/check.rs) checks this scope alongside ownership
 and placement.
-It rejects a call outside its procedure's tail, including a call from the procedure's own body,
-a call under a closure or fixed-point body, and a procedure used as a value.
+It rejects a call outside its procedure's scope, a call to an open procedure under a closure
+or fixed-point body, and any procedure used as a value.
 A call consumes its stack, so under the full scheme it receives `•`.
 
 The source language has no procedures.
 The [`localize` pass](../../../../../lang/stackir/src/high/localize.rs) introduces them
-by reading the paper's localize equation, `let x = λ_c •. N in M = letproc x • = N in M`, from left to right.
-A value let of a closure literal is eligible when its binder is called in the tail
-and every occurrence there is the head of a call outside any closure and fixed-point body.
-A bottom-up analyzer decides inner lets first: once a closure is localized, its body no longer hides the calls in it,
-so a binding whose only obstacle was that closure becomes eligible too.
-The rewrite replaces the eligible lets and their calls in place, and the result is revalidated in the program's scheme.
-The default plan localizes after normalizing, so a closure called once is inlined rather than localized;
+by reading the paper's localize equation, `let x = λ_c •. N in M = letproc x • = N in M`,
+from left to right, and contifying non-escaping `SFix` fixed points into recursive `LetProc` bindings.
+A single traversal records first-class value escapes, lexically resolved procedure dependencies and value captures,
+and enclosing closure or fixed-point barriers for every candidate binding and existing procedure.
+A greatest-fixed-point pass then computes the maximal sound set of localized and value-closed procedures simultaneously:
+a candidate whose binder never escapes as a first-class value (and, for `LetValue`,
+is called at least once in its tail) localizes whenever it is either value-closed
+or called outside every remaining un-localized closure and fixed-point body.
+Transitive closed helper chains and closed recursive fixed points called from inner closures
+therefore localize together, while any open closure called under a remaining closure stays bound.
+The rewrite replaces the eligible bindings and their calls in place,
+and the result is revalidated in the program's scheme.
+The default plan localizes after normalizing, so small and singly used closures inline rather than localizing;
 `localize,normalize` hands procedures to the normalizer instead.
 
 Normalization keeps procedures as it keeps shared closures.

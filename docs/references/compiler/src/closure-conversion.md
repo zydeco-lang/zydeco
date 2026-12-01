@@ -59,12 +59,17 @@ when every call lies in the binding block.
 The paper's continuation packages save every variable in scope,
 so a procedure stays reachable from a continuation's body.
 Here a continuation becomes a block of its own that captures only what its body reads,
-so a procedure also called from inside a continuation, or from inside a closed label's body, becomes a closed label.
+so a procedure also called from inside a continuation, a closure or fixed-point block,
+or a closed label's body (or a recursive procedure whose body pushes a continuation) becomes a closed label.
 Its body pops the procedure's free variables, ordered by definition identity,
 and each jump pushes them over its stack; under the full scheme a stack let names each pushed variable.
-A continuation that calls a closed label captures those variables rather than a closure package.
-The verifier keeps each jump in its label's scope: a local label is reached only from its own block,
-no label is reached from a closure block, and a closed label's body reads no variable.
+A value-closed procedure has no free value variables, so its closed label pops no environment words
+and nested closure or continuation blocks jump directly to it without capturing a closure package.
+An open closed-label procedure called from a continuation still causes that continuation
+to capture its free variables rather than a closure package.
+The verifier keeps each jump in its label's scope: a local label is reached only
+from its own block (rejecting jumps from both continuation and closure blocks),
+while a closed label's body reads no variable and is reachable from continuation and closure blocks alike.
 A procedure that no call reaches is dropped.
 
 The implementation departs from `SPS_l` in these respects:

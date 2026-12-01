@@ -78,21 +78,26 @@ impl Demands {
         self.0.remove(def);
     }
 
-    pub fn pattern(&self, arena: &SpsArena, binder: VPatId) -> Demand {
+    pub fn pattern(
+        &self, arena: &SpsArena, binder: VPatId, renamings: &HashMap<DefId, DefId>,
+    ) -> Demand {
         match &arena.inner.vpats[&binder] {
-            | ValuePattern::Var(def) => self.0.get(def).cloned().unwrap_or_default(),
+            | ValuePattern::Var(def) => {
+                let def = renamings.get(def).unwrap_or(def);
+                self.0.get(def).cloned().unwrap_or_default()
+            }
             | ValuePattern::Hole(_) | ValuePattern::Triv(_) => Demand::Absent,
             | ValuePattern::Ctor(_) => Demand::Used,
             | ValuePattern::Alias(Alias(patterns)) => patterns
                 .iter()
-                .map(|pattern| self.pattern(arena, *pattern))
+                .map(|pattern| self.pattern(arena, *pattern, renamings))
                 .fold(Demand::Absent, Demand::join),
             | ValuePattern::VCons(VCons { items, layout }) => {
                 let fields = items
                     .iter()
                     .enumerate()
                     .flat_map(|(position, pattern)| {
-                        let demand = self.pattern(arena, *pattern);
+                        let demand = self.pattern(arena, *pattern, renamings);
                         if position + 1 == items.len() && items.len() < layout.arity {
                             match demand {
                                 | Demand::Fields(fields) => fields

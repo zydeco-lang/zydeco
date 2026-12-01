@@ -43,8 +43,8 @@ fn pattern_copies_preserve_children_definitions_layouts_and_evidence() {
     let root =
         fixture.pattern(VCons::new(vec![constructor, alias, empty], ProductLayout { arity: 4 }));
     let mut norm = fixture.normalization(root);
-    let output =
-        Explicit::run(&mut PatternFolder { norm: &mut norm, renamings: HashMap::new() }, root);
+    let empty = HashMap::new();
+    let output = Explicit::run(&mut PatternFolder { norm: &mut norm, renamings: &empty }, root);
     assert_eq!(norm.arena.inner.vpats.len(), 7);
     let ValuePattern::VCons(VCons { items, layout }) = &norm.arena.inner.vpats[&output] else {
         panic!("product")
@@ -82,8 +82,9 @@ fn invalid_product_layouts_are_rejected_before_allocating_the_parent() {
             unreachable!()
         };
         product.layout.arity = arity;
+        let empty = HashMap::new();
         let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Explicit::run(&mut PatternFolder { norm: &mut norm, renamings: HashMap::new() }, root)
+            Explicit::run(&mut PatternFolder { norm: &mut norm, renamings: &empty }, root)
         }));
         let error = rejected.expect_err("an invalid product layout cannot be reconstructed");
         let message = error

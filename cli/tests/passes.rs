@@ -183,12 +183,22 @@ fn inspection_preserves_output_and_identifies_every_selected_occurrence() {
 
 #[test]
 fn verified_localization_hands_procedures_to_later_passes() {
+    // Keep `shared` above the multi-use inlining budget so the first `normalize` leaves it bound
+    // for `localize`, which then hands a `LetProc` to the second `normalize`.
     let fixture = Fixture::new(
-        "let shared : Thk (Int -> Ret Int) = { fn x => ! numeric/int/add x 1 } in
+        "let shared : Thk (Int -> Ret Int) = { fn x =>
+            do a <- ! numeric/int/add x 1;
+            do b <- ! numeric/int/add a x;
+            do c <- ! numeric/int/add b a;
+            do d <- ! numeric/int/add c b;
+            do e <- ! numeric/int/add d c;
+            do f <- ! numeric/int/add e d;
+            do g <- ! numeric/int/add f e;
+            ! numeric/int/add g f
+        } in
         do first <- ! shared 1;
         do second <- ! shared first;
-        do status <- ! numeric/int/sub second 3;
-        ! process/exit status",
+        ! process/exit second",
     );
     let inspected = fixture.build(
         "normalize,localize,normalize",
@@ -1229,6 +1239,97 @@ fn typed_memory_kernels_preserve_checked_header_updates() {
                     &["--representation", policy],
                 ));
             }
+        }
+    }
+}
+
+#[test]
+fn multi_use_inlining_and_closed_localization_preserve_verification_across_schemes() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let builtin = workspace.join("lib/std/builtin.zy");
+    let prim = workspace.join("lib/std/primitive/package.zy");
+
+    // Repro 1: elided single-use string constructor captured by a small multi-use closure.
+    let repro1 = dir.path().join("repro1.zy");
+    std::fs::write(
+        &repro1,
+        format!(
+            "param (/stdio; /process; /OS; /Ret; /Thk; /Int; /String) : @(import(\"{}\")) in\n\
+             begin\n\
+               def Wrap = data | +Wrap : String end that\n\
+               do v <- ret (+Wrap(\"hello\") : Wrap);\n\
+               match v\n\
+               | +Wrap(x) =>\n\
+                 let f : Thk (Int -> Ret String) = {{ fn _ => ret x }} in\n\
+                 do s1 <- ! f 1;\n\
+                 do s2 <- ! f 2;\n\
+                 ! stdio/write_line s1 {{ ! stdio/write_line s2 {{ ! process/exit 0 }} }}\n\
+               end\n\
+             end\n",
+            builtin.display(),
+        ),
+    )
+    .unwrap();
+
+    // Repro 2: `int/lt` returning distinct constructors into a non-tail `match` followed by
+    // oversized open closures called inside `args/at` callbacks.
+    let repro2 = dir.path().join("repro2.zy");
+    std::fs::write(
+        &repro2,
+        format!(
+            "param (/args; /process; /OS; /Ret; /Thk; /Int) : @(import(\"{}\")) in\n\
+             let (/numeric; /text) = @(import(\"{}\")) in\n\
+             let int = numeric/int in\n\
+             let string = text/string in\n\
+             begin\n\
+               def Flag = data | +Yes : Int | +No : Unit end that\n\
+               ! args/at OS 0 {{ ! process/exit 0 }} {{\n\
+                 fn raw =>\n\
+                   ! string/parse_int OS raw {{ ! process/exit 0 }} {{\n\
+                     fn n =>\n\
+                       do flag <- ! int/lt (Ret Flag) n 10 {{ ret (+Yes(n) : Flag) }} {{ ret (+No() : Flag) }};\n\
+                       do x <- match flag | +Yes(k) => ret k | +No() => ret 0 end;\n\
+                       let h : Thk (Int -> Ret Int) = {{ fn y =>\n\
+                         do a <- ! int/add y x;\n\
+                         do b <- ! int/add a y;\n\
+                         do c <- ! int/add b a;\n\
+                         do d <- ! int/add c b;\n\
+                         do e <- ! int/add d c;\n\
+                         do f <- ! int/add e d;\n\
+                         do g <- ! int/add f e;\n\
+                         ! int/add g f\n\
+                       }} in\n\
+                       let f : Thk (Int -> Ret Int) = {{ fn z =>\n\
+                         do a <- ! h z;\n\
+                         do b <- ! h a;\n\
+                         do c <- ! int/add b z;\n\
+                         do d <- ! int/add c a;\n\
+                         do e <- ! int/add d b;\n\
+                         do p <- ! int/add e c;\n\
+                         do q <- ! int/add p d;\n\
+                         ! int/add q e\n\
+                       }} in\n\
+                       ! args/at OS 1 {{ do r <- ! f 1; ! process/exit r }} {{ fn _ => do r <- ! f 2; ! process/exit r }}\n\
+                   }}\n\
+               }}\n\
+             end\n",
+            builtin.display(),
+            prim.display(),
+        ),
+    )
+    .unwrap();
+
+    for source in [&repro1, &repro2] {
+        for &scheme in SpsScheme::ALL {
+            let output = Command::new(env!("CARGO_BIN_EXE_zydeco"))
+                .current_dir(&workspace)
+                .args(["build", "--target", "zir", "--verify-passes", "--sps-scheme"])
+                .arg(scheme.to_string())
+                .arg(source)
+                .output()
+                .unwrap();
+            Fixture::assert_success(&output);
         }
     }
 }

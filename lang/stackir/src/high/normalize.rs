@@ -2,7 +2,9 @@
 //!
 //! Producer facts flow into consumers; surviving consumers return field demands.
 //! Stack substitution stops at binders, including branch joins. General closure
-//! bodies move only from literal forces or singly used variable bindings.
+//! bodies move from literal forces or singly used variable bindings; small
+//! non-recursive closures and known comatch arms may also inline across multiple
+//! force sites with freshened binders.
 
 use super::{
     check::FragmentProgram,
@@ -16,6 +18,7 @@ use std::{collections::HashMap, convert::Infallible, rc::Rc};
 use zydeco_foundation::{fold::Explicit, pass::CompilerPass};
 
 mod fold;
+mod inline;
 mod pattern;
 mod decision;
 
@@ -49,21 +52,44 @@ enum KnownValue {
         body: CompuId,
         env: EnvId,
     },
+    /// A small non-recursive closure or comatch eligible for multi-use inlining with freshened
+    /// binders. `fallback` forwards surviving value-position uses to an existing output binding.
+    SmallClosure {
+        body: CompuId,
+        env: EnvId,
+        fallback: Option<DefId>,
+    },
     /// A procedure with exactly one call, whose body moves to that call.
     Procedure {
         body: CompuId,
         env: EnvId,
     },
     Product(Vec<Rc<KnownValue>>),
-    Constructor(CtorIdx, Rc<KnownValue>),
+    Constructor {
+        tag: CtorIdx,
+        payload: Rc<KnownValue>,
+        /// For a singly used, discardable product payload, retain the original payload value so a
+        /// matching `CoprodMatch` can split it via `Work::Binding` without retaining the tag box.
+        product_payload: Option<ScopedValue>,
+    },
 }
 
 #[derive(Clone, Copy)]
 struct EnvId(usize);
 
+#[derive(Clone)]
+struct EnvBinding {
+    known: Rc<KnownValue>,
+    output: DefId,
+}
+
 struct Environment {
     parent: Option<EnvId>,
-    bindings: HashMap<DefId, Rc<KnownValue>>,
+    bindings: HashMap<DefId, EnvBinding>,
+    /// Whether binders introduced in this scope allocate fresh output `DefId`s.
+    freshen: bool,
+    /// Current nesting depth of multi-use inlining.
+    inline_depth: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -103,7 +129,8 @@ struct StackResidual {
 }
 
 /// Consume a lexical program and rebuild its normalized tree with fresh nodes.
-/// Shared bodies stay bound, so moving a body preserves its definition IDs.
+/// Moving a single-use body preserves its definition IDs; multi-use inlined bodies freshen every
+/// binder in their scope so output definition IDs stay unique.
 #[derive(AsRef, AsMut)]
 struct Normalization {
     source: SpsArena,
@@ -113,10 +140,14 @@ struct Normalization {
     root: CompuId,
     envs: Vec<Environment>,
     delayed_stacks: Vec<ScopedStack>,
+    /// Whether each delayed stack and every frame beneath it already freshens its binders.
+    delayed_stacks_freshened: Vec<bool>,
     /// Conservative syntactic occurrence counts, including currently dead uses.
     occurrences: HashMap<DefId, usize>,
     /// Conservative syntactic counts of the calls of each procedure.
     calls: HashMap<DefId, usize>,
+    /// Remaining program-wide cost budget for multi-use inlining.
+    inlined_nodes_remaining: usize,
     /// The scheme whose fragment both the input and the output belong to.
     scheme: SpsScheme,
 }
@@ -138,8 +169,25 @@ impl Normalization {
             }
             counts
         });
-        let envs = vec![Environment { parent: None, bindings: HashMap::new() }];
-        Self { source, arena, root, envs, delayed_stacks: Vec::new(), occurrences, calls, scheme }
+        let inlined_nodes_remaining = source.inner.compus.len().saturating_mul(4).max(2048);
+        let envs = vec![Environment {
+            parent: None,
+            bindings: HashMap::new(),
+            freshen: false,
+            inline_depth: 0,
+        }];
+        Self {
+            source,
+            arena,
+            root,
+            envs,
+            delayed_stacks: Vec::new(),
+            delayed_stacks_freshened: Vec::new(),
+            occurrences,
+            calls,
+            inlined_nodes_remaining,
+            scheme,
+        }
     }
 
     /// A procedure called exactly once moves its body to the call; others stay bound.
@@ -157,30 +205,92 @@ impl Normalization {
         FragmentProgram::from_pass(SpsProgram::new(self.arena, root), self.scheme)
     }
 
-    fn lookup(&self, mut env: EnvId, def: DefId) -> Rc<KnownValue> {
+    fn lookup_binding(&self, mut env: EnvId, def: DefId) -> (Rc<KnownValue>, DefId) {
         loop {
-            let Environment { parent, bindings } = &self.envs[env.0];
-            if let Some(value) = bindings.get(&def) {
-                return value.clone();
+            let Environment { parent, bindings, .. } = &self.envs[env.0];
+            if let Some(binding) = bindings.get(&def) {
+                return (binding.known.clone(), binding.output);
             }
             match parent {
                 | Some(parent) => env = *parent,
-                | None => return Rc::default(),
+                | None => return (Rc::default(), def),
             }
         }
     }
 
-    fn extend(
-        &mut self, parent: EnvId, bindings: impl IntoIterator<Item = (DefId, Rc<KnownValue>)>,
-    ) -> EnvId {
+    fn output_def(&self, env: EnvId, def: DefId) -> DefId {
+        self.lookup_binding(env, def).1
+    }
+
+    fn alloc_like(&mut self, original: DefId) -> DefId {
+        let name = self.arena.admin.def_name(&original);
+        self.arena.admin.alloc_def(name)
+    }
+
+    fn freshen_def(&mut self, env: EnvId, original: DefId) -> DefId {
+        if self.envs[env.0].freshen { self.alloc_like(original) } else { original }
+    }
+
+    fn freshen_env(&mut self, parent: EnvId) -> EnvId {
+        let inline_depth = self.envs[parent.0].inline_depth;
         let env = EnvId(self.envs.len());
-        self.envs
-            .push(Environment { parent: Some(parent), bindings: bindings.into_iter().collect() });
+        self.envs.push(Environment {
+            parent: Some(parent),
+            bindings: HashMap::new(),
+            freshen: true,
+            inline_depth,
+        });
         env
     }
 
+    fn extend_bindings(
+        &mut self, parent: EnvId, bindings: impl IntoIterator<Item = (DefId, EnvBinding)>,
+    ) -> EnvId {
+        let freshen = self.envs[parent.0].freshen;
+        let inline_depth = self.envs[parent.0].inline_depth;
+        let env = EnvId(self.envs.len());
+        self.envs.push(Environment {
+            parent: Some(parent),
+            bindings: bindings.into_iter().collect(),
+            freshen,
+            inline_depth,
+        });
+        env
+    }
+
+    fn extend_with_freshen(
+        &mut self, parent: EnvId, facts: Vec<(DefId, Rc<KnownValue>)>,
+    ) -> (EnvId, HashMap<DefId, DefId>) {
+        let freshen = self.envs[parent.0].freshen;
+        let inline_depth = self.envs[parent.0].inline_depth;
+        let mut renamings = HashMap::new();
+        let mut bindings = HashMap::with_capacity(facts.len());
+        for (def, known) in facts {
+            let output = if freshen {
+                *renamings.entry(def).or_insert_with(|| self.alloc_like(def))
+            } else {
+                def
+            };
+            bindings.insert(def, EnvBinding { known, output });
+        }
+        let env = EnvId(self.envs.len());
+        self.envs.push(Environment { parent: Some(parent), bindings, freshen, inline_depth });
+        (env, renamings)
+    }
+
     fn bind(&mut self, env: EnvId, binder: VPatId, value: Rc<KnownValue>) -> EnvId {
-        self.extend(env, self.pattern_facts(binder, value))
+        let facts = self.pattern_facts(binder, value);
+        self.extend_bindings(
+            env,
+            facts.into_iter().map(|(def, known)| (def, EnvBinding { known, output: def })),
+        )
+    }
+
+    fn bind_pattern(
+        &mut self, env: EnvId, binder: VPatId, value: Rc<KnownValue>,
+    ) -> (EnvId, HashMap<DefId, DefId>) {
+        let facts = self.pattern_facts(binder, value);
+        self.extend_with_freshen(env, facts)
     }
 
     fn pattern_facts(&self, id: VPatId, value: Rc<KnownValue>) -> Vec<(DefId, Rc<KnownValue>)> {
@@ -195,7 +305,9 @@ impl Normalization {
                 }
                 | ValuePattern::Ctor(Ctor(ctor, body)) => {
                     let value = match value.as_ref() {
-                        | KnownValue::Constructor(tag, body) if tag == ctor => body.clone(),
+                        | KnownValue::Constructor { tag, payload, .. } if tag == ctor => {
+                            payload.clone()
+                        }
                         | _ => Rc::default(),
                     };
                     pending.push((*body, value));
@@ -221,28 +333,57 @@ impl Normalization {
     }
 
     /// Products and aliases of patterns can share a closure among several names.
-    /// Only a simple, singly used binding may transfer ownership of a body.
+    /// Exclusive ownership never crosses sharing, but small non-recursive closures promote to
+    /// multi-use inlinable closures whose binders freshen at each force site.
     fn shared(&self, id: ValueId, env: EnvId) -> Rc<KnownValue> {
         let known = self.known(id, env);
-        if matches!(known.as_ref(), KnownValue::Closure { .. }) {
-            if let Value::Var(def) = self.source.inner.values[&id] {
-                Rc::new(KnownValue::Alias(def))
-            } else {
-                Rc::default()
+        match known.as_ref() {
+            | KnownValue::Closure { body, env: closure_env } => {
+                let fallback = match self.source.inner.values[&id] {
+                    | Value::Var(def) => Some(self.output_def(env, def)),
+                    | _ => None,
+                };
+                if inline::is_small_closure(&self.source.inner, *body) {
+                    Rc::new(KnownValue::SmallClosure { body: *body, env: *closure_env, fallback })
+                } else if let Some(alias) = fallback {
+                    Rc::new(KnownValue::Alias(alias))
+                } else {
+                    Rc::default()
+                }
             }
-        } else {
-            known
+            | KnownValue::Unknown => {
+                if let Value::Ext(ValueExt::Closure(Closure { body, .. })) =
+                    self.source.inner.values[&id]
+                    && inline::is_small_closure(&self.source.inner, body)
+                {
+                    Rc::new(KnownValue::SmallClosure { body, env, fallback: None })
+                } else {
+                    known
+                }
+            }
+            | KnownValue::Constructor { tag, payload, .. } => Rc::new(KnownValue::Constructor {
+                tag: tag.clone(),
+                payload: payload.clone(),
+                product_payload: None,
+            }),
+            | _ => known,
         }
     }
 
     fn known(&self, id: ValueId, env: EnvId) -> Rc<KnownValue> {
         match &self.source.inner.values[&id] {
             | Value::Var(def) => {
-                let known = self.lookup(env, *def);
-                if matches!(known.as_ref(), KnownValue::Unknown) {
-                    Rc::new(KnownValue::Alias(*def))
-                } else {
-                    known
+                let (known, output) = self.lookup_binding(env, *def);
+                match known.as_ref() {
+                    | KnownValue::Unknown => Rc::new(KnownValue::Alias(output)),
+                    | KnownValue::SmallClosure { body, env: closure_env, fallback } => {
+                        Rc::new(KnownValue::SmallClosure {
+                            body: *body,
+                            env: *closure_env,
+                            fallback: fallback.or(Some(output)),
+                        })
+                    }
+                    | _ => known,
                 }
             }
             | Value::Ext(ValueExt::Closure(Closure { body, .. }))
@@ -282,9 +423,11 @@ impl Normalization {
                 };
                 Rc::new(KnownValue::Product(fields))
             }
-            | Value::Ctor(Ctor(ctor, body)) => {
-                Rc::new(KnownValue::Constructor(ctor.clone(), self.shared(*body, env)))
-            }
+            | Value::Ctor(Ctor(ctor, body)) => Rc::new(KnownValue::Constructor {
+                tag: ctor.clone(),
+                payload: self.shared(*body, env),
+                product_payload: None,
+            }),
             | Value::Triv(_) => Rc::new(KnownValue::Triv),
             | Value::Literal(literal) => Rc::new(KnownValue::Literal(literal.clone())),
             | Value::Primitive(Primitive { operation, operands }) => self
@@ -312,16 +455,124 @@ impl Normalization {
             {
                 return Rc::new(KnownValue::Closure { body, env: value.env });
             }
-            known
-        } else if matches!(known.as_ref(), KnownValue::Closure { .. }) {
-            if let Value::Var(def) = self.source.inner.values[&value.node] {
-                Rc::new(KnownValue::Alias(def))
-            } else {
-                Rc::default()
+            if let Value::Ctor(Ctor(tag, payload_node)) = &self.source.inner.values[&value.node]
+                && matches!(self.source.inner.values[payload_node], Value::VCons(_))
+                && self.discardable(*payload_node)
+                && let KnownValue::Constructor { payload, .. } = known.as_ref()
+            {
+                return Rc::new(KnownValue::Constructor {
+                    tag: tag.clone(),
+                    payload: payload.clone(),
+                    product_payload: Some(ScopedValue { node: *payload_node, env: value.env }),
+                });
             }
-        } else {
             known
+        } else {
+            match known.as_ref() {
+                | KnownValue::Closure { body, env } => {
+                    let fallback = match self.source.inner.values[&value.node] {
+                        | Value::Var(def) => Some(self.output_def(value.env, def)),
+                        | _ => None,
+                    };
+                    if inline::is_small_closure(&self.source.inner, *body) {
+                        Rc::new(KnownValue::SmallClosure { body: *body, env: *env, fallback })
+                    } else if let Some(alias) = fallback {
+                        Rc::new(KnownValue::Alias(alias))
+                    } else {
+                        Rc::default()
+                    }
+                }
+                | KnownValue::Unknown => {
+                    if let Value::Ext(ValueExt::Closure(Closure { body, .. })) =
+                        self.source.inner.values[&value.node]
+                        && inline::is_small_closure(&self.source.inner, body)
+                    {
+                        Rc::new(KnownValue::SmallClosure { body, env: value.env, fallback: None })
+                    } else {
+                        Rc::default()
+                    }
+                }
+                | KnownValue::Constructor { tag, payload, .. } => {
+                    Rc::new(KnownValue::Constructor {
+                        tag: tag.clone(),
+                        payload: payload.clone(),
+                        product_payload: None,
+                    })
+                }
+                | _ => known,
+            }
         }
+    }
+
+    /// Enter a multi-use inlinable closure or selected comatch arm with a flat, sanitized capture
+    /// environment and fresh binder allocation enabled.
+    fn enter_small_closure(
+        &mut self, body: CompuId, closure_env: EnvId, stack: ScopedStack, caller_env: EnvId,
+    ) -> Option<(CompuId, EnvId, ScopedStack)> {
+        let caller_depth = self.envs[caller_env.0].inline_depth;
+        if caller_depth >= inline::MAX_INLINE_DEPTH {
+            return None;
+        }
+        let (target, entry_stack) = match &self.source.inner.compus[&body] {
+            | Computation::CoCase(SCoMatch { scrut, arms })
+                if matches!(self.source.inner.stacks[scrut], Stack::Var(StackVar)) =>
+            {
+                let resolved = self.resolve_stack(stack);
+                let Stack::Tag(Cons(tag, rest)) = &self.source.inner.stacks[&resolved.node] else {
+                    return None;
+                };
+                let arm = arms.iter().find(|arm| arm.dtor.0 == *tag)?;
+                (arm.tail, ScopedStack { node: *rest, scope: resolved.scope })
+            }
+            | _ => (body, stack),
+        };
+        let summary =
+            inline::analyze_small_body(&self.source.inner, target, inline::MAX_INLINE_COST)?;
+        if summary.cost > self.inlined_nodes_remaining
+            || !self.can_enter_with_stack(target, entry_stack.clone())
+        {
+            return None;
+        }
+        let mut bindings = HashMap::with_capacity(summary.free.len());
+        for def in summary.free {
+            let (known, output) = self.lookup_binding(closure_env, def);
+            let (sanitized, output) = match known.as_ref() {
+                | KnownValue::External(_) | KnownValue::Literal(Literal::String(_)) => return None,
+                | KnownValue::Alias(alias) => (Rc::new(KnownValue::Alias(*alias)), *alias),
+                | KnownValue::Triv => (Rc::new(KnownValue::Triv), output),
+                | KnownValue::BuiltinBody(builtin) => {
+                    (Rc::new(KnownValue::BuiltinBody(*builtin)), output)
+                }
+                | KnownValue::Literal(literal) => {
+                    (Rc::new(KnownValue::Literal(literal.clone())), output)
+                }
+                | KnownValue::SmallClosure { body, env, fallback } => (
+                    Rc::new(KnownValue::SmallClosure {
+                        body: *body,
+                        env: *env,
+                        fallback: fallback.or(Some(output)),
+                    }),
+                    output,
+                ),
+                // Never duplicate exclusive single-use closures/procedures or compound values
+                // across inlined copies; reference the outer binding.
+                | KnownValue::Unknown
+                | KnownValue::Closure { .. }
+                | KnownValue::Procedure { .. }
+                | KnownValue::Product(_)
+                | KnownValue::Constructor { .. } => (Rc::default(), output),
+            };
+            bindings.insert(def, EnvBinding { known: sanitized, output });
+        }
+        self.inlined_nodes_remaining -= summary.cost;
+        let body_env = EnvId(self.envs.len());
+        self.envs.push(Environment {
+            parent: None,
+            bindings,
+            freshen: true,
+            inline_depth: caller_depth + 1,
+        });
+        Some((target, body_env, entry_stack))
     }
 
     /// Split matching introductions and eliminations into bindings in value
@@ -466,8 +717,8 @@ impl Normalization {
         }
     }
 
-    fn pattern(&mut self, id: VPatId) -> VPatId {
-        Explicit::run(&mut pattern::PatternFolder { norm: self, renamings: HashMap::new() }, id)
+    fn pattern_with(&mut self, id: VPatId, renamings: &HashMap<DefId, DefId>) -> VPatId {
+        Explicit::run(&mut pattern::PatternFolder { norm: self, renamings }, id)
     }
 
     /// A builtin body can be expanded repeatedly inside one continuation. Each
@@ -482,20 +733,74 @@ impl Normalization {
                 (original, fresh)
             })
             .collect();
-        let env = self.extend(
+        let env = self.extend_bindings(
             env,
-            renamings
-                .iter()
-                .map(|(original, fresh)| (*original, Rc::new(KnownValue::Alias(*fresh)))),
+            renamings.iter().map(|(original, fresh)| {
+                (
+                    *original,
+                    EnvBinding { known: Rc::new(KnownValue::Alias(*fresh)), output: *fresh },
+                )
+            }),
         );
-        let pattern = Explicit::run(&mut pattern::PatternFolder { norm: self, renamings }, result);
+        let pattern = Explicit::run(
+            &mut pattern::PatternFolder { norm: self, renamings: &renamings },
+            result,
+        );
         (pattern, env)
     }
 
     fn delay_stack(&mut self, stack: ScopedStack) -> ScopedStackId {
+        let freshened = self.envs[stack.scope.values.0].freshen
+            && stack.scope.stack.is_none_or(|outer| self.delayed_stacks_freshened[outer.0]);
         let id = ScopedStackId(self.delayed_stacks.len());
         self.delayed_stacks.push(stack);
+        self.delayed_stacks_freshened.push(freshened);
         id
+    }
+
+    /// Ensure a delayed stack chain freshens binders whenever a branch duplicates it across arms.
+    fn freshen_stack(&mut self, id: ScopedStackId) -> ScopedStackId {
+        if self.delayed_stacks_freshened[id.0] {
+            return id;
+        }
+        let mut chain = Vec::new();
+        let mut cursor = Some(id);
+        while let Some(current) = cursor {
+            if self.delayed_stacks_freshened[current.0] {
+                break;
+            }
+            chain.push(current);
+            cursor = self.delayed_stacks[current.0].scope.stack;
+        }
+        let mut rebuilt = cursor;
+        for current in chain.into_iter().rev() {
+            let ScopedStack { node, scope } = self.delayed_stacks[current.0].clone();
+            let values = if self.envs[scope.values.0].freshen {
+                scope.values
+            } else {
+                self.freshen_env(scope.values)
+            };
+            rebuilt = Some(
+                self.delay_stack(ScopedStack { node, scope: Scope { values, stack: rebuilt } }),
+            );
+        }
+        rebuilt.expect("non-empty freshen chain")
+    }
+
+    fn inherit_inline_context(&mut self, env: EnvId, caller: EnvId) -> EnvId {
+        let freshen = self.envs[caller.0].freshen || self.envs[env.0].freshen;
+        let inline_depth = self.envs[caller.0].inline_depth.max(self.envs[env.0].inline_depth);
+        if freshen == self.envs[env.0].freshen && inline_depth == self.envs[env.0].inline_depth {
+            return env;
+        }
+        let next = EnvId(self.envs.len());
+        self.envs.push(Environment {
+            parent: Some(env),
+            bindings: HashMap::new(),
+            freshen,
+            inline_depth,
+        });
+        next
     }
 
     /// Whether a delayed stack resolves to the ambient stack of the output.
@@ -623,6 +928,19 @@ mod tests {
         fn returning_thunk(&mut self) -> ValueId {
             let value = self.build(Triv);
             let body = self.ret(value);
+            self.build(Closure { stack: StackVar, body })
+        }
+
+        /// A non-recursive closure whose body exceeds `inline::MAX_INLINE_COST`, used to test
+        /// that oversized shared closures stay bound rather than duplicating.
+        fn large_returning_thunk(&mut self) -> ValueId {
+            let value = self.build(Triv);
+            let mut body = self.ret(value);
+            for _ in 0..=inline::MAX_INLINE_COST {
+                let binder: VPatId = self.build(Hole);
+                let bindee: ValueId = self.build(Triv);
+                body = self.build(Let { binder, bindee, tail: body });
+            }
             self.build(Closure { stack: StackVar, body })
         }
 
@@ -1053,12 +1371,12 @@ mod tests {
     }
 
     #[test]
-    fn general_closure_bodies_move_only_through_single_use_bindings() {
+    fn oversized_general_closure_bodies_move_only_through_single_use_bindings() {
         for shared in [false, true] {
             let mut fixture = Fixture::default();
             let first = fixture.def("first");
             let second = fixture.def("second");
-            let thunk = fixture.returning_thunk();
+            let thunk = fixture.large_returning_thunk();
             let first_value = fixture.build(first);
             let (binder, tail) = if shared {
                 // Each alias has one use, but they share the same closure body.
@@ -1669,7 +1987,7 @@ mod tests {
         let a = fixture.def("a");
         let b = fixture.def("b");
         let p = fixture.def("p");
-        let closure = fixture.returning_thunk();
+        let closure = fixture.large_returning_thunk();
 
         // `(f, ())` packs `f` despite `f` only appearing once in `values`.
         let f_var: ValueId = fixture.build(f);
@@ -1890,5 +2208,792 @@ mod tests {
                 assert!(!has_match && !has_kont, "distinct hits must commute away kont & match");
             }
         }
+    }
+
+    fn assert_unique_binders(program: &SpsProgram) {
+        use crate::high::traverse::{Edge, Node, Occurrence, Traversal, Visitor};
+        use std::collections::HashSet;
+
+        #[derive(Default)]
+        struct UniqueBinders {
+            seen: HashSet<DefId>,
+        }
+
+        impl Visitor<Sps> for UniqueBinders {
+            fn enter(&mut self, node: Node<'_>, _: Edge, occurrence: Occurrence) {
+                if occurrence != Occurrence::First {
+                    return;
+                }
+                match node {
+                    | Node::Pattern(_, ValuePattern::Var(def)) => {
+                        assert!(self.seen.insert(*def), "duplicate pattern binder {def:?}");
+                    }
+                    | Node::Computation(_, Computation::Ext(CompuExt::Fix(SFix { param, .. }))) => {
+                        assert!(self.seen.insert(*param), "duplicate fix binder {param:?}");
+                    }
+                    | Node::Computation(
+                        _,
+                        Computation::Ext(CompuExt::LetProc(LetProc { procedure, .. })),
+                    ) => {
+                        assert!(
+                            self.seen.insert(*procedure),
+                            "duplicate procedure binder {procedure:?}"
+                        );
+                    }
+                    | _ => {}
+                }
+            }
+        }
+
+        let mut checker = UniqueBinders::default();
+        Traversal { arena: &program.arena().inner }.run(program.root().into(), &mut checker);
+    }
+
+    #[test]
+    fn small_multi_use_closure_inlines_with_unique_freshened_binders_across_schemes() {
+        use crate::SpsLowConverter;
+
+        for scheme in [SpsScheme::BranchJoin, SpsScheme::Duplicating, SpsScheme::Full] {
+            let mut fixture = Fixture { scheme, ..Fixture::default() };
+            // Small helper mirroring `height`:
+            // `let h = { • -> let arg(t) = • in case t | C0() -> • @ 0 | C1(x) -> • @ x }`
+            let h = fixture.def("height");
+            let t = fixture.def("t");
+            let x = fixture.def("x");
+            let arg_a = fixture.def("arg_a");
+            let arg_b = fixture.def("arg_b");
+            let r1 = fixture.def("r1");
+
+            let zero = fixture.build(Literal::Integer(IntegerLiteral::Int(0)));
+            let arm0_tail = fixture.ret(zero);
+            let triv_pat = fixture.build(Triv);
+            let arm0_pat = fixture.build(Ctor(Fixture::ctor(0), triv_pat));
+            let x_val = fixture.build(x);
+            let arm1_tail = fixture.ret(x_val);
+            let x_pat = fixture.build(x);
+            let arm1_pat = fixture.build(Ctor(Fixture::ctor(1), x_pat));
+            let t_val = fixture.build(t);
+            let mut body = fixture.build(SCoprodMatch {
+                scrut: t_val,
+                arms: vec![
+                    Matcher { binder: arm0_pat, tail: arm0_tail },
+                    Matcher { binder: arm1_pat, tail: arm1_tail },
+                ],
+            });
+            if scheme == SpsScheme::BranchJoin {
+                let guard = fixture.build(StackVar);
+                body = fixture.build(Let { binder: StackVar, bindee: guard, tail: body });
+            }
+            let t_pat = fixture.build(t);
+            let ambient = fixture.build(StackVar);
+            let body =
+                fixture.build(Let { binder: Cons(t_pat, StackVar), bindee: ambient, tail: body });
+            let closure = fixture.build(Closure { stack: StackVar, body });
+
+            // Call `h` twice: `do r1 <- h ! arg_a; h ! arg_b` (keeping `r1` live across call 2).
+            let r1_val = fixture.build(r1);
+            let r2 = fixture.def("r2");
+            let r2_val = fixture.build(r2);
+            let pair = fixture.build(VCons::new(vec![r1_val, r2_val], ProductLayout { arity: 2 }));
+            let done = fixture.ret(pair);
+            let r2_pat = fixture.build(r2);
+            let kont2 = fixture.build(Kont { binder: r2_pat, body: done });
+            let arg_b_val: ValueId = fixture.build(arg_b);
+            let h2: ValueId = fixture.build(h);
+            let call2 = if scheme == SpsScheme::Full {
+                let amb = fixture.build(StackVar);
+                let c = fixture.build(SForce { thunk: h2, stack: amb });
+                let amb = fixture.build(StackVar);
+                let frame: StackId = fixture.build(Cons(arg_b_val, amb));
+                let c = fixture.build(Let { binder: StackVar, bindee: frame, tail: c });
+                fixture.build(Let { binder: StackVar, bindee: kont2, tail: c })
+            } else {
+                let stack = fixture.build(Cons(arg_b_val, kont2));
+                fixture.build(SForce { thunk: h2, stack })
+            };
+            let r1_pat = fixture.build(r1);
+            let kont1 = fixture.build(Kont { binder: r1_pat, body: call2 });
+            let arg_a_val: ValueId = fixture.build(arg_a);
+            let h1: ValueId = fixture.build(h);
+            let call1 = if scheme == SpsScheme::Full {
+                let amb = fixture.build(StackVar);
+                let c = fixture.build(SForce { thunk: h1, stack: amb });
+                let amb = fixture.build(StackVar);
+                let frame: StackId = fixture.build(Cons(arg_a_val, amb));
+                let c = fixture.build(Let { binder: StackVar, bindee: frame, tail: c });
+                fixture.build(Let { binder: StackVar, bindee: kont1, tail: c })
+            } else {
+                let stack = fixture.build(Cons(arg_a_val, kont1));
+                fixture.build(SForce { thunk: h1, stack })
+            };
+            let h_pat = fixture.build(h);
+            let tail = fixture.build(Let { binder: h_pat, bindee: closure, tail: call1 });
+            let arg_b_pat = fixture.build(arg_b);
+            let amb = fixture.build(StackVar);
+            let tail = fixture.build(Let { binder: Cons(arg_b_pat, StackVar), bindee: amb, tail });
+            let arg_a_pat = fixture.build(arg_a);
+            let amb = fixture.build(StackVar);
+            let root = fixture.build(Let { binder: Cons(arg_a_pat, StackVar), bindee: amb, tail });
+
+            let normalized = fixture.normalize(root);
+            assert_unique_binders(&normalized);
+            let inner = &normalized.arena().inner;
+            assert!(
+                !inner.values.iter().any(|(_, v)| matches!(v, Value::Ext(ValueExt::Closure(_)))),
+                "small shared closure must inline and prune its binding under {scheme:?}"
+            );
+            assert!(
+                !inner
+                    .compus
+                    .iter()
+                    .any(|(_, c)| matches!(c, Computation::Ext(CompuExt::Force(_)))),
+                "all force sites must inline under {scheme:?}"
+            );
+            // Under Duplicating, the first call's continuation (containing the second call) is
+            // duplicated across both arms of the first match, expanding `h` three times with
+            // distinct freshened binders.
+            let expected_matches = if scheme == SpsScheme::Duplicating { 3 } else { 2 };
+            assert_eq!(
+                inner
+                    .compus
+                    .iter()
+                    .filter(|(_, c)| matches!(c, Computation::CoprodMatch(_)))
+                    .count(),
+                expected_matches,
+                "every reachable force site must expand the match body under {scheme:?}"
+            );
+            let fragment = FragmentProgram::try_new(normalized, scheme).unwrap();
+            SpsLowConverter.run(fragment).unwrap();
+        }
+    }
+
+    #[test]
+    fn small_multi_use_comatch_inlines_at_known_tags_and_keeps_binding_when_escaping() {
+        let tag_id = DtorIdx { idx: 0, name: DtorName::new("id") };
+        let tag_const = DtorIdx { idx: 1, name: DtorName::new("const") };
+
+        for escaping in [false, true] {
+            let mut fixture = Fixture::default();
+            let dict = fixture.def("dict");
+            let v1 = fixture.def("v1");
+            let v2 = fixture.def("v2");
+            let input = fixture.def("input");
+
+            // `.id => fn v1 => ret v1`, `.const => fn v2 => ret 42`
+            let v1_val = fixture.build(v1);
+            let id_ret = fixture.ret(v1_val);
+            let v1_pat = fixture.build(v1);
+            let amb = fixture.build(StackVar);
+            let id_arm =
+                fixture.build(Let { binder: Cons(v1_pat, StackVar), bindee: amb, tail: id_ret });
+
+            let forty_two = fixture.build(Literal::Integer(IntegerLiteral::Int(42)));
+            let const_ret = fixture.ret(forty_two);
+            let v2_pat = fixture.build(v2);
+            let amb = fixture.build(StackVar);
+            let const_arm =
+                fixture.build(Let { binder: Cons(v2_pat, StackVar), bindee: amb, tail: const_ret });
+
+            let scrut = fixture.build(StackVar);
+            let cocase = fixture.build(SCoMatch {
+                scrut,
+                arms: vec![
+                    CoMatcher { dtor: Cons(tag_id.clone(), StackVar), tail: id_arm },
+                    CoMatcher { dtor: Cons(tag_const.clone(), StackVar), tail: const_arm },
+                ],
+            });
+            let dict_closure = fixture.build(Closure { stack: StackVar, body: cocase });
+
+            // Site 1: `dict ! .id :: arg(input) :: kont x -> Site 2`
+            let x = fixture.def("x");
+            let y = fixture.def("y");
+            let x_val = fixture.build(x);
+            let y_val = fixture.build(y);
+            let final_val = if escaping {
+                let d_escape = fixture.build(dict);
+                fixture.build(VCons::new(vec![x_val, y_val, d_escape], ProductLayout { arity: 3 }))
+            } else {
+                fixture.build(VCons::new(vec![x_val, y_val], ProductLayout { arity: 2 }))
+            };
+            let done = fixture.ret(final_val);
+            let y_pat = fixture.build(y);
+            let kont2 = fixture.build(Kont { binder: y_pat, body: done });
+            let x_arg: ValueId = fixture.build(x);
+            let stack2: StackId = fixture.build(Cons(x_arg, kont2));
+            let stack2 = fixture.build(Cons(tag_const.clone(), stack2));
+            let d2: ValueId = fixture.build(dict);
+            let call2 = fixture.build(SForce { thunk: d2, stack: stack2 });
+
+            let x_pat = fixture.build(x);
+            let kont1 = fixture.build(Kont { binder: x_pat, body: call2 });
+            let in_arg: ValueId = fixture.build(input);
+            let stack1: StackId = fixture.build(Cons(in_arg, kont1));
+            let stack1 = fixture.build(Cons(tag_id.clone(), stack1));
+            let d1: ValueId = fixture.build(dict);
+            let call1 = fixture.build(SForce { thunk: d1, stack: stack1 });
+
+            let dict_pat = fixture.build(dict);
+            let tail = fixture.build(Let { binder: dict_pat, bindee: dict_closure, tail: call1 });
+            let in_pat = fixture.build(input);
+            let amb = fixture.build(StackVar);
+            let root = fixture.build(Let { binder: Cons(in_pat, StackVar), bindee: amb, tail });
+
+            let normalized = fixture.normalize(root);
+            assert_unique_binders(&normalized);
+            let inner = &normalized.arena().inner;
+            assert!(
+                !inner
+                    .compus
+                    .iter()
+                    .any(|(_, c)| matches!(c, Computation::Ext(CompuExt::Force(_))))
+            );
+            assert_eq!(
+                inner.compus.iter().filter(|(_, c)| matches!(c, Computation::CoCase(_))).count(),
+                usize::from(escaping),
+                "comatch binding survives only when escaping as a value"
+            );
+        }
+    }
+
+    #[test]
+    fn recursive_closures_and_captured_exclusive_large_closures_are_never_duplicated() {
+        // Negative 1: small closure wrapping an `SFix` must never multi-use inline.
+        let mut fixture = Fixture::default();
+        let f = fixture.def("f");
+        let loop_def = fixture.def("loop");
+        let loop_val = fixture.build(loop_def);
+        let self_call = fixture.force(loop_val);
+        let amb = fixture.build(StackVar);
+        let fix_body = fixture.build(SFix { param: loop_def, stack: amb, body: self_call });
+        let rec_closure = fixture.build(Closure { stack: StackVar, body: fix_body });
+        let f2 = fixture.build(f);
+        let call2 = fixture.force(f2);
+        let hole = fixture.build(Hole);
+        let kont = fixture.build(Kont { binder: hole, body: call2 });
+        let f1 = fixture.build(f);
+        let call1 = fixture.build(SForce { thunk: f1, stack: kont });
+        let f_pat = fixture.build(f);
+        let root = fixture.build(Let { binder: f_pat, bindee: rec_closure, tail: call1 });
+        let normalized = fixture.normalize(root);
+        assert_unique_binders(&normalized);
+        assert_eq!(
+            normalized
+                .arena()
+                .inner
+                .compus
+                .iter()
+                .filter(|(_, c)| matches!(c, Computation::Ext(CompuExt::Fix(_))))
+                .count(),
+            1,
+            "recursive closure body must not be duplicated across multiple force sites"
+        );
+
+        // Negative 2: small multi-use wrapper calling an exclusive oversized closure `big`
+        // must demote `big` to a variable reference rather than duplicating `big`'s body.
+        let mut fixture = Fixture::default();
+        let big = fixture.def("big");
+        let wrap = fixture.def("wrap");
+        let big_closure = fixture.large_returning_thunk();
+        let big_val = fixture.build(big);
+        let wrap_body = fixture.force(big_val);
+        let wrap_closure = fixture.build(Closure { stack: StackVar, body: wrap_body });
+        let w2 = fixture.build(wrap);
+        let call2 = fixture.force(w2);
+        let hole = fixture.build(Hole);
+        let kont = fixture.build(Kont { binder: hole, body: call2 });
+        let w1 = fixture.build(wrap);
+        let call1 = fixture.build(SForce { thunk: w1, stack: kont });
+        let wrap_pat = fixture.build(wrap);
+        let bind_wrap = fixture.build(Let { binder: wrap_pat, bindee: wrap_closure, tail: call1 });
+        let big_pat = fixture.build(big);
+        let root = fixture.build(Let { binder: big_pat, bindee: big_closure, tail: bind_wrap });
+        let normalized = fixture.normalize(root);
+        assert_unique_binders(&normalized);
+        assert_eq!(
+            normalized
+                .arena()
+                .inner
+                .values
+                .iter()
+                .filter(|(_, v)| matches!(v, Value::Ext(ValueExt::Closure(_))))
+                .count(),
+            1,
+            "exclusive oversized closure captured by a small wrapper must remain bound once"
+        );
+        assert_eq!(
+            normalized
+                .arena()
+                .inner
+                .compus
+                .iter()
+                .filter(|(_, c)| matches!(c, Computation::Ext(CompuExt::Force(_))))
+                .count(),
+            2,
+            "both sites must call the single shared `big` binding"
+        );
+    }
+
+    #[test]
+    fn small_multi_use_inlining_respects_traps_externals_strings_and_depth_limit() {
+        // Negative 3a: trapping argument before a non-extern step blocks multi-use inlining.
+        let mut fixture = Fixture::default();
+        let f = fixture.def("f");
+        let unknown = fixture.def("unknown");
+        let ret_zero = {
+            let zero = fixture.build(Literal::Integer(IntegerLiteral::Int(0)));
+            fixture.ret(zero)
+        };
+        let arg_hole = fixture.build(Hole);
+        let amb = fixture.build(StackVar);
+        let after_effect =
+            fixture.build(Let { binder: Cons(arg_hole, StackVar), bindee: amb, tail: ret_zero });
+        let kont_hole = fixture.build(Hole);
+        let effect_kont = fixture.build(Kont { binder: kont_hole, body: after_effect });
+        let unknown_val = fixture.build(unknown);
+        let body = fixture.build(SForce { thunk: unknown_val, stack: effect_kont });
+        let closure = fixture.build(Closure { stack: StackVar, body });
+        let trap1 = fixture.trap("left");
+        let trap2 = fixture.trap("right");
+        let amb = fixture.build(StackVar);
+        let stack2 = fixture.build(Cons(trap2, amb));
+        let f2 = fixture.build(f);
+        let call2 = fixture.build(SForce { thunk: f2, stack: stack2 });
+        let hole = fixture.build(Hole);
+        let kont = fixture.build(Kont { binder: hole, body: call2 });
+        let stack1 = fixture.build(Cons(trap1, kont));
+        let f1 = fixture.build(f);
+        let call1 = fixture.build(SForce { thunk: f1, stack: stack1 });
+        let f_pat = fixture.build(f);
+        let tail = fixture.build(Let { binder: f_pat, bindee: closure, tail: call1 });
+        let unk_pat = fixture.build(unknown);
+        let amb = fixture.build(StackVar);
+        let root = fixture.build(Let { binder: Cons(unk_pat, StackVar), bindee: amb, tail });
+        let normalized = fixture.normalize(root);
+        assert_unique_binders(&normalized);
+        assert_eq!(
+            normalized
+                .arena()
+                .inner
+                .values
+                .iter()
+                .filter(|(_, v)| matches!(v, Value::Ext(ValueExt::Closure(_))))
+                .count(),
+            1,
+            "trapping arguments must block multi-use inlining across preceding effects"
+        );
+
+        // Negative 3b: small shared closures containing a string literal or ExternCall stay bound.
+        for use_extern in [false, true] {
+            let mut fixture = Fixture::default();
+            let handler = fixture.def("handler");
+            let body = if use_extern {
+                let exit = fixture.external(BuiltinValueRole::Exit);
+                let hole = fixture.build(Hole);
+                let kont = fixture.build(Kont { binder: hole, body: exit });
+                fixture.build(ExternCall {
+                    function: ExternalFunction::Host(HostOp::Builtin(BuiltinValueRole::WriteStr)),
+                    stack: kont,
+                })
+            } else {
+                let text = fixture.build(Literal::String("M5".into()));
+                fixture.ret(text)
+            };
+            let closure = fixture.build(Closure { stack: StackVar, body });
+            let h2 = fixture.build(handler);
+            let call2 = fixture.force(h2);
+            let hole = fixture.build(Hole);
+            let kont = fixture.build(Kont { binder: hole, body: call2 });
+            let h1 = fixture.build(handler);
+            let call1 = fixture.build(SForce { thunk: h1, stack: kont });
+            let h_pat = fixture.build(handler);
+            let root = fixture.build(Let { binder: h_pat, bindee: closure, tail: call1 });
+            let normalized = fixture.normalize(root);
+            assert_unique_binders(&normalized);
+            assert_eq!(
+                normalized
+                    .arena()
+                    .inner
+                    .values
+                    .iter()
+                    .filter(|(_, v)| matches!(v, Value::Ext(ValueExt::Closure(_))))
+                    .count(),
+                1,
+                "string-literal and extern-call handlers must not duplicate across force sites"
+            );
+            assert_eq!(
+                normalized
+                    .arena()
+                    .inner
+                    .compus
+                    .iter()
+                    .filter(|(_, c)| matches!(c, Computation::Ext(CompuExt::Force(_))))
+                    .count(),
+                2,
+                "both force sites must call the shared handler"
+            );
+        }
+
+        // Negative 4: chained doubling wrappers `f0 -> f1 -> ... -> f10` stop at `MAX_INLINE_DEPTH`.
+        let mut fixture = Fixture::default();
+        let defs: Vec<_> = (0..11).map(|i| fixture.def(&format!("f{i}"))).collect();
+        let last_call = {
+            let v1 = fixture.build(defs[10]);
+            let v2 = fixture.build(defs[10]);
+            let c2 = fixture.force(v2);
+            let hole = fixture.build(Hole);
+            let kont = fixture.build(Kont { binder: hole, body: c2 });
+            fixture.build(SForce { thunk: v1, stack: kont })
+        };
+        let mut root = last_call;
+        for i in (1..11).rev() {
+            let v2: ValueId = fixture.build(defs[i - 1]);
+            let c2 = fixture.force(v2);
+            let hole = fixture.build(Hole);
+            let kont = fixture.build(Kont { binder: hole, body: c2 });
+            let v1: ValueId = fixture.build(defs[i - 1]);
+            let c1 = fixture.build(SForce { thunk: v1, stack: kont });
+            let closure = fixture.build(Closure { stack: StackVar, body: c1 });
+            let pat: VPatId = fixture.build(defs[i]);
+            root = fixture.build(Let { binder: pat, bindee: closure, tail: root });
+        }
+        let leaf = fixture.returning_thunk();
+        let pat0 = fixture.build(defs[0]);
+        root = fixture.build(Let { binder: pat0, bindee: leaf, tail: root });
+        let normalized = fixture.normalize(root);
+        assert_unique_binders(&normalized);
+        assert!(
+            normalized
+                .arena()
+                .inner
+                .compus
+                .iter()
+                .any(|(_, c)| matches!(c, Computation::Ext(CompuExt::Force(_)))),
+            "chained doubling multi-use closures must stop expanding at the depth limit"
+        );
+    }
+
+    #[test]
+    fn elided_string_constructor_captured_by_small_multi_use_closure_stays_closed() {
+        use crate::{SpsLowConverter, high::check::check};
+
+        // Repro for #1: `let v = +Wrap("hello") in match v | +Wrap(x) => let f = { fn _ => ret x }
+        // in do _ <- ! f 1; ! f 2` must not emit a dangling `Var(x)` or duplicate `"hello"`.
+        for scheme in [SpsScheme::BranchJoin, SpsScheme::Duplicating, SpsScheme::Full] {
+            let mut fixture = Fixture { scheme, ..Fixture::default() };
+            let wrap = Fixture::ctor(0);
+            let v = fixture.def("v");
+            let x = fixture.def("x");
+            let f = fixture.def("f");
+            let p = fixture.def("p");
+            let s1 = fixture.def("s1");
+            let s2 = fixture.def("s2");
+
+            let x_val = fixture.build(x);
+            let f_ret = fixture.ret(x_val);
+            let p_pat = fixture.build(p);
+            let amb = fixture.build(StackVar);
+            let f_body =
+                fixture.build(Let { binder: Cons(p_pat, StackVar), bindee: amb, tail: f_ret });
+            let f_closure = fixture.build(Closure { stack: StackVar, body: f_body });
+
+            let s1_val = fixture.build(s1);
+            let s2_val = fixture.build(s2);
+            let pair = fixture.build(VCons::new(vec![s1_val, s2_val], ProductLayout { arity: 2 }));
+            let done = fixture.ret(pair);
+            let s2_pat = fixture.build(s2);
+            let kont2 = fixture.build(Kont { binder: s2_pat, body: done });
+            let two: ValueId = fixture.build(Literal::Integer(IntegerLiteral::Int(2)));
+            let f2: ValueId = fixture.build(f);
+            let call2 = if scheme == SpsScheme::Full {
+                let amb = fixture.build(StackVar);
+                let c = fixture.build(SForce { thunk: f2, stack: amb });
+                let amb = fixture.build(StackVar);
+                let frame: StackId = fixture.build(Cons(two, amb));
+                let c = fixture.build(Let { binder: StackVar, bindee: frame, tail: c });
+                fixture.build(Let { binder: StackVar, bindee: kont2, tail: c })
+            } else {
+                let stack = fixture.build(Cons(two, kont2));
+                fixture.build(SForce { thunk: f2, stack })
+            };
+            let s1_pat = fixture.build(s1);
+            let kont1 = fixture.build(Kont { binder: s1_pat, body: call2 });
+            let one: ValueId = fixture.build(Literal::Integer(IntegerLiteral::Int(1)));
+            let f1: ValueId = fixture.build(f);
+            let call1 = if scheme == SpsScheme::Full {
+                let amb = fixture.build(StackVar);
+                let c = fixture.build(SForce { thunk: f1, stack: amb });
+                let amb = fixture.build(StackVar);
+                let frame: StackId = fixture.build(Cons(one, amb));
+                let c = fixture.build(Let { binder: StackVar, bindee: frame, tail: c });
+                fixture.build(Let { binder: StackVar, bindee: kont1, tail: c })
+            } else {
+                let stack = fixture.build(Cons(one, kont1));
+                fixture.build(SForce { thunk: f1, stack })
+            };
+            let f_pat = fixture.build(f);
+            let match_arm_tail =
+                fixture.build(Let { binder: f_pat, bindee: f_closure, tail: call1 });
+
+            let x_pat = fixture.build(x);
+            let wrap_pat = fixture.build(Ctor(wrap.clone(), x_pat));
+            let v_val = fixture.build(v);
+            let mut match_v = fixture.build(SCoprodMatch {
+                scrut: v_val,
+                arms: vec![Matcher { binder: wrap_pat, tail: match_arm_tail }],
+            });
+            if scheme == SpsScheme::BranchJoin {
+                let guard = fixture.build(StackVar);
+                match_v = fixture.build(Let { binder: StackVar, bindee: guard, tail: match_v });
+            }
+            let hello = fixture.build(Literal::String("hello".into()));
+            let wrapped = fixture.build(Ctor(wrap, hello));
+            let v_pat = fixture.build(v);
+            let root = fixture.build(Let { binder: v_pat, bindee: wrapped, tail: match_v });
+
+            let normalized = fixture.normalize(root);
+            check(&normalized);
+            assert_unique_binders(&normalized);
+            let inner = &normalized.arena().inner;
+            assert_eq!(
+                inner
+                    .values
+                    .iter()
+                    .filter(|(_, v)| matches!(v, Value::Literal(Literal::String(s)) if s.as_str() == "hello"))
+                    .count(),
+                1,
+                "string literal must remain bound once under {scheme:?}"
+            );
+            let fragment = FragmentProgram::try_new(normalized, scheme).unwrap();
+            SpsLowConverter.run(fragment).unwrap();
+        }
+    }
+
+    #[test]
+    fn try_commute_kont_preserves_non_ambient_let_stack() {
+        use crate::SpsLowConverter;
+
+        // A non-ambient `LetStack(Kont)` above the inner match must NOT be duplicated.
+        let mut fixture = Fixture::default();
+        let a = fixture.def("a");
+        let flag = fixture.def("flag");
+        let x = fixture.def("x");
+        let c_yes = Fixture::ctor(0);
+        let c_no = Fixture::ctor(1);
+
+        let marker = fixture.build(Literal::String("JOIN_ONCE".into()));
+        let x_val = fixture.build(x);
+        let pair = fixture.build(VCons::new(vec![marker, x_val], ProductLayout { arity: 2 }));
+        let join_tail = fixture.ret(pair);
+        let x_pat = fixture.build(x);
+        let join_kont = fixture.build(Kont { binder: x_pat, body: join_tail });
+
+        let one = fixture.build(Literal::Integer(IntegerLiteral::Int(1)));
+        let two = fixture.build(Literal::Integer(IntegerLiteral::Int(2)));
+        let arm_yes_tail = fixture.ret(one);
+        let arm_no_tail = fixture.ret(two);
+        let t1 = fixture.build(Triv);
+        let t2 = fixture.build(Triv);
+        let arm_yes =
+            Matcher { binder: fixture.build(Ctor(c_yes.clone(), t1)), tail: arm_yes_tail };
+        let arm_no = Matcher { binder: fixture.build(Ctor(c_no.clone(), t2)), tail: arm_no_tail };
+        let flag_val = fixture.build(flag);
+        let inner_match =
+            fixture.build(SCoprodMatch { scrut: flag_val, arms: vec![arm_yes, arm_no] });
+        let guarded_inner =
+            fixture.build(Let { binder: StackVar, bindee: join_kont, tail: inner_match });
+        let flag_pat = fixture.build(flag);
+        let outer_kont = fixture.build(Kont { binder: flag_pat, body: guarded_inner });
+
+        let t3 = fixture.build(Triv);
+        let t4 = fixture.build(Triv);
+        let yes_val = fixture.build(Ctor(c_yes, t3));
+        let no_val = fixture.build(Ctor(c_no, t4));
+        let when_true = fixture.ret(yes_val);
+        let when_false = fixture.ret(no_val);
+        let a_val = fixture.build(a);
+        let ten = fixture.build(Literal::Integer(IntegerLiteral::Int(10)));
+        let compare = fixture.build(CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Lt),
+            operands: [a_val, ten],
+            when_true,
+            when_false,
+        });
+        let tail = fixture.build(Let { binder: StackVar, bindee: outer_kont, tail: compare });
+        let a_pat = fixture.build(a);
+        let amb = fixture.build(StackVar);
+        let root = fixture.build(Let { binder: Cons(a_pat, StackVar), bindee: amb, tail });
+
+        let normalized = fixture.normalize(root);
+        assert_unique_binders(&normalized);
+        let inner = &normalized.arena().inner;
+        assert_eq!(
+            inner
+                .values
+                .iter()
+                .filter(|(_, v)| matches!(v, Value::Literal(Literal::String(s)) if s.as_str() == "JOIN_ONCE"))
+                .count(),
+            1,
+            "non-ambient LetStack continuation above match must not be duplicated"
+        );
+        let fragment = FragmentProgram::try_new(normalized, SpsScheme::BranchJoin).unwrap();
+        SpsLowConverter.run(fragment).unwrap();
+    }
+
+    #[test]
+    fn try_commute_kont_freshens_binders_across_schemes() {
+        use crate::SpsLowConverter;
+
+        // Commuting across all 3 schemes with a surviving `kont_var` referenced in both arms
+        // (and an outer continuation with a residual binder under Duplicating) keeps binders unique.
+        for scheme in [SpsScheme::BranchJoin, SpsScheme::Duplicating, SpsScheme::Full] {
+            let mut fixture = Fixture { scheme, ..Fixture::default() };
+            let a = fixture.def("a");
+            let flag = fixture.def("flag");
+            let unk = fixture.def("unk");
+            let res = fixture.def("res");
+            let c_yes = Fixture::ctor(0);
+            let c_no = Fixture::ctor(1);
+
+            let make_arm_tail = |fixture: &mut Fixture, n: i64| {
+                let flag_ref = fixture.build(flag);
+                let num = fixture.build(Literal::Integer(IntegerLiteral::Int(n)));
+                let pair =
+                    fixture.build(VCons::new(vec![flag_ref, num], ProductLayout { arity: 2 }));
+                fixture.ret(pair)
+            };
+            let arm_yes_tail = make_arm_tail(&mut fixture, 1);
+            let arm_no_tail = make_arm_tail(&mut fixture, 2);
+            let t1 = fixture.build(Triv);
+            let t2 = fixture.build(Triv);
+            let arm_yes =
+                Matcher { binder: fixture.build(Ctor(c_yes.clone(), t1)), tail: arm_yes_tail };
+            let arm_no =
+                Matcher { binder: fixture.build(Ctor(c_no.clone(), t2)), tail: arm_no_tail };
+            let flag_val = fixture.build(flag);
+            let mut inner_match =
+                fixture.build(SCoprodMatch { scrut: flag_val, arms: vec![arm_yes, arm_no] });
+            if scheme == SpsScheme::BranchJoin {
+                let amb = fixture.build(StackVar);
+                inner_match =
+                    fixture.build(Let { binder: StackVar, bindee: amb, tail: inner_match });
+            }
+            let flag_pat = fixture.build(flag);
+            let kont_flag = fixture.build(Kont { binder: flag_pat, body: inner_match });
+
+            // Outer continuation with a residual binder (`unk ! res :: •`) to stress Duplicating.
+            let res_val: ValueId = fixture.build(res);
+            let unk_val: ValueId = fixture.build(unk);
+            let outer_body = if scheme == SpsScheme::Full {
+                let amb = fixture.build(StackVar);
+                let call = fixture.build(SForce { thunk: unk_val, stack: amb });
+                let amb = fixture.build(StackVar);
+                let frame: StackId = fixture.build(Cons(res_val, amb));
+                fixture.build(Let { binder: StackVar, bindee: frame, tail: call })
+            } else {
+                let amb = fixture.build(StackVar);
+                let stack: StackId = fixture.build(Cons(res_val, amb));
+                fixture.build(SForce { thunk: unk_val, stack })
+            };
+            let res_pat = fixture.build(res);
+            let outer_kont = fixture.build(Kont { binder: res_pat, body: outer_body });
+
+            let t3 = fixture.build(Triv);
+            let t4 = fixture.build(Triv);
+            let yes_val = fixture.build(Ctor(c_yes, t3));
+            let no_val = fixture.build(Ctor(c_no, t4));
+            let when_true = fixture.ret(yes_val);
+            let when_false = fixture.ret(no_val);
+            let a_val = fixture.build(a);
+            let ten = fixture.build(Literal::Integer(IntegerLiteral::Int(10)));
+            let compare = fixture.build(CompareBranch {
+                operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Lt),
+                operands: [a_val, ten],
+                when_true,
+                when_false,
+            });
+            let body = match scheme {
+                | SpsScheme::BranchJoin => {
+                    let c =
+                        fixture.build(Let { binder: StackVar, bindee: kont_flag, tail: compare });
+                    let inner_thunk = fixture.build(Closure { stack: StackVar, body: c });
+                    fixture.build(SForce { thunk: inner_thunk, stack: outer_kont })
+                }
+                | SpsScheme::Full => {
+                    let c =
+                        fixture.build(Let { binder: StackVar, bindee: kont_flag, tail: compare });
+                    fixture.build(Let { binder: StackVar, bindee: outer_kont, tail: c })
+                }
+                | SpsScheme::Duplicating => {
+                    let c = fixture.build(Closure { stack: StackVar, body: compare });
+                    let f = fixture.build(SForce { thunk: c, stack: kont_flag });
+                    let outer_c = fixture.build(Closure { stack: StackVar, body: f });
+                    fixture.build(SForce { thunk: outer_c, stack: outer_kont })
+                }
+            };
+            let unk_pat = fixture.build(unk);
+            let amb = fixture.build(StackVar);
+            let body =
+                fixture.build(Let { binder: Cons(unk_pat, StackVar), bindee: amb, tail: body });
+            let a_pat = fixture.build(a);
+            let amb = fixture.build(StackVar);
+            let root =
+                fixture.build(Let { binder: Cons(a_pat, StackVar), bindee: amb, tail: body });
+
+            let normalized = fixture.normalize(root);
+            assert_unique_binders(&normalized);
+            let fragment = FragmentProgram::try_new(normalized, scheme).unwrap();
+            SpsLowConverter.run(fragment).unwrap();
+        }
+    }
+
+    #[test]
+    fn alternating_small_closure_and_single_use_argument_closure_respects_inline_depth() {
+        // Repro for #4: `apply(k) = ! k; ! k` called in a chain of single-use thunks that each
+        // call `apply` again must still hit `MAX_INLINE_DEPTH` via `inherit_inline_context`.
+        let mut fixture = Fixture::default();
+        let apply = fixture.def("apply");
+        let k = fixture.def("k");
+        let k2 = fixture.build(k);
+        let c2 = fixture.force(k2);
+        let hole = fixture.build(Hole);
+        let kont = fixture.build(Kont { binder: hole, body: c2 });
+        let k1 = fixture.build(k);
+        let c1 = fixture.build(SForce { thunk: k1, stack: kont });
+        let k_pat = fixture.build(k);
+        let amb = fixture.build(StackVar);
+        let apply_body =
+            fixture.build(Let { binder: Cons(k_pat, StackVar), bindee: amb, tail: c1 });
+        let apply_closure = fixture.build(Closure { stack: StackVar, body: apply_body });
+
+        // Build 10 nested `let step_i = { apply ! step_{i-1} }` layers.
+        let mut prev_body = {
+            let zero = fixture.build(Literal::Integer(IntegerLiteral::Int(0)));
+            fixture.ret(zero)
+        };
+        for i in 0..10 {
+            let step = fixture.def(&format!("step_{i}"));
+            let step_closure = fixture.build(Closure { stack: StackVar, body: prev_body });
+            let step_val: ValueId = fixture.build(step);
+            let amb = fixture.build(StackVar);
+            let stack: StackId = fixture.build(Cons(step_val, amb));
+            let apply_val: ValueId = fixture.build(apply);
+            let call = fixture.build(SForce { thunk: apply_val, stack });
+            let step_pat = fixture.build(step);
+            prev_body = fixture.build(Let { binder: step_pat, bindee: step_closure, tail: call });
+        }
+        let apply_pat = fixture.build(apply);
+        let root = fixture.build(Let { binder: apply_pat, bindee: apply_closure, tail: prev_body });
+
+        let normalized = fixture.normalize(root);
+        assert_unique_binders(&normalized);
+        assert!(
+            normalized
+                .arena()
+                .inner
+                .compus
+                .iter()
+                .any(|(_, c)| matches!(c, Computation::Ext(CompuExt::Force(_)))),
+            "alternating SmallClosure -> single-use Closure chain must stop at MAX_INLINE_DEPTH"
+        );
     }
 }

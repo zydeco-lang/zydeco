@@ -35,10 +35,12 @@ impl<'a> Folder for DecisionFolder<'a> {
                 Step::Return(Some(true))
             }
             | ValuePattern::Ctor(Ctor(ctor, body)) => match known {
-                | KnownView::Value(KnownValue::Constructor(tag, value)) if tag == ctor => {
+                | KnownView::Value(KnownValue::Constructor { tag, payload: value, .. })
+                    if tag == ctor =>
+                {
                     Step::TailCall((*body, KnownView::Value(value)))
                 }
-                | KnownView::Value(KnownValue::Constructor(..)) => Step::Return(Some(false)),
+                | KnownView::Value(KnownValue::Constructor { .. }) => Step::Return(Some(false)),
                 | _ => Step::Return(None),
             },
             | ValuePattern::Alias(_) | ValuePattern::VCons(_) => self.advance(binder, known, 0),
