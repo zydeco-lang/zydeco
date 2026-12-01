@@ -1,0 +1,91 @@
+param (/OS; /args; /stdio; /process) : @(import("../../../../lib/std/builtin.zy")) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let (/Monad; /Algebra) = @(import("../../../../lib/std/effect/monad.zy")) in
+let int = numeric/int in
+let string = text/string in
+begin
+  def Outcome (A : VType) : VType =
+    data
+    | +Err : Int
+    | +Ok : A * Int
+    end
+  that
+  let StateExn (A : VType) : CType = Int -> Ret (Outcome A) that
+  let state_exn_monad : Thk (Monad StateExn) = {
+    comatch
+    | .return A value => fn state => ret +Ok(value, state)
+    | .bind A B comp cont => fn state =>
+      do res <- ! comp state;
+      match res
+      | +Err(e) => ret +Err(e)
+      | +Ok(v, next_state) => ! cont v next_state
+      end
+    end
+  } that
+  let get_state : Thk (StateExn Int) = {
+    fn state => ret +Ok(state, state)
+  } that
+  let put_state : Thk (Int -> StateExn Unit) = {
+    fn new_state _ => ret +Ok((), new_state)
+  } that
+  let guard_step : Thk (Int -> StateExn Unit) = {
+    fn i state =>
+      do rem <- ! int/mod i 7;
+      ! int/eq (Ret (Outcome Unit)) rem 0
+        { ret +Err(i) }
+        { ret +Ok((), state) }
+  } that
+  let compute_next : Thk (Int -> Int -> StateExn (Int * Int)) = {
+    fn s i state =>
+      do p <- ! int/mul s 31;
+      do sum <- ! int/add p i;
+      do next_s <- ! int/mod sum 1000000007;
+      do contrib <- ! int/mod next_s 997;
+      ret +Ok((next_s, contrib), state)
+  } that
+  let monadic_step : Thk (Int -> StateExn Int) = {
+    (
+      @[monadic]
+      fn (guard : Thk (Int -> Ret Unit))
+        (get : Thk (Ret Int))
+        (calc : Thk (Int -> Int -> Ret (Int * Int)))
+        (put : Thk (Int -> Ret Unit))
+        (i : Int)
+      =>
+        do _ <- ! guard i;
+        do s <- ! get;
+        do (next_s, contrib) <- ! calc s i;
+        do _ <- ! put next_s;
+        ret contrib
+    ) StateExn state_exn_monad guard_step get_state compute_next put_state
+  } that
+  def fix run_loop (i : Int) (limit : Int) (state : Int) (acc : Int) : Ret Int =
+    ! int/gt (Ret Int) i limit {
+      ! int/add acc state
+    } {
+      do out <- ! monadic_step i state;
+      match out
+      | +Err(e) =>
+        do sum_s <- ! int/add state e;
+        do next_s <- ! int/mod sum_s 1000000007;
+        do next_acc <- ! int/add acc e;
+        do next_i <- ! int/add i 1;
+        ! run_loop next_i limit next_s next_acc
+      | +Ok(contrib, next_s) =>
+        do next_acc <- ! int/add acc contrib;
+        do next_i <- ! int/add i 1;
+        ! run_loop next_i limit next_s next_acc
+      end
+    }
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw =>
+      ! string/parse_int OS raw { ! process/exit 2 } {
+        fn n =>
+          do answer <- ! run_loop 1 n 1 0;
+          ! stdio/write_int answer {
+            ! stdio/write_line "" { ! process/exit 0 }
+          }
+      }
+  }
+end

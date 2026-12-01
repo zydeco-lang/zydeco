@@ -35,6 +35,7 @@ pub struct ClifRuntimeInstance {
     pub header: ClifVmCtxHeader,
     heap: CheneyHeap,
     sps_storage: Box<[Word]>,
+    sps_grows: u64,
     pub(super) memory: RefCell<RetainedMemory>,
     io: RefCell<HostIoRuntime>,
     arguments: Vec<StaticHeapString>,
@@ -79,6 +80,7 @@ impl ClifRuntimeInstance {
             },
             heap,
             sps_storage,
+            sps_grows: 0,
             memory: RefCell::new(RetainedMemory::default()),
             io: RefCell::new(HostIoRuntime::new()),
             arguments: Vec::new(),
@@ -111,12 +113,34 @@ impl ClifRuntimeInstance {
         self.io.borrow_mut().reset();
         self.arguments.clear();
         self.guard = ptr::null();
+        self.sps_grows = 0;
         if self.sps_storage.len() > SHRINK_SPS_WORDS {
             self.sps_storage = vec![0_usize; INITIAL_SPS_WORDS].into_boxed_slice();
         }
         self.header.transfer = ClifHostTransfer::default();
         self.refresh_bump_bounds();
         self.refresh_sps_bounds(0);
+    }
+
+    fn flush_bench_metrics(&mut self) {
+        let Some(path) = std::env::var_os(zydeco_abi::BENCH_METRICS_ENV) else {
+            return;
+        };
+        unsafe { self.heap.sync_bump_ptr(self.header.alloc_ptr) };
+        let stats = self.heap.stats();
+        let sps_capacity_words = self.sps_storage.len();
+        let sps_grows = self.sps_grows;
+        let json = format!(
+            "{{\"allocated_bytes\":{},\"copied_bytes\":{},\"collections\":{},\"live_bytes\":{},\"peak_semispace_bytes\":{},\"sps_capacity_words\":{},\"sps_grows\":{}}}\n",
+            stats.allocated_bytes,
+            stats.copied_bytes,
+            stats.collections,
+            stats.live_bytes,
+            stats.peak_semispace_bytes,
+            sps_capacity_words,
+            sps_grows,
+        );
+        let _ = std::fs::write(path, json);
     }
 
     pub(super) unsafe fn allocate_opaque(
@@ -183,7 +207,10 @@ unsafe extern "C" fn zydeco_clif_entry_begin(guard: *const AtomicBool) -> *mut C
 unsafe extern "C" fn zydeco_clif_entry_end(vmctx: *mut ClifVmCtxHeader) {
     let instance_ptr = vmctx.cast::<ClifRuntimeInstance>();
     let guard = unsafe { (*instance_ptr).guard };
-    unsafe { (*instance_ptr).reset_for_park() };
+    unsafe {
+        (*instance_ptr).flush_bench_metrics();
+        (*instance_ptr).reset_for_park();
+    }
     let parked = REUSABLE_CLIF_INSTANCE.with(|slot| {
         if slot.0.get().is_null() {
             slot.0.set(instance_ptr);
@@ -286,6 +313,7 @@ unsafe extern "C" fn zydeco_clif_grow_sps(
         new_storage[..used_words].copy_from_slice(&instance.sps_storage[..used_words]);
     }
     instance.sps_storage = new_storage;
+    instance.sps_grows += 1;
     instance.refresh_sps_bounds(used_words);
     instance.header.sps_sp
 }
@@ -305,7 +333,10 @@ fn store_opaque(spare: *mut Word, bits: Word) -> Word {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_exit(_vmctx: *mut ClifVmCtxHeader, code: Word) -> ! {
+unsafe extern "C" fn zydeco_clif_exit(vmctx: *mut ClifVmCtxHeader, code: Word) -> ! {
+    if !vmctx.is_null() {
+        unsafe { ClifRuntimeInstance::from_vmctx(vmctx).flush_bench_metrics() };
+    }
     std::process::exit(Immediate::decode_signed(code) as i32)
 }
 

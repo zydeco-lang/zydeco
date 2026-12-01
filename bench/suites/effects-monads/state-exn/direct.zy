@@ -1,0 +1,53 @@
+param (/OS; /args; /stdio; /process) : @(import("../../../../lib/std/builtin.zy")) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let string = text/string in
+begin
+  def Outcome (A : VType) : VType =
+    data
+    | +Err : Int
+    | +Ok : A * Int
+    end
+  that
+  def ! direct_step (i : Int) (state : Int) : Ret (Outcome Int) =
+    do rem <- ! int/mod i 7;
+    ! int/eq (Ret (Outcome Int)) rem 0 {
+      ret +Err(i)
+    } {
+      do p <- ! int/mul state 31;
+      do sum <- ! int/add p i;
+      do next_s <- ! int/mod sum 1000000007;
+      do contrib <- ! int/mod next_s 997;
+      ret +Ok(contrib, next_s)
+    }
+  that
+  def fix run_loop (i : Int) (limit : Int) (state : Int) (acc : Int) : Ret Int =
+    ! int/gt (Ret Int) i limit {
+      ! int/add acc state
+    } {
+      do out <- ! direct_step i state;
+      match out
+      | +Err(e) =>
+        do sum_s <- ! int/add state e;
+        do next_s <- ! int/mod sum_s 1000000007;
+        do next_acc <- ! int/add acc e;
+        do next_i <- ! int/add i 1;
+        ! run_loop next_i limit next_s next_acc
+      | +Ok(contrib, next_s) =>
+        do next_acc <- ! int/add acc contrib;
+        do next_i <- ! int/add i 1;
+        ! run_loop next_i limit next_s next_acc
+      end
+    }
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw =>
+      ! string/parse_int OS raw { ! process/exit 2 } {
+        fn n =>
+          do answer <- ! run_loop 1 n 1 0;
+          ! stdio/write_int answer {
+            ! stdio/write_line "" { ! process/exit 0 }
+          }
+      }
+  }
+end

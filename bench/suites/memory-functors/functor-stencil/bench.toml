@@ -1,0 +1,43 @@
+[workload]
+id = "memory-functors/functor-stencil"
+tier = "memory-functors"
+summary = "Static val-pi functor instantiation over raw Int64 load-arithmetic-store memory kernels"
+numeric_contract = "boxed-int64"
+
+[scales.smoke]
+args = ["1000"]
+expected_stdout = "8414217882882344898\n"
+
+[scales.standard]
+args = ["1000000"]
+expected_stdout = "-4540396895433220830\n"
+
+[scales.large]
+args = ["10000000"]
+expected_stdout = "-3511281364343710174\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "ghc"
+language = "ghc"
+source = "Main.hs"
+role = "canonical"
+numeric_note = "GHC Ptr Int64 peek/poke loop"
+
+[[implementations]]
+name = "ocaml"
+language = "ocaml"
+source = "main.ml"
+role = "canonical"
+
+[[implementations]]
+name = "cc"
+language = "c"
+source = "main.c"
+role = "reference-ceiling"
+numeric_note = "C11 uint64_t/int64_t two's-complement memory updates"

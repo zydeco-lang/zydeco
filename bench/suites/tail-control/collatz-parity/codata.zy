@@ -1,0 +1,51 @@
+param (/OS; /args; /stdio; /process) : @(import("../../../../lib/std/builtin.zy")) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let string = text/string in
+begin
+  def ParityStepper =
+    codata
+    | .dispatch : Int -> Int -> Ret Int
+    | .even_branch : Int -> Int -> Ret Int
+    | .odd_branch : Int -> Int -> Ret Int
+    end
+  that
+  def fix stepper : ParityStepper =
+    comatch
+    | .dispatch x acc =>
+      ! int/eq (Ret Int) x 1 { ret acc } {
+        do rem <- ! int/mod x 2;
+        ! int/eq (Ret Int) rem 0
+          { ! stepper .even_branch x acc }
+          { ! stepper .odd_branch x acc }
+      }
+    | .even_branch v steps =>
+      do half <- ! int/div v 2;
+      do next_steps <- ! int/add steps 1;
+      ! stepper .dispatch half next_steps
+    | .odd_branch v steps =>
+      do tripled <- ! int/mul v 3;
+      do inc <- ! int/add tripled 1;
+      do next_steps <- ! int/add steps 1;
+      ! stepper .dispatch inc next_steps
+    end
+  that
+  def fix sum_range (i : Int) (limit : Int) (total : Int) : Ret Int =
+    ! int/gt (Ret Int) i limit { ret total } {
+      do s <- ! stepper .dispatch i 0;
+      do next_total <- ! int/add total s;
+      do next_i <- ! int/add i 1;
+      ! sum_range next_i limit next_total
+    }
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw =>
+      ! string/parse_int OS raw { ! process/exit 2 } {
+        fn n =>
+          do answer <- ! sum_range 1 n 0;
+          ! stdio/write_int answer {
+            ! stdio/write_line "" { ! process/exit 0 }
+          }
+      }
+  }
+end

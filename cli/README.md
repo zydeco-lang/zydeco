@@ -262,8 +262,9 @@ cargo run -p zydeco-cli --example representations -- \
   lib/tests/core/representation-policies.zy lib/tests/core/gc-stress.zy
 ```
 
-Collect runtime timings separately with `scripts/bench-native.sh --representation shared 5 path/to/main.zy`,
-recording the [runtime profile](#native-executables).
+Collect runtime timings and representation ablations separately
+with `cargo bench-zydeco ablate --representations boxed,direct,local,shared` (see
+[bench/README.md](../bench/README.md)), recording the [runtime profile](#native-executables).
 Validate selection and execution with:
 
 ```sh

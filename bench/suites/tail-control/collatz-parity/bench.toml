@@ -1,0 +1,49 @@
+[workload]
+id = "tail-control/collatz-parity"
+tier = "tail-control"
+summary = "Mutual tail recursion over 63-bit immediate integers (fix vs codata comatching)"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["200"]
+expected_stdout = "8418\n"
+
+[scales.standard]
+args = ["100000"]
+expected_stdout = "10753840\n"
+
+[scales.large]
+args = ["500000"]
+expected_stdout = "62134795\n"
+
+[[implementations]]
+name = "zydeco-fix"
+language = "zydeco"
+source = "fix.zy"
+role = "canonical"
+
+[[implementations]]
+name = "zydeco-codata"
+language = "zydeco"
+source = "codata.zy"
+role = "variant"
+
+[[implementations]]
+name = "ghc"
+language = "ghc"
+source = "Main.hs"
+role = "canonical"
+numeric_note = "GHC Int is unboxed 64-bit"
+
+[[implementations]]
+name = "ocaml"
+language = "ocaml"
+source = "main.ml"
+role = "canonical"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "Rust i64 is unboxed 64-bit"

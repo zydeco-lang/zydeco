@@ -1,0 +1,43 @@
+[workload]
+id = "data-gc/avl-map"
+tier = "data-gc"
+summary = "Persistent height-balanced AVL tree insertions, overwrites, rotations, and lookups"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["200"]
+expected_stdout = "5459\n"
+
+[scales.standard]
+args = ["40000"]
+expected_stdout = "1282319984\n"
+
+[scales.large]
+args = ["200000"]
+expected_stdout = "38371235888\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "ghc"
+language = "ghc"
+source = "Main.hs"
+role = "canonical"
+numeric_note = "GHC Int is unboxed 64-bit; strict constructor fields match CBPV value trees"
+
+[[implementations]]
+name = "ocaml"
+language = "ocaml"
+source = "main.ml"
+role = "canonical"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "Rust persistent Rc<Node> tree"

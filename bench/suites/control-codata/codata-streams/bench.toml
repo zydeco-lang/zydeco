@@ -1,0 +1,49 @@
+[workload]
+id = "control-codata/codata-streams"
+tier = "control-codata"
+summary = "Demand-driven codata pull streams vs CPS push streams on range-map-filter-fold"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["500"]
+expected_stdout = "188500\n"
+
+[scales.standard]
+args = ["250000"]
+expected_stdout = "46875500000\n"
+
+[scales.large]
+args = ["1500000"]
+expected_stdout = "1687503000000\n"
+
+[[implementations]]
+name = "zydeco-codata"
+language = "zydeco"
+source = "codata.zy"
+role = "canonical"
+
+[[implementations]]
+name = "zydeco-cps"
+language = "zydeco"
+source = "cps.zy"
+role = "variant"
+
+[[implementations]]
+name = "ghc"
+language = "ghc"
+source = "Main.hs"
+role = "canonical"
+numeric_note = "GHC Int is unboxed 64-bit"
+
+[[implementations]]
+name = "ocaml"
+language = "ocaml"
+source = "main.ml"
+role = "canonical"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "Rust iterator chain over i64"

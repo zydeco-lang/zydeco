@@ -1,0 +1,55 @@
+param (/OS; /args; /stdio; /process) : @(import("../../../../lib/std/builtin.zy")) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let string = text/string in
+begin
+  let StepFn = Thk (Int -> Int -> Ret Int) that
+  let PushStream = Thk (StepFn -> Int -> Ret Int) that
+  def ! range_push (limit : Int) : Ret PushStream =
+    ret {
+      fn emit init =>
+        let fix loop (cur : Int) (acc : Int) : Ret Int =
+          ! int/gt (Ret Int) cur limit { ret acc } {
+            do acc2 <- ! emit cur acc;
+            do next_cur <- ! int/add cur 1;
+            ! loop next_cur acc2
+          }
+        in
+        ! loop 1 init
+    }
+  that
+  def ! map_triple_inc (src : PushStream) : Ret PushStream =
+    ret {
+      fn emit init =>
+        ! src {
+          fn x acc =>
+            do prod <- ! int/mul x 3;
+            do y <- ! int/add prod 1;
+            ! emit y acc
+        } init
+    }
+  that
+  def ! filter_odd (src : PushStream) : Ret PushStream =
+    ret {
+      fn emit init =>
+        ! src {
+          fn y acc =>
+            do rem <- ! int/mod y 2;
+            ! int/eq (Ret Int) rem 0 { ret acc } { ! emit y acc }
+        } init
+    }
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw =>
+      ! string/parse_int OS raw { ! process/exit 2 } {
+        fn n =>
+          do s0 <- ! range_push n;
+          do s1 <- ! map_triple_inc s0;
+          do s2 <- ! filter_odd s1;
+          do answer <- ! s2 { fn v acc => ! int/add acc v } 0;
+          ! stdio/write_int answer {
+            ! stdio/write_line "" { ! process/exit 0 }
+          }
+      }
+  }
+end

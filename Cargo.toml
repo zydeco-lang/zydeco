@@ -19,6 +19,7 @@ members = [
     "lang/tests",
     "tui",
     "cli",
+    "bench",
     "editor/cajun",
     "xtask",
 ]
@@ -78,6 +79,13 @@ impl-tools = "0.13"
 auto_impl = "1.3"
 strum = { version = "0.28", features = ["derive"] }
 # utils
+libc = "0.2"
+object = { version = "0.40", default-features = false, features = [
+    "elf",
+    "macho",
+    "read_core",
+    "std",
+] }
 stacker = "0.1"
 tempfile = "3.27"
 libtest-mimic = "0.8"

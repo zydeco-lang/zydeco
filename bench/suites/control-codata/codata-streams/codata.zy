@@ -1,0 +1,75 @@
+param (/OS; /args; /stdio; /process) : @(import("../../../../lib/std/builtin.zy")) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let string = text/string in
+begin
+  def Step : VType =
+    data
+    | +Done : Unit
+    | +Yield : Int * Thk Stream
+    end
+  that
+  def Stream : CType =
+    codata
+    | .next : Ret Step
+    end
+  that
+  def fix range_stream (cur : Int) (limit : Int) : Stream =
+    comatch
+    | .next =>
+      ! int/gt (Ret Step) cur limit { ret +Done() } {
+        do next_cur <- ! int/add cur 1;
+        ret +Yield(cur, { ! range_stream next_cur limit })
+      }
+    end
+  that
+  def fix map_triple_inc (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do prod <- ! int/mul x 3;
+        do mapped <- ! int/add prod 1;
+        ret +Yield(mapped, { ! map_triple_inc rest })
+      end
+    end
+  that
+  def fix filter_odd (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(y, rest) =>
+        do rem <- ! int/mod y 2;
+        ! int/eq (Ret Step) rem 0
+          { ! filter_odd rest .next }
+          { ret +Yield(y, { ! filter_odd rest }) }
+      end
+    end
+  that
+  def fix fold_sum (src : Thk Stream) (acc : Int) : Ret Int =
+    do step <- ! src .next;
+    match step
+    | +Done() => ret acc
+    | +Yield(v, rest) =>
+      do next_acc <- ! int/add acc v;
+      ! fold_sum rest next_acc
+    end
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw =>
+      ! string/parse_int OS raw { ! process/exit 2 } {
+        fn n =>
+          let s0 : Thk Stream = { ! range_stream 1 n } in
+          let s1 : Thk Stream = { ! map_triple_inc s0 } in
+          let s2 : Thk Stream = { ! filter_odd s1 } in
+          do answer <- ! fold_sum s2 0;
+          ! stdio/write_int answer {
+            ! stdio/write_line "" { ! process/exit 0 }
+          }
+      }
+  }
+end

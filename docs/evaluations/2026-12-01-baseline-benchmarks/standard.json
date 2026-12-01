@@ -1,0 +1,4197 @@
+{
+  "schema_version": 1,
+  "host": {
+    "os": "macos",
+    "arch": "aarch64",
+    "cpu_brand": "Apple M5 Pro",
+    "rosetta_translated": false,
+    "git_commit": "b434f5befd7a3272e387e2741b90cd10e0d4bc9c",
+    "git_dirty": true
+  },
+  "scale": "standard",
+  "warmup_runs": 3,
+  "sample_runs": 10,
+  "toolchains": {
+    "cc": {
+      "id": "cc",
+      "language": "c",
+      "available": true,
+      "version_or_reason": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+    },
+    "chez": {
+      "id": "chez",
+      "language": "chez",
+      "available": false,
+      "version_or_reason": "neither `chez` nor `scheme` found in PATH"
+    },
+    "ghc": {
+      "id": "ghc",
+      "language": "ghc",
+      "available": true,
+      "version_or_reason": "The Glorious Glasgow Haskell Compilation System, version 9.14.1"
+    },
+    "koka": {
+      "id": "koka",
+      "language": "koka",
+      "available": false,
+      "version_or_reason": "`koka`: No such file or directory (os error 2)"
+    },
+    "ocaml": {
+      "id": "ocaml",
+      "language": "ocaml",
+      "available": true,
+      "version_or_reason": "ocamlopt 5.2.0+ox"
+    },
+    "rustc": {
+      "id": "rustc",
+      "language": "rust",
+      "available": true,
+      "version_or_reason": "rustc 1.100.0 (0ef1bc386 2026-11-09)"
+    },
+    "zydeco-exe": {
+      "id": "zydeco-exe",
+      "language": "zydeco",
+      "available": true,
+      "version_or_reason": "zydeco 0.3.0 (cranelift, repr=local, rustc 1.100.0 (0ef1bc386 2026-11-09))"
+    },
+    "zydeco-wasm": {
+      "id": "zydeco-wasm",
+      "language": "zydeco",
+      "available": true,
+      "version_or_reason": "zydeco 0.3.0 (wasm-sps, repr=local, wasmtime 51.0.0 (32656dc48 2026-11-20))"
+    }
+  },
+  "records": [
+    {
+      "workload": "control-codata/codata-streams",
+      "tier": "control-codata",
+      "implementation": "zydeco-codata",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-exe",
+      "source_rel_path": "bench/suites/control-codata/codata-streams/codata.zy",
+      "source_sha3_256": "a26645f27f37c970179549d1c7b75b9c590b4e486f2a330a3f1851153463b898",
+      "compile_seconds": 0.327140083,
+      "static_metrics": {
+        "binary_bytes": 518216,
+        "code_section_bytes": 246888,
+        "rodata_section_bytes": 64840,
+        "sps_low": {
+          "compus": 73,
+          "product_cells": 12,
+          "closure_packages": 15,
+          "continuation_packages": 4,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.016155958,
+          "q1": 0.01617917775,
+          "median": 0.016212146,
+          "q3": 0.01626220825,
+          "iqr": 0.00008303050000000103,
+          "mad": 0.000043104000000000406,
+          "mean": 0.0162244376,
+          "max": 0.016328333
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.014698999999999999,
+          "q1": 0.01474225,
+          "median": 0.014779999999999998,
+          "q3": 0.014814250000000001,
+          "iqr": 0.00007200000000000088,
+          "mad": 0.00004399999999999977,
+          "mean": 0.014776000000000001,
+          "max": 0.014861
+        },
+        "peak_rss_bytes": 2326528,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.016328333,
+            "user_seconds": 0.014825,
+            "sys_seconds": 0.000722,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016233709,
+            "user_seconds": 0.014757999999999999,
+            "sys_seconds": 0.0007859999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016155958,
+            "user_seconds": 0.014698999999999999,
+            "sys_seconds": 0.000732,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016202209,
+            "user_seconds": 0.014782,
+            "sys_seconds": 0.000687,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016176084,
+            "user_seconds": 0.014780999999999999,
+            "sys_seconds": 0.000725,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016222083,
+            "user_seconds": 0.014737,
+            "sys_seconds": 0.000708,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016162,
+            "user_seconds": 0.014778999999999999,
+            "sys_seconds": 0.000719,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016271708,
+            "user_seconds": 0.014830999999999999,
+            "sys_seconds": 0.000739,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016303833,
+            "user_seconds": 0.014861,
+            "sys_seconds": 0.000727,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016188459,
+            "user_seconds": 0.014707,
+            "sys_seconds": 0.000726,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 121000528,
+          "copied_bytes": 326088,
+          "collections": 1851,
+          "live_bytes": 56448,
+          "peak_heap_bytes": 65536,
+          "sps_capacity_words": 1024,
+          "sps_grows": 0
+        }
+      }
+    },
+    {
+      "workload": "control-codata/codata-streams",
+      "tier": "control-codata",
+      "implementation": "zydeco-codata",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-wasm",
+      "source_rel_path": "bench/suites/control-codata/codata-streams/codata.zy",
+      "source_sha3_256": "a26645f27f37c970179549d1c7b75b9c590b4e486f2a330a3f1851153463b898",
+      "compile_seconds": 0.155214167,
+      "static_metrics": {
+        "binary_bytes": 2329437,
+        "code_section_bytes": 140082,
+        "rodata_section_bytes": 22951,
+        "sps_low": {
+          "compus": 73,
+          "product_cells": 12,
+          "closure_packages": 15,
+          "continuation_packages": 4,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.071562375,
+          "q1": 0.0721303855,
+          "median": 0.07283843749999999,
+          "q3": 0.07318431225,
+          "iqr": 0.0010539267499999894,
+          "mad": 0.0004556244999999945,
+          "mean": 0.07292702079999999,
+          "max": 0.076114709
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.058203,
+          "q1": 0.058248499999999995,
+          "median": 0.058307,
+          "q3": 0.05839725,
+          "iqr": 0.00014875000000000305,
+          "mad": 0.00006800000000000209,
+          "mean": 0.0583638,
+          "max": 0.058728999999999996
+        },
+        "peak_rss_bytes": 154976256,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.076114709,
+            "user_seconds": 0.058728999999999996,
+            "sys_seconds": 0.015767,
+            "max_rss_bytes": 154943488,
+            "minor_faults": 9773,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.073071375,
+            "user_seconds": 0.058407999999999995,
+            "sys_seconds": 0.010452999999999999,
+            "max_rss_bytes": 154976256,
+            "minor_faults": 9775,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0720375,
+            "user_seconds": 0.058282999999999995,
+            "sys_seconds": 0.009720999999999999,
+            "max_rss_bytes": 154959872,
+            "minor_faults": 9774,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.072409042,
+            "user_seconds": 0.058203,
+            "sys_seconds": 0.012647,
+            "max_rss_bytes": 154894336,
+            "minor_faults": 9772,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.071856083,
+            "user_seconds": 0.058270999999999996,
+            "sys_seconds": 0.011828,
+            "max_rss_bytes": 154894336,
+            "minor_faults": 9770,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.07273125,
+            "user_seconds": 0.058240999999999994,
+            "sys_seconds": 0.01004,
+            "max_rss_bytes": 154910720,
+            "minor_faults": 9771,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.072945625,
+            "user_seconds": 0.058330999999999994,
+            "sys_seconds": 0.013987999999999999,
+            "max_rss_bytes": 154910720,
+            "minor_faults": 9771,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.071562375,
+            "user_seconds": 0.058237,
+            "sys_seconds": 0.00971,
+            "max_rss_bytes": 154910720,
+            "minor_faults": 9771,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.073221958,
+            "user_seconds": 0.058365,
+            "sys_seconds": 0.011963999999999999,
+            "max_rss_bytes": 154910720,
+            "minor_faults": 9771,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.073320291,
+            "user_seconds": 0.05857,
+            "sys_seconds": 0.011061,
+            "max_rss_bytes": 154861568,
+            "minor_faults": 9769,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "control-codata/codata-streams",
+      "tier": "control-codata",
+      "implementation": "zydeco-cps",
+      "language": "zydeco",
+      "role": "variant",
+      "toolchain": "zydeco-exe",
+      "source_rel_path": "bench/suites/control-codata/codata-streams/cps.zy",
+      "source_sha3_256": "7b088d9901260eab0abc5fd8fd64bc8ad3d21ef2b3a64d38e44c9b55989d3d0e",
+      "compile_seconds": 0.111457542,
+      "static_metrics": {
+        "binary_bytes": 517608,
+        "code_section_bytes": 240552,
+        "rodata_section_bytes": 64571,
+        "sps_low": {
+          "compus": 29,
+          "product_cells": 1,
+          "closure_packages": 6,
+          "continuation_packages": 2,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.003008917,
+          "q1": 0.0032706775,
+          "median": 0.0033202705,
+          "q3": 0.0036419997499999995,
+          "iqr": 0.0003713222499999993,
+          "mad": 0.0002451459999999999,
+          "mean": 0.0034294458,
+          "max": 0.003995333
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.001985,
+          "q1": 0.00203625,
+          "median": 0.0021675,
+          "q3": 0.00224475,
+          "iqr": 0.00020849999999999992,
+          "mad": 0.00012600000000000024,
+          "mean": 0.0021552,
+          "max": 0.002375
+        },
+        "peak_rss_bytes": 2326528,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.003843625,
+            "user_seconds": 0.00231,
+            "sys_seconds": 0.000692,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003676208,
+            "user_seconds": 0.0022619999999999997,
+            "sys_seconds": 0.0007109999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003316,
+            "user_seconds": 0.002193,
+            "sys_seconds": 0.000603,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003995333,
+            "user_seconds": 0.002375,
+            "sys_seconds": 0.000997,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003324541,
+            "user_seconds": 0.00217,
+            "sys_seconds": 0.000588,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003270667,
+            "user_seconds": 0.002052,
+            "sys_seconds": 0.000587,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003270709,
+            "user_seconds": 0.002031,
+            "sys_seconds": 0.000625,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003008917,
+            "user_seconds": 0.001985,
+            "sys_seconds": 0.000475,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003539375,
+            "user_seconds": 0.002165,
+            "sys_seconds": 0.000797,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003049083,
+            "user_seconds": 0.002009,
+            "sys_seconds": 0.000547,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 8000192,
+          "copied_bytes": 0,
+          "collections": 122,
+          "live_bytes": 4800,
+          "peak_heap_bytes": 65536,
+          "sps_capacity_words": 1024,
+          "sps_grows": 0
+        }
+      }
+    },
+    {
+      "workload": "control-codata/codata-streams",
+      "tier": "control-codata",
+      "implementation": "zydeco-cps",
+      "language": "zydeco",
+      "role": "variant",
+      "toolchain": "zydeco-wasm",
+      "source_rel_path": "bench/suites/control-codata/codata-streams/cps.zy",
+      "source_sha3_256": "7b088d9901260eab0abc5fd8fd64bc8ad3d21ef2b3a64d38e44c9b55989d3d0e",
+      "compile_seconds": 0.083648625,
+      "static_metrics": {
+        "binary_bytes": 2326615,
+        "code_section_bytes": 137490,
+        "rodata_section_bytes": 22911,
+        "sps_low": {
+          "compus": 29,
+          "product_cells": 1,
+          "closure_packages": 6,
+          "continuation_packages": 2,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.020947458,
+          "q1": 0.02124992725,
+          "median": 0.021643250000000003,
+          "q3": 0.021862094,
+          "iqr": 0.0006121667499999969,
+          "mad": 0.0003446879999999975,
+          "mean": 0.0215923919,
+          "max": 0.022215417
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.016267,
+          "q1": 0.01632,
+          "median": 0.016377,
+          "q3": 0.0164355,
+          "iqr": 0.00011549999999999755,
+          "mad": 0.00006800000000000035,
+          "mean": 0.0163993,
+          "max": 0.016635999999999998
+        },
+        "peak_rss_bytes": 39796736,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.021392584,
+            "user_seconds": 0.016364999999999998,
+            "sys_seconds": 0.004223,
+            "max_rss_bytes": 39780352,
+            "minor_faults": 2744,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.022071084,
+            "user_seconds": 0.016635999999999998,
+            "sys_seconds": 0.004474,
+            "max_rss_bytes": 39747584,
+            "minor_faults": 2742,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.020947458,
+            "user_seconds": 0.016298,
+            "sys_seconds": 0.003971,
+            "max_rss_bytes": 39731200,
+            "minor_faults": 2742,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.021202375,
+            "user_seconds": 0.016267,
+            "sys_seconds": 0.004075,
+            "max_rss_bytes": 39796736,
+            "minor_faults": 2745,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.021734,
+            "user_seconds": 0.016344,
+            "sys_seconds": 0.004752,
+            "max_rss_bytes": 39698432,
+            "minor_faults": 2739,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0215755,
+            "user_seconds": 0.016389,
+            "sys_seconds": 0.004177,
+            "max_rss_bytes": 39780352,
+            "minor_faults": 2744,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.021904792,
+            "user_seconds": 0.016536,
+            "sys_seconds": 0.004366,
+            "max_rss_bytes": 39731200,
+            "minor_faults": 2741,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.021169709,
+            "user_seconds": 0.016312,
+            "sys_seconds": 0.00471,
+            "max_rss_bytes": 39763968,
+            "minor_faults": 2743,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.021711,
+            "user_seconds": 0.016448,
+            "sys_seconds": 0.004442,
+            "max_rss_bytes": 39763968,
+            "minor_faults": 2743,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.022215417,
+            "user_seconds": 0.016398,
+            "sys_seconds": 0.004579,
+            "max_rss_bytes": 39796736,
+            "minor_faults": 2745,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "control-codata/codata-streams",
+      "tier": "control-codata",
+      "implementation": "ghc",
+      "language": "ghc",
+      "role": "canonical",
+      "toolchain": "ghc",
+      "source_rel_path": "bench/suites/control-codata/codata-streams/Main.hs",
+      "source_sha3_256": "1a6dacabfdfb77af2471cf9593135c549148c9957e09f6490aa71355d5665f03",
+      "compile_seconds": 0.63091025,
+      "static_metrics": {
+        "binary_bytes": 13424032,
+        "code_section_bytes": 5063496,
+        "rodata_section_bytes": 486857,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.015634792,
+          "q1": 0.01665890625,
+          "median": 0.017922771,
+          "q3": 0.01815170825,
+          "iqr": 0.001492801999999998,
+          "mad": 0.0003512289999999998,
+          "mean": 0.0174312833,
+          "max": 0.018648708
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.003335,
+          "q1": 0.0033634999999999997,
+          "median": 0.003512,
+          "q3": 0.0035712499999999998,
+          "iqr": 0.00020775000000000004,
+          "mad": 0.00013049999999999997,
+          "mean": 0.0034867,
+          "max": 0.0036959999999999996
+        },
+        "peak_rss_bytes": 12222464,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.01588625,
+            "user_seconds": 0.003335,
+            "sys_seconds": 0.0031249999999999997,
+            "max_rss_bytes": 12206080,
+            "minor_faults": 932,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018648708,
+            "user_seconds": 0.003626,
+            "sys_seconds": 0.00468,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018237083,
+            "user_seconds": 0.0033629999999999997,
+            "sys_seconds": 0.0036829999999999996,
+            "max_rss_bytes": 12189696,
+            "minor_faults": 931,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017534625,
+            "user_seconds": 0.0033529999999999996,
+            "sys_seconds": 0.002907,
+            "max_rss_bytes": 12189696,
+            "minor_faults": 931,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0179285,
+            "user_seconds": 0.003365,
+            "sys_seconds": 0.00274,
+            "max_rss_bytes": 12189696,
+            "minor_faults": 931,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018224,
+            "user_seconds": 0.00359,
+            "sys_seconds": 0.0034739999999999997,
+            "max_rss_bytes": 12206080,
+            "minor_faults": 932,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017934833,
+            "user_seconds": 0.003515,
+            "sys_seconds": 0.002871,
+            "max_rss_bytes": 12206080,
+            "minor_faults": 932,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.015634792,
+            "user_seconds": 0.0036959999999999996,
+            "sys_seconds": 0.003093,
+            "max_rss_bytes": 12206080,
+            "minor_faults": 932,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016367,
+            "user_seconds": 0.003512,
+            "sys_seconds": 0.0031709999999999998,
+            "max_rss_bytes": 12206080,
+            "minor_faults": 932,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017917042,
+            "user_seconds": 0.003512,
+            "sys_seconds": 0.002506,
+            "max_rss_bytes": 12189696,
+            "minor_faults": 931,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 32056704,
+          "copied_bytes": null,
+          "collections": 8,
+          "live_bytes": null,
+          "peak_heap_bytes": 44328,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "control-codata/codata-streams",
+      "tier": "control-codata",
+      "implementation": "ocaml",
+      "language": "ocaml",
+      "role": "canonical",
+      "toolchain": "ocaml",
+      "source_rel_path": "bench/suites/control-codata/codata-streams/main.ml",
+      "source_sha3_256": "154c39bfc6db6c0b565910f71d846dea05905605aaf682b79ade1fe2c4b0391e",
+      "compile_seconds": 1.375812375,
+      "static_metrics": {
+        "binary_bytes": 1607840,
+        "code_section_bytes": 612892,
+        "rodata_section_bytes": 101312,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.004333209,
+          "q1": 0.004540115,
+          "median": 0.00475475,
+          "q3": 0.004986593500000001,
+          "iqr": 0.00044647850000000076,
+          "mad": 0.00023304100000000024,
+          "mean": 0.004767471,
+          "max": 0.005249458
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.00263,
+          "q1": 0.0027152499999999998,
+          "median": 0.002807,
+          "q3": 0.00294225,
+          "iqr": 0.0002270000000000002,
+          "mad": 0.00011999999999999988,
+          "mean": 0.0028301000000000003,
+          "max": 0.0030329999999999997
+        },
+        "peak_rss_bytes": 11698176,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.005084709,
+            "user_seconds": 0.0029189999999999997,
+            "sys_seconds": 0.001287,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005249458,
+            "user_seconds": 0.002866,
+            "sys_seconds": 0.001441,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.004333209,
+            "user_seconds": 0.002679,
+            "sys_seconds": 0.0008889999999999999,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.004856542,
+            "user_seconds": 0.00295,
+            "sys_seconds": 0.00116,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005017208,
+            "user_seconds": 0.0030269999999999997,
+            "sys_seconds": 0.001068,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.004504084,
+            "user_seconds": 0.0027429999999999998,
+            "sys_seconds": 0.001055,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.004652958,
+            "user_seconds": 0.00263,
+            "sys_seconds": 0.001315,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.00489475,
+            "user_seconds": 0.0030329999999999997,
+            "sys_seconds": 0.0011229999999999999,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.004542458,
+            "user_seconds": 0.002748,
+            "sys_seconds": 0.0010739999999999999,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.004539334,
+            "user_seconds": 0.002706,
+            "sys_seconds": 0.001006,
+            "max_rss_bytes": 11698176,
+            "minor_faults": 794,
+            "major_faults": 16
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 45002552,
+          "copied_bytes": 2224,
+          "collections": 9,
+          "live_bytes": null,
+          "peak_heap_bytes": 229376,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "control-codata/codata-streams",
+      "tier": "control-codata",
+      "implementation": "rustc",
+      "language": "rust",
+      "role": "reference-ceiling",
+      "toolchain": "rustc",
+      "source_rel_path": "bench/suites/control-codata/codata-streams/main.rs",
+      "source_sha3_256": "3f2cf7b3307c52a5066a6150fc364f7e2c042ce15a178b3684d49cb0eb00d37a",
+      "compile_seconds": 0.171219417,
+      "static_metrics": {
+        "binary_bytes": 491200,
+        "code_section_bytes": 223696,
+        "rodata_section_bytes": 61797,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.0014545,
+          "q1": 0.0016598232499999998,
+          "median": 0.0018406669999999998,
+          "q3": 0.0019203645,
+          "iqr": 0.0002605412500000003,
+          "mad": 0.00009537450000000024,
+          "mean": 0.0018377542,
+          "max": 0.002526
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.000562,
+          "q1": 0.0006295,
+          "median": 0.000665,
+          "q3": 0.0006969999999999999,
+          "iqr": 0.00006749999999999996,
+          "mad": 0.00003499999999999998,
+          "mean": 0.0006699,
+          "max": 0.000851
+        },
+        "peak_rss_bytes": 2146304,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.001836625,
+            "user_seconds": 0.0006969999999999999,
+            "sys_seconds": 0.000593,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.001627042,
+            "user_seconds": 0.000627,
+            "sys_seconds": 0.0004919999999999999,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.002526,
+            "user_seconds": 0.000851,
+            "sys_seconds": 0.001081,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.001888833,
+            "user_seconds": 0.0006969999999999999,
+            "sys_seconds": 0.000615,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.001844709,
+            "user_seconds": 0.0007149999999999999,
+            "sys_seconds": 0.000603,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.001758167,
+            "user_seconds": 0.000637,
+            "sys_seconds": 0.000544,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.001930875,
+            "user_seconds": 0.000651,
+            "sys_seconds": 0.000749,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.001941208,
+            "user_seconds": 0.0006789999999999999,
+            "sys_seconds": 0.0006169999999999999,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.001569583,
+            "user_seconds": 0.000583,
+            "sys_seconds": 0.000488,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0014545,
+            "user_seconds": 0.000562,
+            "sys_seconds": 0.000454,
+            "max_rss_bytes": 2146304,
+            "minor_faults": 219,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "data-gc/avl-map",
+      "tier": "data-gc",
+      "implementation": "zydeco",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-exe",
+      "source_rel_path": "bench/suites/data-gc/avl-map/main.zy",
+      "source_sha3_256": "6ea2c7e3c299cc4f42b6a6c47db4054f5cc2de095be541cd7dbd3440bd5f7176",
+      "compile_seconds": 0.118466625,
+      "static_metrics": {
+        "binary_bytes": 535328,
+        "code_section_bytes": 259560,
+        "rodata_section_bytes": 64968,
+        "sps_low": {
+          "compus": 200,
+          "product_cells": 31,
+          "closure_packages": 11,
+          "continuation_packages": 24,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.067846833,
+          "q1": 0.068063323,
+          "median": 0.06861835399999999,
+          "q3": 0.06880216675,
+          "iqr": 0.0007388437500000095,
+          "mad": 0.0004570835000000037,
+          "mean": 0.0686875083,
+          "max": 0.070412125
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.065049,
+          "q1": 0.06526299999999999,
+          "median": 0.0657685,
+          "q3": 0.065882,
+          "iqr": 0.0006190000000000084,
+          "mad": 0.0004605000000000026,
+          "mean": 0.06578619999999999,
+          "max": 0.067699
+        },
+        "peak_rss_bytes": 18497536,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.0685475,
+            "user_seconds": 0.065831,
+            "sys_seconds": 0.001646,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.068504917,
+            "user_seconds": 0.065827,
+            "sys_seconds": 0.001676,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.067876875,
+            "user_seconds": 0.065049,
+            "sys_seconds": 0.001843,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.068717791,
+            "user_seconds": 0.06528099999999999,
+            "sys_seconds": 0.002412,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.068689208,
+            "user_seconds": 0.06570999999999999,
+            "sys_seconds": 0.001609,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.067846833,
+            "user_seconds": 0.065107,
+            "sys_seconds": 0.001632,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.067916125,
+            "user_seconds": 0.065257,
+            "sys_seconds": 0.001648,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.068830292,
+            "user_seconds": 0.065899,
+            "sys_seconds": 0.0017339999999999999,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.069533417,
+            "user_seconds": 0.066202,
+            "sys_seconds": 0.002029,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.070412125,
+            "user_seconds": 0.067699,
+            "sys_seconds": 0.001596,
+            "max_rss_bytes": 18497536,
+            "minor_faults": 1217,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 247224528,
+          "copied_bytes": 134927104,
+          "collections": 221,
+          "live_bytes": 3031712,
+          "peak_heap_bytes": 4194304,
+          "sps_capacity_words": 1024,
+          "sps_grows": 0
+        }
+      }
+    },
+    {
+      "workload": "data-gc/avl-map",
+      "tier": "data-gc",
+      "implementation": "zydeco",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-wasm",
+      "source_rel_path": "bench/suites/data-gc/avl-map/main.zy",
+      "source_sha3_256": "6ea2c7e3c299cc4f42b6a6c47db4054f5cc2de095be541cd7dbd3440bd5f7176",
+      "compile_seconds": 0.089601333,
+      "static_metrics": {
+        "binary_bytes": 2339757,
+        "code_section_bytes": 150045,
+        "rodata_section_bytes": 23023,
+        "sps_low": {
+          "compus": 200,
+          "product_cells": 31,
+          "closure_packages": 11,
+          "continuation_packages": 24,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.270805542,
+          "q1": 0.27357406274999996,
+          "median": 0.275195625,
+          "q3": 0.27623003175,
+          "iqr": 0.0026559690000000358,
+          "mad": 0.001468958500000006,
+          "mean": 0.2756746752,
+          "max": 0.284992708
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.216889,
+          "q1": 0.2172365,
+          "median": 0.21837849999999998,
+          "q3": 0.21957575000000001,
+          "iqr": 0.002339250000000015,
+          "mad": 0.0012724999999999959,
+          "mean": 0.2186569,
+          "max": 0.222377
+        },
+        "peak_rss_bytes": 558301184,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.27524075,
+            "user_seconds": 0.217769,
+            "sys_seconds": 0.056658,
+            "max_rss_bytes": 558301184,
+            "minor_faults": 34393,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.277465959,
+            "user_seconds": 0.219296,
+            "sys_seconds": 0.056483,
+            "max_rss_bytes": 558301184,
+            "minor_faults": 34393,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.273410917,
+            "user_seconds": 0.21709299999999998,
+            "sys_seconds": 0.055506,
+            "max_rss_bytes": 558268416,
+            "minor_faults": 34392,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.270805542,
+            "user_seconds": 0.216889,
+            "sys_seconds": 0.053855999999999994,
+            "max_rss_bytes": 558219264,
+            "minor_faults": 34388,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.2740635,
+            "user_seconds": 0.218988,
+            "sys_seconds": 0.049928,
+            "max_rss_bytes": 558268416,
+            "minor_faults": 34392,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.276348834,
+            "user_seconds": 0.219669,
+            "sys_seconds": 0.051604,
+            "max_rss_bytes": 558252032,
+            "minor_faults": 34391,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.2751505,
+            "user_seconds": 0.21758899999999998,
+            "sys_seconds": 0.050494,
+            "max_rss_bytes": 558235648,
+            "minor_faults": 34392,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.284992708,
+            "user_seconds": 0.222377,
+            "sys_seconds": 0.053058,
+            "max_rss_bytes": 558235648,
+            "minor_faults": 34389,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.273394417,
+            "user_seconds": 0.21711899999999998,
+            "sys_seconds": 0.049198,
+            "max_rss_bytes": 558284800,
+            "minor_faults": 34392,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.275873625,
+            "user_seconds": 0.21978,
+            "sys_seconds": 0.046869999999999995,
+            "max_rss_bytes": 558219264,
+            "minor_faults": 34388,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "data-gc/avl-map",
+      "tier": "data-gc",
+      "implementation": "ghc",
+      "language": "ghc",
+      "role": "canonical",
+      "toolchain": "ghc",
+      "source_rel_path": "bench/suites/data-gc/avl-map/Main.hs",
+      "source_sha3_256": "d948eb925764e8ef93ae5ae0e7462e78b3b3dd87c0f777be4a230ce56b6862ec",
+      "compile_seconds": 0.375482041,
+      "static_metrics": {
+        "binary_bytes": 13441232,
+        "code_section_bytes": 5071456,
+        "rodata_section_bytes": 486993,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.014944667,
+          "q1": 0.0172436875,
+          "median": 0.017445271,
+          "q3": 0.01789192675,
+          "iqr": 0.0006482392499999982,
+          "mad": 0.0003338330000000004,
+          "mean": 0.017342025,
+          "max": 0.018124125
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.007974,
+          "q1": 0.0080365,
+          "median": 0.0082655,
+          "q3": 0.00845025,
+          "iqr": 0.0004137499999999992,
+          "mad": 0.0001984999999999999,
+          "mean": 0.008266600000000002,
+          "max": 0.008661
+        },
+        "peak_rss_bytes": 13287424,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.017901833,
+            "user_seconds": 0.008661,
+            "sys_seconds": 0.00258,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.014944667,
+            "user_seconds": 0.008333,
+            "sys_seconds": 0.0024029999999999998,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0174195,
+            "user_seconds": 0.008427,
+            "sys_seconds": 0.002476,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017276125,
+            "user_seconds": 0.00847,
+            "sys_seconds": 0.0024259999999999998,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017194542,
+            "user_seconds": 0.007974,
+            "sys_seconds": 0.002734,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017232875,
+            "user_seconds": 0.008458,
+            "sys_seconds": 0.002457,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017471042,
+            "user_seconds": 0.007981,
+            "sys_seconds": 0.002776,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017993333,
+            "user_seconds": 0.007991,
+            "sys_seconds": 0.003068,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018124125,
+            "user_seconds": 0.008198,
+            "sys_seconds": 0.004837999999999999,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017862208,
+            "user_seconds": 0.008173,
+            "sys_seconds": 0.0025529999999999997,
+            "max_rss_bytes": 13287424,
+            "minor_faults": 998,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 26361728,
+          "copied_bytes": null,
+          "collections": 7,
+          "live_bytes": null,
+          "peak_heap_bytes": 814600,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "data-gc/avl-map",
+      "tier": "data-gc",
+      "implementation": "ocaml",
+      "language": "ocaml",
+      "role": "canonical",
+      "toolchain": "ocaml",
+      "source_rel_path": "bench/suites/data-gc/avl-map/main.ml",
+      "source_sha3_256": "36019515aad4e5d43c5cd911371c49897b9ae070e5921345caa9f5e89d9d0054",
+      "compile_seconds": 0.261069583,
+      "static_metrics": {
+        "binary_bytes": 1608368,
+        "code_section_bytes": 616148,
+        "rodata_section_bytes": 101624,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.0085215,
+          "q1": 0.00874339575,
+          "median": 0.008807437,
+          "q3": 0.0089806565,
+          "iqr": 0.00023726074999999916,
+          "mad": 0.00014633400000000057,
+          "mean": 0.008880729100000002,
+          "max": 0.009445083
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.006375,
+          "q1": 0.006477749999999999,
+          "median": 0.006626,
+          "q3": 0.006751249999999999,
+          "iqr": 0.00027349999999999944,
+          "mad": 0.00014550000000000023,
+          "mean": 0.006682100000000001,
+          "max": 0.007227
+        },
+        "peak_rss_bytes": 14123008,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.009007542,
+            "user_seconds": 0.006575999999999999,
+            "sys_seconds": 0.001361,
+            "max_rss_bytes": 14123008,
+            "minor_faults": 940,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.008830833,
+            "user_seconds": 0.006676,
+            "sys_seconds": 0.001199,
+            "max_rss_bytes": 14123008,
+            "minor_faults": 940,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.008532875,
+            "user_seconds": 0.006486,
+            "sys_seconds": 0.0012339999999999999,
+            "max_rss_bytes": 14123008,
+            "minor_faults": 941,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.008730583,
+            "user_seconds": 0.006758999999999999,
+            "sys_seconds": 0.001168,
+            "max_rss_bytes": 14106624,
+            "minor_faults": 939,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.009445083,
+            "user_seconds": 0.007227,
+            "sys_seconds": 0.001298,
+            "max_rss_bytes": 14123008,
+            "minor_faults": 940,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.008784041,
+            "user_seconds": 0.006728,
+            "sys_seconds": 0.0012129999999999999,
+            "max_rss_bytes": 14123008,
+            "minor_faults": 941,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.009273,
+            "user_seconds": 0.0070929999999999995,
+            "sys_seconds": 0.001297,
+            "max_rss_bytes": 14106624,
+            "minor_faults": 940,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.0085215,
+            "user_seconds": 0.006375,
+            "sys_seconds": 0.001258,
+            "max_rss_bytes": 14106624,
+            "minor_faults": 940,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.008781834,
+            "user_seconds": 0.006425999999999999,
+            "sys_seconds": 0.00157,
+            "max_rss_bytes": 14123008,
+            "minor_faults": 940,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.0089,
+            "user_seconds": 0.006475,
+            "sys_seconds": 0.0015849999999999998,
+            "max_rss_bytes": 14123008,
+            "minor_faults": 940,
+            "major_faults": 16
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 25427592,
+          "copied_bytes": 2443440,
+          "collections": 6,
+          "live_bytes": null,
+          "peak_heap_bytes": 2654208,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "data-gc/avl-map",
+      "tier": "data-gc",
+      "implementation": "rustc",
+      "language": "rust",
+      "role": "reference-ceiling",
+      "toolchain": "rustc",
+      "source_rel_path": "bench/suites/data-gc/avl-map/main.rs",
+      "source_sha3_256": "0c01e5a406701a10f163756a75c2a75ae72961011298ec01ad428c2d17411b71",
+      "compile_seconds": 0.1328665,
+      "static_metrics": {
+        "binary_bytes": 492176,
+        "code_section_bytes": 226960,
+        "rodata_section_bytes": 62775,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.017274875,
+          "q1": 0.01757451075,
+          "median": 0.017665375,
+          "q3": 0.01788269775,
+          "iqr": 0.00030818699999999796,
+          "mad": 0.00016362500000000058,
+          "mean": 0.017825445899999997,
+          "max": 0.019177542
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.015718,
+          "q1": 0.01605825,
+          "median": 0.0161585,
+          "q3": 0.01624825,
+          "iqr": 0.0001899999999999992,
+          "mad": 0.00010899999999999972,
+          "mean": 0.0161763,
+          "max": 0.016715999999999998
+        },
+        "peak_rss_bytes": 4128768,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.017874417,
+            "user_seconds": 0.016262,
+            "sys_seconds": 0.000823,
+            "max_rss_bytes": 4128768,
+            "minor_faults": 340,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017547167,
+            "user_seconds": 0.016006,
+            "sys_seconds": 0.0008049999999999999,
+            "max_rss_bytes": 3997696,
+            "minor_faults": 332,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017274875,
+            "user_seconds": 0.015718,
+            "sys_seconds": 0.0008219999999999999,
+            "max_rss_bytes": 4128768,
+            "minor_faults": 340,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017885458,
+            "user_seconds": 0.016392,
+            "sys_seconds": 0.000765,
+            "max_rss_bytes": 4030464,
+            "minor_faults": 334,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.019177542,
+            "user_seconds": 0.016715999999999998,
+            "sys_seconds": 0.001483,
+            "max_rss_bytes": 4014080,
+            "minor_faults": 333,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018015125,
+            "user_seconds": 0.016194,
+            "sys_seconds": 0.000899,
+            "max_rss_bytes": 3997696,
+            "minor_faults": 332,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017574459,
+            "user_seconds": 0.016044,
+            "sys_seconds": 0.000788,
+            "max_rss_bytes": 4128768,
+            "minor_faults": 340,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017574666,
+            "user_seconds": 0.016123,
+            "sys_seconds": 0.000762,
+            "max_rss_bytes": 4046848,
+            "minor_faults": 335,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017591542,
+            "user_seconds": 0.016101,
+            "sys_seconds": 0.00079,
+            "max_rss_bytes": 3997696,
+            "minor_faults": 332,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017739208,
+            "user_seconds": 0.016207,
+            "sys_seconds": 0.00079,
+            "max_rss_bytes": 4030464,
+            "minor_faults": 334,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "effects-monads/state-exn",
+      "tier": "effects-monads",
+      "implementation": "zydeco-monadic",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-exe",
+      "source_rel_path": "bench/suites/effects-monads/state-exn/monadic.zy",
+      "source_sha3_256": "8e539b77cc90c3bd23bbd35a4bff9dc3768940bbfadc39e75380aaca5288f50a",
+      "compile_seconds": 0.115302041,
+      "static_metrics": {
+        "binary_bytes": 518192,
+        "code_section_bytes": 249704,
+        "rodata_section_bytes": 64840,
+        "sps_low": {
+          "compus": 87,
+          "product_cells": 17,
+          "closure_packages": 15,
+          "continuation_packages": 3,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.018540917,
+          "q1": 0.01865186475,
+          "median": 0.018693271,
+          "q3": 0.01873292725,
+          "iqr": 0.00008106249999999954,
+          "mad": 0.00004787499999999931,
+          "mean": 0.018725,
+          "max": 0.019236875
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.017131999999999998,
+          "q1": 0.017225249999999998,
+          "median": 0.017293999999999997,
+          "q3": 0.01732125,
+          "iqr": 0.00009600000000000233,
+          "mad": 0.0000480000000000029,
+          "mean": 0.017266899999999995,
+          "max": 0.017342
+        },
+        "peak_rss_bytes": 2326528,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.018699958,
+            "user_seconds": 0.017307,
+            "sys_seconds": 0.000691,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018662958,
+            "user_seconds": 0.017228999999999998,
+            "sys_seconds": 0.000708,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018770166,
+            "user_seconds": 0.017313,
+            "sys_seconds": 0.0008309999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018743917,
+            "user_seconds": 0.017324,
+            "sys_seconds": 0.0007149999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018540917,
+            "user_seconds": 0.017131999999999998,
+            "sys_seconds": 0.0006839999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018692375,
+            "user_seconds": 0.017342,
+            "sys_seconds": 0.00069,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.019236875,
+            "user_seconds": 0.017342,
+            "sys_seconds": 0.001108,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018694167,
+            "user_seconds": 0.017280999999999998,
+            "sys_seconds": 0.000696,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0185605,
+            "user_seconds": 0.017175,
+            "sys_seconds": 0.00071,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018648167,
+            "user_seconds": 0.017224,
+            "sys_seconds": 0.000704,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 127372128,
+          "copied_bytes": 233832,
+          "collections": 1948,
+          "live_bytes": 4184,
+          "peak_heap_bytes": 65536,
+          "sps_capacity_words": 1024,
+          "sps_grows": 0
+        }
+      }
+    },
+    {
+      "workload": "effects-monads/state-exn",
+      "tier": "effects-monads",
+      "implementation": "zydeco-monadic",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-wasm",
+      "source_rel_path": "bench/suites/effects-monads/state-exn/monadic.zy",
+      "source_sha3_256": "8e539b77cc90c3bd23bbd35a4bff9dc3768940bbfadc39e75380aaca5288f50a",
+      "compile_seconds": 0.083476083,
+      "static_metrics": {
+        "binary_bytes": 2330683,
+        "code_section_bytes": 141349,
+        "rodata_section_bytes": 22951,
+        "sps_low": {
+          "compus": 87,
+          "product_cells": 17,
+          "closure_packages": 15,
+          "continuation_packages": 3,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.092899417,
+          "q1": 0.09333830225,
+          "median": 0.09369097900000001,
+          "q3": 0.09458118774999999,
+          "iqr": 0.001242885499999985,
+          "mad": 0.000503520500000007,
+          "mean": 0.09396105429999999,
+          "max": 0.095421625
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.075486,
+          "q1": 0.075598,
+          "median": 0.07565,
+          "q3": 0.0756935,
+          "iqr": 0.00009549999999999836,
+          "mad": 0.000057000000000001494,
+          "mean": 0.0756454,
+          "max": 0.07577199999999999
+        },
+        "peak_rss_bytes": 206897152,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.092899417,
+            "user_seconds": 0.075768,
+            "sys_seconds": 0.012456,
+            "max_rss_bytes": 206798848,
+            "minor_faults": 12939,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.095421625,
+            "user_seconds": 0.07567399999999999,
+            "sys_seconds": 0.013044,
+            "max_rss_bytes": 206848000,
+            "minor_faults": 12942,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.093886,
+            "user_seconds": 0.07577199999999999,
+            "sys_seconds": 0.016885999999999998,
+            "max_rss_bytes": 206831616,
+            "minor_faults": 12942,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.09327375,
+            "user_seconds": 0.075652,
+            "sys_seconds": 0.01248,
+            "max_rss_bytes": 206831616,
+            "minor_faults": 12943,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.093531959,
+            "user_seconds": 0.07563399999999999,
+            "sys_seconds": 0.01599,
+            "max_rss_bytes": 206798848,
+            "minor_faults": 12940,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.094812917,
+            "user_seconds": 0.075586,
+            "sys_seconds": 0.012258,
+            "max_rss_bytes": 206864384,
+            "minor_faults": 12943,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.093532083,
+            "user_seconds": 0.07553399999999999,
+            "sys_seconds": 0.017790999999999998,
+            "max_rss_bytes": 206880768,
+            "minor_faults": 12944,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.093101167,
+            "user_seconds": 0.07564799999999999,
+            "sys_seconds": 0.012509,
+            "max_rss_bytes": 206782464,
+            "minor_faults": 12938,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.09530175,
+            "user_seconds": 0.0757,
+            "sys_seconds": 0.017634999999999998,
+            "max_rss_bytes": 206897152,
+            "minor_faults": 12945,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.093849875,
+            "user_seconds": 0.075486,
+            "sys_seconds": 0.014412,
+            "max_rss_bytes": 206815232,
+            "minor_faults": 12941,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "effects-monads/state-exn",
+      "tier": "effects-monads",
+      "implementation": "zydeco-direct",
+      "language": "zydeco",
+      "role": "hand-specialized",
+      "toolchain": "zydeco-exe",
+      "source_rel_path": "bench/suites/effects-monads/state-exn/direct.zy",
+      "source_sha3_256": "5c78b586671442ad55e2e2e718accb3d922cd6ff45965aa4b3428eeaee28d6a2",
+      "compile_seconds": 0.112501083,
+      "static_metrics": {
+        "binary_bytes": 517824,
+        "code_section_bytes": 241960,
+        "rodata_section_bytes": 64776,
+        "sps_low": {
+          "compus": 40,
+          "product_cells": 2,
+          "closure_packages": 6,
+          "continuation_packages": 2,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.003664084,
+          "q1": 0.003807052,
+          "median": 0.0040031665000000004,
+          "q3": 0.0041106775,
+          "iqr": 0.0003036254999999998,
+          "mad": 0.00016450049999999945,
+          "mean": 0.0039758334,
+          "max": 0.004228333
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.002572,
+          "q1": 0.002607,
+          "median": 0.0026284999999999998,
+          "q3": 0.002669,
+          "iqr": 0.00006199999999999999,
+          "mad": 0.0000245,
+          "mean": 0.0026395999999999998,
+          "max": 0.0027389999999999997
+        },
+        "peak_rss_bytes": 2326528,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.003921208,
+            "user_seconds": 0.0026219999999999998,
+            "sys_seconds": 0.000665,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.004217042,
+            "user_seconds": 0.002607,
+            "sys_seconds": 0.001046,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.004118292,
+            "user_seconds": 0.0026539999999999997,
+            "sys_seconds": 0.00069,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003746208,
+            "user_seconds": 0.002607,
+            "sys_seconds": 0.000557,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.004228333,
+            "user_seconds": 0.0027389999999999997,
+            "sys_seconds": 0.00077,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.004087834,
+            "user_seconds": 0.0026049999999999997,
+            "sys_seconds": 0.000614,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.004038167,
+            "user_seconds": 0.002681,
+            "sys_seconds": 0.000734,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003664084,
+            "user_seconds": 0.002572,
+            "sys_seconds": 0.000551,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003968166,
+            "user_seconds": 0.0026739999999999997,
+            "sys_seconds": 0.00071,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.003769,
+            "user_seconds": 0.0026349999999999998,
+            "sys_seconds": 0.000607,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 16114496,
+          "copied_bytes": 48,
+          "collections": 245,
+          "live_bytes": 59360,
+          "peak_heap_bytes": 65536,
+          "sps_capacity_words": 1024,
+          "sps_grows": 0
+        }
+      }
+    },
+    {
+      "workload": "effects-monads/state-exn",
+      "tier": "effects-monads",
+      "implementation": "zydeco-direct",
+      "language": "zydeco",
+      "role": "hand-specialized",
+      "toolchain": "zydeco-wasm",
+      "source_rel_path": "bench/suites/effects-monads/state-exn/direct.zy",
+      "source_sha3_256": "5c78b586671442ad55e2e2e718accb3d922cd6ff45965aa4b3428eeaee28d6a2",
+      "compile_seconds": 0.083051709,
+      "static_metrics": {
+        "binary_bytes": 2327516,
+        "code_section_bytes": 138393,
+        "rodata_section_bytes": 22911,
+        "sps_low": {
+          "compus": 40,
+          "product_cells": 2,
+          "closure_packages": 6,
+          "continuation_packages": 2,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.01922025,
+          "q1": 0.0193888435,
+          "median": 0.019785437500000003,
+          "q3": 0.019931437000000003,
+          "iqr": 0.0005425935000000041,
+          "mad": 0.0003767085000000031,
+          "mean": 0.0197477749,
+          "max": 0.020401833
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.014717,
+          "q1": 0.01475025,
+          "median": 0.014775,
+          "q3": 0.01485225,
+          "iqr": 0.00010199999999999966,
+          "mad": 0.000046500000000000534,
+          "mean": 0.014807499999999998,
+          "max": 0.014999
+        },
+        "peak_rss_bytes": 37863424,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.019368958,
+            "user_seconds": 0.014773,
+            "sys_seconds": 0.003908,
+            "max_rss_bytes": 37797888,
+            "minor_faults": 2624,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.019838292,
+            "user_seconds": 0.014858999999999999,
+            "sys_seconds": 0.004116,
+            "max_rss_bytes": 37863424,
+            "minor_faults": 2627,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.01922025,
+            "user_seconds": 0.01474,
+            "sys_seconds": 0.003673,
+            "max_rss_bytes": 37847040,
+            "minor_faults": 2626,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.020398834,
+            "user_seconds": 0.014999,
+            "sys_seconds": 0.005647,
+            "max_rss_bytes": 37814272,
+            "minor_faults": 2624,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.019867375,
+            "user_seconds": 0.014856,
+            "sys_seconds": 0.004193,
+            "max_rss_bytes": 37830656,
+            "minor_faults": 2626,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.019248333,
+            "user_seconds": 0.014717,
+            "sys_seconds": 0.0038829999999999997,
+            "max_rss_bytes": 37847040,
+            "minor_faults": 2627,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.020401833,
+            "user_seconds": 0.014841,
+            "sys_seconds": 0.00548,
+            "max_rss_bytes": 37797888,
+            "minor_faults": 2623,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.019732583,
+            "user_seconds": 0.014769,
+            "sys_seconds": 0.004088,
+            "max_rss_bytes": 37797888,
+            "minor_faults": 2624,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0194485,
+            "user_seconds": 0.014776999999999998,
+            "sys_seconds": 0.0038339999999999997,
+            "max_rss_bytes": 37863424,
+            "minor_faults": 2627,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.019952791,
+            "user_seconds": 0.014744,
+            "sys_seconds": 0.004049,
+            "max_rss_bytes": 37797888,
+            "minor_faults": 2624,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "effects-monads/state-exn",
+      "tier": "effects-monads",
+      "implementation": "ghc",
+      "language": "ghc",
+      "role": "canonical",
+      "toolchain": "ghc",
+      "source_rel_path": "bench/suites/effects-monads/state-exn/Main.hs",
+      "source_sha3_256": "d8971fea749d0e52822a931695684d15ce948494f6462035572be51648a30401",
+      "compile_seconds": 0.323748333,
+      "static_metrics": {
+        "binary_bytes": 13425664,
+        "code_section_bytes": 5064928,
+        "rodata_section_bytes": 486937,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.016344916,
+          "q1": 0.016928802,
+          "median": 0.017882375,
+          "q3": 0.01823353075,
+          "iqr": 0.0013047287500000011,
+          "mad": 0.0008055625000000007,
+          "mean": 0.0176820956,
+          "max": 0.018957666
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.002424,
+          "q1": 0.002534,
+          "median": 0.0026655,
+          "q3": 0.00270975,
+          "iqr": 0.00017575000000000012,
+          "mad": 0.00009050000000000009,
+          "mean": 0.0026328999999999997,
+          "max": 0.002853
+        },
+        "peak_rss_bytes": 12156928,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.018957666,
+            "user_seconds": 0.002853,
+            "sys_seconds": 0.0031049999999999997,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016816875,
+            "user_seconds": 0.002721,
+            "sys_seconds": 0.003384,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017960167,
+            "user_seconds": 0.002685,
+            "sys_seconds": 0.002744,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0181045,
+            "user_seconds": 0.00266,
+            "sys_seconds": 0.003564,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018276541,
+            "user_seconds": 0.0026709999999999998,
+            "sys_seconds": 0.003093,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018875708,
+            "user_seconds": 0.002718,
+            "sys_seconds": 0.0050539999999999995,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017264583,
+            "user_seconds": 0.0025399999999999997,
+            "sys_seconds": 0.0029709999999999997,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017804583,
+            "user_seconds": 0.002525,
+            "sys_seconds": 0.002499,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016344916,
+            "user_seconds": 0.002532,
+            "sys_seconds": 0.0030759999999999997,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.016415417,
+            "user_seconds": 0.002424,
+            "sys_seconds": 0.003211,
+            "max_rss_bytes": 12156928,
+            "minor_faults": 929,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 56648,
+          "copied_bytes": null,
+          "collections": 1,
+          "live_bytes": null,
+          "peak_heap_bytes": 44328,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "effects-monads/state-exn",
+      "tier": "effects-monads",
+      "implementation": "ocaml",
+      "language": "ocaml",
+      "role": "canonical",
+      "toolchain": "ocaml",
+      "source_rel_path": "bench/suites/effects-monads/state-exn/main.ml",
+      "source_sha3_256": "47290939e8e64b3974bed97fa1b75c8f3168e77de3d15a361aa899b898dcae6b",
+      "compile_seconds": 0.240840959,
+      "static_metrics": {
+        "binary_bytes": 1609088,
+        "code_section_bytes": 614748,
+        "rodata_section_bytes": 101888,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.005093584,
+          "q1": 0.00546805225,
+          "median": 0.0056504165,
+          "q3": 0.005807031000000001,
+          "iqr": 0.00033897875000000067,
+          "mad": 0.0001730210000000002,
+          "mean": 0.0056118793,
+          "max": 0.005890792
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.003382,
+          "q1": 0.00344575,
+          "median": 0.003609,
+          "q3": 0.00365075,
+          "iqr": 0.0002049999999999999,
+          "mad": 0.0001584999999999998,
+          "mean": 0.0036387000000000004,
+          "max": 0.004103
+        },
+        "peak_rss_bytes": 11714560,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.005815958,
+            "user_seconds": 0.003636,
+            "sys_seconds": 0.0013779999999999999,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.00578025,
+            "user_seconds": 0.003653,
+            "sys_seconds": 0.0011359999999999999,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005711,
+            "user_seconds": 0.0036439999999999997,
+            "sys_seconds": 0.001222,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005589833,
+            "user_seconds": 0.0035819999999999997,
+            "sys_seconds": 0.001308,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005830917,
+            "user_seconds": 0.004058,
+            "sys_seconds": 0.0010689999999999999,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005430292,
+            "user_seconds": 0.003428,
+            "sys_seconds": 0.001207,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005581333,
+            "user_seconds": 0.003441,
+            "sys_seconds": 0.001398,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005890792,
+            "user_seconds": 0.004103,
+            "sys_seconds": 0.001045,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005093584,
+            "user_seconds": 0.003382,
+            "sys_seconds": 0.001093,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005394834,
+            "user_seconds": 0.00346,
+            "sys_seconds": 0.0013189999999999999,
+            "max_rss_bytes": 11714560,
+            "minor_faults": 794,
+            "major_faults": 16
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 61888400,
+          "copied_bytes": 1952,
+          "collections": 12,
+          "live_bytes": null,
+          "peak_heap_bytes": 262144,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "effects-monads/state-exn",
+      "tier": "effects-monads",
+      "implementation": "rustc",
+      "language": "rust",
+      "role": "reference-ceiling",
+      "toolchain": "rustc",
+      "source_rel_path": "bench/suites/effects-monads/state-exn/main.rs",
+      "source_sha3_256": "559cdf80721a489216990346f24036410967c585de05062cd20c2bbe31918e25",
+      "compile_seconds": 0.108658958,
+      "static_metrics": {
+        "binary_bytes": 491248,
+        "code_section_bytes": 223888,
+        "rodata_section_bytes": 61800,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.002206209,
+          "q1": 0.00229759425,
+          "median": 0.0024137710000000003,
+          "q3": 0.00257742725,
+          "iqr": 0.00027983300000000016,
+          "mad": 0.00015885400000000016,
+          "mean": 0.0024448169,
+          "max": 0.002817125
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.0011179999999999999,
+          "q1": 0.0011769999999999999,
+          "median": 0.0012109999999999998,
+          "q3": 0.001224,
+          "iqr": 0.00004700000000000017,
+          "mad": 0.000032999999999999935,
+          "mean": 0.0012082,
+          "max": 0.0013369999999999999
+        },
+        "peak_rss_bytes": 2129920,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.002402542,
+            "user_seconds": 0.001218,
+            "sys_seconds": 0.000623,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.002481584,
+            "user_seconds": 0.001256,
+            "sys_seconds": 0.000678,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 218,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.002817125,
+            "user_seconds": 0.0013369999999999999,
+            "sys_seconds": 0.000734,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 218,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.002374125,
+            "user_seconds": 0.0011799999999999998,
+            "sys_seconds": 0.000621,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.002622375,
+            "user_seconds": 0.001224,
+            "sys_seconds": 0.000704,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 218,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.002609375,
+            "user_seconds": 0.001204,
+            "sys_seconds": 0.000651,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.00223775,
+            "user_seconds": 0.001224,
+            "sys_seconds": 0.0005369999999999999,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.002272084,
+            "user_seconds": 0.001145,
+            "sys_seconds": 0.000576,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.002425,
+            "user_seconds": 0.001176,
+            "sys_seconds": 0.0007419999999999999,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 218,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.002206209,
+            "user_seconds": 0.0011179999999999999,
+            "sys_seconds": 0.000518,
+            "max_rss_bytes": 2129920,
+            "minor_faults": 217,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "memory-functors/functor-stencil",
+      "tier": "memory-functors",
+      "implementation": "zydeco",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-exe",
+      "source_rel_path": "bench/suites/memory-functors/functor-stencil/main.zy",
+      "source_sha3_256": "4c53dbf77d2c4094164ebc09357b90dc6e687c5d9a8bad5ac8a704f422a5661d",
+      "compile_seconds": 0.116235666,
+      "static_metrics": {
+        "binary_bytes": 518304,
+        "code_section_bytes": 243496,
+        "rodata_section_bytes": 64579,
+        "sps_low": {
+          "compus": 43,
+          "product_cells": 5,
+          "closure_packages": 9,
+          "continuation_packages": 1,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.006372708,
+          "q1": 0.0067189275,
+          "median": 0.006897833,
+          "q3": 0.00699618725,
+          "iqr": 0.0002772597499999998,
+          "mad": 0.00016576999999999955,
+          "mean": 0.006970445900000001,
+          "max": 0.007996209
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.0052,
+          "q1": 0.005359249999999999,
+          "median": 0.005553499999999999,
+          "q3": 0.0056194999999999995,
+          "iqr": 0.00026025000000000006,
+          "mad": 0.00016499999999999978,
+          "mean": 0.0056015,
+          "max": 0.006416
+        },
+        "peak_rss_bytes": 2310144,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.007011083,
+            "user_seconds": 0.005614999999999999,
+            "sys_seconds": 0.0007419999999999999,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.006863083,
+            "user_seconds": 0.005447,
+            "sys_seconds": 0.0007559999999999999,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.006372708,
+            "user_seconds": 0.005225,
+            "sys_seconds": 0.000609,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.006675459,
+            "user_seconds": 0.0052,
+            "sys_seconds": 0.0008359999999999999,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.007996209,
+            "user_seconds": 0.006416,
+            "sys_seconds": 0.000908,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.006932583,
+            "user_seconds": 0.005621,
+            "sys_seconds": 0.0006349999999999999,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.007437708,
+            "user_seconds": 0.0060539999999999995,
+            "sys_seconds": 0.0007239999999999999,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.006758334,
+            "user_seconds": 0.00533,
+            "sys_seconds": 0.000708,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0069515,
+            "user_seconds": 0.005591,
+            "sys_seconds": 0.000654,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.006705792,
+            "user_seconds": 0.005516,
+            "sys_seconds": 0.00062,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 48000544,
+          "copied_bytes": 70368,
+          "collections": 733,
+          "live_bytes": 44752,
+          "peak_heap_bytes": 65536,
+          "sps_capacity_words": 1024,
+          "sps_grows": 0
+        }
+      }
+    },
+    {
+      "workload": "memory-functors/functor-stencil",
+      "tier": "memory-functors",
+      "implementation": "zydeco",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-wasm",
+      "source_rel_path": "bench/suites/memory-functors/functor-stencil/main.zy",
+      "source_sha3_256": "4c53dbf77d2c4094164ebc09357b90dc6e687c5d9a8bad5ac8a704f422a5661d",
+      "compile_seconds": 0.084069459,
+      "static_metrics": {
+        "binary_bytes": 2327447,
+        "code_section_bytes": 138315,
+        "rodata_section_bytes": 22903,
+        "sps_low": {
+          "compus": 43,
+          "product_cells": 5,
+          "closure_packages": 9,
+          "continuation_packages": 1,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.044454917,
+          "q1": 0.04479081275,
+          "median": 0.04549225,
+          "q3": 0.04582282225,
+          "iqr": 0.0010320095000000001,
+          "mad": 0.0006129369999999974,
+          "mean": 0.04581180409999999,
+          "max": 0.049898375
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.035657,
+          "q1": 0.03571225,
+          "median": 0.0358315,
+          "q3": 0.035880999999999996,
+          "iqr": 0.0001687499999999953,
+          "mad": 0.00011800000000000352,
+          "mean": 0.035963499999999995,
+          "max": 0.03743
+        },
+        "peak_rss_bytes": 91914240,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.045608042,
+            "user_seconds": 0.035711,
+            "sys_seconds": 0.007762,
+            "max_rss_bytes": 91750400,
+            "minor_faults": 5916,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.044529375,
+            "user_seconds": 0.035716,
+            "sys_seconds": 0.006914,
+            "max_rss_bytes": 91783168,
+            "minor_faults": 5918,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.045803791,
+            "user_seconds": 0.035663,
+            "sys_seconds": 0.008739,
+            "max_rss_bytes": 91865088,
+            "minor_faults": 5925,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.044603292,
+            "user_seconds": 0.03583,
+            "sys_seconds": 0.007065,
+            "max_rss_bytes": 91799552,
+            "minor_faults": 5919,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.044454917,
+            "user_seconds": 0.035657,
+            "sys_seconds": 0.006604,
+            "max_rss_bytes": 91848704,
+            "minor_faults": 5923,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.045829166,
+            "user_seconds": 0.035833,
+            "sys_seconds": 0.007148,
+            "max_rss_bytes": 91799552,
+            "minor_faults": 5919,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.045353375,
+            "user_seconds": 0.035869,
+            "sys_seconds": 0.0067659999999999994,
+            "max_rss_bytes": 91783168,
+            "minor_faults": 5918,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.049898375,
+            "user_seconds": 0.03743,
+            "sys_seconds": 0.009212,
+            "max_rss_bytes": 91914240,
+            "minor_faults": 5932,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.04666125,
+            "user_seconds": 0.036041,
+            "sys_seconds": 0.007489999999999999,
+            "max_rss_bytes": 91832320,
+            "minor_faults": 5921,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.045376458,
+            "user_seconds": 0.035885,
+            "sys_seconds": 0.006992,
+            "max_rss_bytes": 91783168,
+            "minor_faults": 5918,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "memory-functors/functor-stencil",
+      "tier": "memory-functors",
+      "implementation": "ghc",
+      "language": "ghc",
+      "role": "canonical",
+      "toolchain": "ghc",
+      "source_rel_path": "bench/suites/memory-functors/functor-stencil/Main.hs",
+      "source_sha3_256": "2c33d6ed1bfe19899558eab085aba828b904fd6f2f0cd612eec9b6707f5f29e6",
+      "compile_seconds": 0.314559375,
+      "static_metrics": {
+        "binary_bytes": 13421536,
+        "code_section_bytes": 5062312,
+        "rodata_section_bytes": 486721,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.015993291,
+          "q1": 0.01746552075,
+          "median": 0.017904813,
+          "q3": 0.017997291500000002,
+          "iqr": 0.0005317707500000005,
+          "mad": 0.0002609169999999994,
+          "mean": 0.017678129199999996,
+          "max": 0.018849125
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.003088,
+          "q1": 0.0032537499999999997,
+          "median": 0.003299,
+          "q3": 0.003555,
+          "iqr": 0.0003012500000000003,
+          "mad": 0.0001984999999999999,
+          "mean": 0.0033576,
+          "max": 0.003603
+        },
+        "peak_rss_bytes": 12222464,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.018849125,
+            "user_seconds": 0.00359,
+            "sys_seconds": 0.003695,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.01690725,
+            "user_seconds": 0.003573,
+            "sys_seconds": 0.003338,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017903334,
+            "user_seconds": 0.003603,
+            "sys_seconds": 0.003005,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017984417,
+            "user_seconds": 0.0035009999999999998,
+            "sys_seconds": 0.002954,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017656083,
+            "user_seconds": 0.003315,
+            "sys_seconds": 0.002737,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018001583,
+            "user_seconds": 0.003271,
+            "sys_seconds": 0.002878,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.015993291,
+            "user_seconds": 0.003283,
+            "sys_seconds": 0.002813,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.018177917,
+            "user_seconds": 0.003248,
+            "sys_seconds": 0.0029479999999999997,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017906292,
+            "user_seconds": 0.003104,
+            "sys_seconds": 0.0038889999999999997,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.017402,
+            "user_seconds": 0.003088,
+            "sys_seconds": 0.002715,
+            "max_rss_bytes": 12222464,
+            "minor_faults": 933,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 57400,
+          "copied_bytes": null,
+          "collections": 1,
+          "live_bytes": null,
+          "peak_heap_bytes": 44328,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "memory-functors/functor-stencil",
+      "tier": "memory-functors",
+      "implementation": "ocaml",
+      "language": "ocaml",
+      "role": "canonical",
+      "toolchain": "ocaml",
+      "source_rel_path": "bench/suites/memory-functors/functor-stencil/main.ml",
+      "source_sha3_256": "0abd07c829c2884cdcbfaa8efbdb4e45f8068f5fc2136ca98979ee20a9d0abdc",
+      "compile_seconds": 0.252990833,
+      "static_metrics": {
+        "binary_bytes": 1607984,
+        "code_section_bytes": 613404,
+        "rodata_section_bytes": 101312,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.005233667,
+          "q1": 0.005397072500000001,
+          "median": 0.005503958,
+          "q3": 0.00555184325,
+          "iqr": 0.000154770749999999,
+          "mad": 0.0000497710000000001,
+          "mean": 0.0054885789,
+          "max": 0.005772708
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.0038569999999999998,
+          "q1": 0.0039092499999999995,
+          "median": 0.0039415000000000006,
+          "q3": 0.003971499999999999,
+          "iqr": 0.0000622499999999998,
+          "mad": 0.00003649999999999921,
+          "mean": 0.003941100000000001,
+          "max": 0.004033
+        },
+        "peak_rss_bytes": 3112960,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.00554825,
+            "user_seconds": 0.003942,
+            "sys_seconds": 0.00099,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 269,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005485916,
+            "user_seconds": 0.003979,
+            "sys_seconds": 0.000816,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005233667,
+            "user_seconds": 0.0038569999999999998,
+            "sys_seconds": 0.0007549999999999999,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 269,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005516708,
+            "user_seconds": 0.0038919999999999996,
+            "sys_seconds": 0.0009809999999999999,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 269,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005491208,
+            "user_seconds": 0.003934,
+            "sys_seconds": 0.000815,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005362416,
+            "user_seconds": 0.003977,
+            "sys_seconds": 0.000765,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 269,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005367458,
+            "user_seconds": 0.003901,
+            "sys_seconds": 0.000834,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 269,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005554417,
+            "user_seconds": 0.003941,
+            "sys_seconds": 0.000879,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005772708,
+            "user_seconds": 0.004033,
+            "sys_seconds": 0.000983,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.005553041,
+            "user_seconds": 0.003955,
+            "sys_seconds": 0.0009609999999999999,
+            "max_rss_bytes": 3112960,
+            "minor_faults": 268,
+            "major_faults": 16
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 2368,
+          "copied_bytes": 0,
+          "collections": 0,
+          "live_bytes": null,
+          "peak_heap_bytes": 0,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "memory-functors/functor-stencil",
+      "tier": "memory-functors",
+      "implementation": "cc",
+      "language": "c",
+      "role": "reference-ceiling",
+      "toolchain": "cc",
+      "source_rel_path": "bench/suites/memory-functors/functor-stencil/main.c",
+      "source_sha3_256": "01012425570363d01076844f7c0529ffcb0f722442275ce4524a9e27279bcba6",
+      "compile_seconds": 0.043111875,
+      "static_metrics": {
+        "binary_bytes": 33560,
+        "code_section_bytes": 304,
+        "rodata_section_bytes": 126,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.004370416,
+          "q1": 0.0044823125,
+          "median": 0.0046200625,
+          "q3": 0.00472501025,
+          "iqr": 0.00024269774999999966,
+          "mad": 0.00013381250000000025,
+          "mean": 0.004673470900000001,
+          "max": 0.005211167
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.0032559999999999998,
+          "q1": 0.003289,
+          "median": 0.0033174999999999997,
+          "q3": 0.0033427500000000002,
+          "iqr": 0.00005375000000000041,
+          "mad": 0.000029500000000000012,
+          "mean": 0.0033350999999999997,
+          "max": 0.003532
+        },
+        "peak_rss_bytes": 1900544,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.005040542,
+            "user_seconds": 0.003532,
+            "sys_seconds": 0.00089,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 199,
+            "major_faults": 1
+          },
+          {
+            "wall_seconds": 0.004472584,
+            "user_seconds": 0.003287,
+            "sys_seconds": 0.000593,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 198,
+            "major_faults": 1
+          },
+          {
+            "wall_seconds": 0.005211167,
+            "user_seconds": 0.003384,
+            "sys_seconds": 0.001014,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 199,
+            "major_faults": 1
+          },
+          {
+            "wall_seconds": 0.004609875,
+            "user_seconds": 0.003333,
+            "sys_seconds": 0.0006039999999999999,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 199,
+            "major_faults": 1
+          },
+          {
+            "wall_seconds": 0.004478375,
+            "user_seconds": 0.0033079999999999997,
+            "sys_seconds": 0.000603,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 199,
+            "major_faults": 1
+          },
+          {
+            "wall_seconds": 0.004494125,
+            "user_seconds": 0.003283,
+            "sys_seconds": 0.000596,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 198,
+            "major_faults": 1
+          },
+          {
+            "wall_seconds": 0.00463025,
+            "user_seconds": 0.003346,
+            "sys_seconds": 0.0007369999999999999,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 199,
+            "major_faults": 1
+          },
+          {
+            "wall_seconds": 0.004691042,
+            "user_seconds": 0.0032949999999999998,
+            "sys_seconds": 0.0008449999999999999,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 198,
+            "major_faults": 1
+          },
+          {
+            "wall_seconds": 0.004370416,
+            "user_seconds": 0.0032559999999999998,
+            "sys_seconds": 0.000598,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 199,
+            "major_faults": 1
+          },
+          {
+            "wall_seconds": 0.004736333,
+            "user_seconds": 0.0033269999999999997,
+            "sys_seconds": 0.000879,
+            "max_rss_bytes": 1900544,
+            "minor_faults": 198,
+            "major_faults": 1
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "tail-control/collatz-parity",
+      "tier": "tail-control",
+      "implementation": "zydeco-fix",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-exe",
+      "source_rel_path": "bench/suites/tail-control/collatz-parity/fix.zy",
+      "source_sha3_256": "df89d40986987dea8a1682200379bdd330dea276b1500601cf97eece68bb6b70",
+      "compile_seconds": 0.106374666,
+      "static_metrics": {
+        "binary_bytes": 517600,
+        "code_section_bytes": 240488,
+        "rodata_section_bytes": 64571,
+        "sps_low": {
+          "compus": 47,
+          "product_cells": 1,
+          "closure_packages": 6,
+          "continuation_packages": 2,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.03022675,
+          "q1": 0.03031063525,
+          "median": 0.030354978999999997,
+          "q3": 0.03048696875,
+          "iqr": 0.00017633350000000048,
+          "mad": 0.00007883300000000037,
+          "mean": 0.0304937375,
+          "max": 0.031260625
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.028579,
+          "q1": 0.02870925,
+          "median": 0.0287195,
+          "q3": 0.0287425,
+          "iqr": 0.00003325000000000203,
+          "mad": 0.00001950000000000042,
+          "mean": 0.028740899999999996,
+          "max": 0.029039
+        },
+        "peak_rss_bytes": 2326528,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.030276334,
+            "user_seconds": 0.028579,
+            "sys_seconds": 0.000968,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.03022675,
+            "user_seconds": 0.028716,
+            "sys_seconds": 0.000732,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030327541,
+            "user_seconds": 0.028748,
+            "sys_seconds": 0.0008619999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030345333,
+            "user_seconds": 0.028709,
+            "sys_seconds": 0.000848,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030434,
+            "user_seconds": 0.028603,
+            "sys_seconds": 0.001009,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030504625,
+            "user_seconds": 0.02871,
+            "sys_seconds": 0.0010249999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030364625,
+            "user_seconds": 0.028723,
+            "sys_seconds": 0.000891,
+            "max_rss_bytes": 2310144,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030892542,
+            "user_seconds": 0.028856,
+            "sys_seconds": 0.001259,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.031260625,
+            "user_seconds": 0.029039,
+            "sys_seconds": 0.001238,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030305,
+            "user_seconds": 0.028725999999999998,
+            "sys_seconds": 0.0007959999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 4000192,
+          "copied_bytes": 0,
+          "collections": 61,
+          "live_bytes": 3464,
+          "peak_heap_bytes": 65536,
+          "sps_capacity_words": 1024,
+          "sps_grows": 0
+        }
+      }
+    },
+    {
+      "workload": "tail-control/collatz-parity",
+      "tier": "tail-control",
+      "implementation": "zydeco-fix",
+      "language": "zydeco",
+      "role": "canonical",
+      "toolchain": "zydeco-wasm",
+      "source_rel_path": "bench/suites/tail-control/collatz-parity/fix.zy",
+      "source_sha3_256": "df89d40986987dea8a1682200379bdd330dea276b1500601cf97eece68bb6b70",
+      "compile_seconds": 0.085964667,
+      "static_metrics": {
+        "binary_bytes": 2327178,
+        "code_section_bytes": 138055,
+        "rodata_section_bytes": 22911,
+        "sps_low": {
+          "compus": 47,
+          "product_cells": 1,
+          "closure_packages": 6,
+          "continuation_packages": 2,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.328951125,
+          "q1": 0.33062736449999997,
+          "median": 0.331638583,
+          "q3": 0.3326305,
+          "iqr": 0.0020031355000000306,
+          "mad": 0.0010273960000000137,
+          "mean": 0.3317825917,
+          "max": 0.335978583
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.269148,
+          "q1": 0.26937049999999996,
+          "median": 0.2698275,
+          "q3": 0.27019825,
+          "iqr": 0.000827750000000016,
+          "mad": 0.0004194999999999893,
+          "mean": 0.2698076,
+          "max": 0.270433
+        },
+        "peak_rss_bytes": 715735040,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.330736959,
+            "user_seconds": 0.269148,
+            "sys_seconds": 0.057477,
+            "max_rss_bytes": 715702272,
+            "minor_faults": 43999,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.332407166,
+            "user_seconds": 0.27022999999999997,
+            "sys_seconds": 0.059697999999999994,
+            "max_rss_bytes": 715669504,
+            "minor_faults": 43998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.329589334,
+            "user_seconds": 0.269827,
+            "sys_seconds": 0.057102,
+            "max_rss_bytes": 715685888,
+            "minor_faults": 43999,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.335978583,
+            "user_seconds": 0.270433,
+            "sys_seconds": 0.057808,
+            "max_rss_bytes": 715718656,
+            "minor_faults": 44001,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.332645625,
+            "user_seconds": 0.269828,
+            "sys_seconds": 0.053543,
+            "max_rss_bytes": 715685888,
+            "minor_faults": 43999,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.328951125,
+            "user_seconds": 0.269213,
+            "sys_seconds": 0.058324999999999995,
+            "max_rss_bytes": 715685888,
+            "minor_faults": 43998,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.330590833,
+            "user_seconds": 0.26922599999999997,
+            "sys_seconds": 0.051655,
+            "max_rss_bytes": 715702272,
+            "minor_faults": 44000,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.333471167,
+            "user_seconds": 0.270103,
+            "sys_seconds": 0.062656,
+            "max_rss_bytes": 715685888,
+            "minor_faults": 44000,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.33087,
+            "user_seconds": 0.269804,
+            "sys_seconds": 0.060874,
+            "max_rss_bytes": 715735040,
+            "minor_faults": 44001,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.332585125,
+            "user_seconds": 0.270264,
+            "sys_seconds": 0.059125,
+            "max_rss_bytes": 715636736,
+            "minor_faults": 43997,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "tail-control/collatz-parity",
+      "tier": "tail-control",
+      "implementation": "zydeco-codata",
+      "language": "zydeco",
+      "role": "variant",
+      "toolchain": "zydeco-exe",
+      "source_rel_path": "bench/suites/tail-control/collatz-parity/codata.zy",
+      "source_sha3_256": "f907732988a07a49fe82c28cae832806314aef9586496fb63cc9620853667aea",
+      "compile_seconds": 0.111517958,
+      "static_metrics": {
+        "binary_bytes": 517832,
+        "code_section_bytes": 241064,
+        "rodata_section_bytes": 64776,
+        "sps_low": {
+          "compus": 46,
+          "product_cells": 1,
+          "closure_packages": 6,
+          "continuation_packages": 2,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.04969525,
+          "q1": 0.04977224025,
+          "median": 0.049900146,
+          "q3": 0.05011089525,
+          "iqr": 0.0003386550000000002,
+          "mad": 0.0001756875000000005,
+          "mean": 0.05037609590000001,
+          "max": 0.052762167
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.047826,
+          "q1": 0.04799275,
+          "median": 0.048129,
+          "q3": 0.048389749999999995,
+          "iqr": 0.0003969999999999946,
+          "mad": 0.00017550000000000204,
+          "mean": 0.048238500000000004,
+          "max": 0.049198
+        },
+        "peak_rss_bytes": 2326528,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.050151666,
+            "user_seconds": 0.048463,
+            "sys_seconds": 0.000959,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.049884875,
+            "user_seconds": 0.04817,
+            "sys_seconds": 0.000967,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.04969525,
+            "user_seconds": 0.047976,
+            "sys_seconds": 0.0009649999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.049739709,
+            "user_seconds": 0.047930999999999994,
+            "sys_seconds": 0.000983,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.049709208,
+            "user_seconds": 0.047826,
+            "sys_seconds": 0.001064,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.049915417,
+            "user_seconds": 0.048042999999999995,
+            "sys_seconds": 0.001073,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.049869834,
+            "user_seconds": 0.048156,
+            "sys_seconds": 0.0009609999999999999,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.049988583,
+            "user_seconds": 0.048102,
+            "sys_seconds": 0.000972,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 229,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.052762167,
+            "user_seconds": 0.049198,
+            "sys_seconds": 0.001433,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.05204425,
+            "user_seconds": 0.04852,
+            "sys_seconds": 0.0023279999999999998,
+            "max_rss_bytes": 2326528,
+            "minor_faults": 230,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 4000192,
+          "copied_bytes": 0,
+          "collections": 61,
+          "live_bytes": 3464,
+          "peak_heap_bytes": 65536,
+          "sps_capacity_words": 1024,
+          "sps_grows": 0
+        }
+      }
+    },
+    {
+      "workload": "tail-control/collatz-parity",
+      "tier": "tail-control",
+      "implementation": "zydeco-codata",
+      "language": "zydeco",
+      "role": "variant",
+      "toolchain": "zydeco-wasm",
+      "source_rel_path": "bench/suites/tail-control/collatz-parity/codata.zy",
+      "source_sha3_256": "f907732988a07a49fe82c28cae832806314aef9586496fb63cc9620853667aea",
+      "compile_seconds": 0.086101167,
+      "static_metrics": {
+        "binary_bytes": 2327272,
+        "code_section_bytes": 138146,
+        "rodata_section_bytes": 22911,
+        "sps_low": {
+          "compus": 46,
+          "product_cells": 1,
+          "closure_packages": 6,
+          "continuation_packages": 2,
+          "eliminated_cells": 0,
+          "unboxed_vars": 0
+        }
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.47975325,
+          "q1": 0.48184074,
+          "median": 0.48461175,
+          "q3": 0.48540918725,
+          "iqr": 0.0035684472499999953,
+          "mad": 0.0021292914999999912,
+          "mean": 0.48385039599999996,
+          "max": 0.487019375
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.38931499999999997,
+          "q1": 0.39001949999999996,
+          "median": 0.3908675,
+          "q3": 0.39096699999999995,
+          "iqr": 0.00094749999999999,
+          "mad": 0.00031950000000000034,
+          "mean": 0.39069339999999997,
+          "max": 0.392987
+        },
+        "peak_rss_bytes": 1061617664,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.482629584,
+            "user_seconds": 0.390889,
+            "sys_seconds": 0.08112599999999999,
+            "max_rss_bytes": 1061568512,
+            "minor_faults": 65110,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.485077792,
+            "user_seconds": 0.39084599999999997,
+            "sys_seconds": 0.091573,
+            "max_rss_bytes": 1061601280,
+            "minor_faults": 65111,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.47975325,
+            "user_seconds": 0.38931499999999997,
+            "sys_seconds": 0.08445,
+            "max_rss_bytes": 1061552128,
+            "minor_faults": 65109,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.481577792,
+            "user_seconds": 0.389847,
+            "sys_seconds": 0.088831,
+            "max_rss_bytes": 1061552128,
+            "minor_faults": 65108,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.486888167,
+            "user_seconds": 0.390949,
+            "sys_seconds": 0.087196,
+            "max_rss_bytes": 1061552128,
+            "minor_faults": 65108,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.484145708,
+            "user_seconds": 0.39097299999999996,
+            "sys_seconds": 0.09063,
+            "max_rss_bytes": 1061519360,
+            "minor_faults": 65106,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.480802209,
+            "user_seconds": 0.38941499999999996,
+            "sys_seconds": 0.086148,
+            "max_rss_bytes": 1061519360,
+            "minor_faults": 65107,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.485513333,
+            "user_seconds": 0.392987,
+            "sys_seconds": 0.090527,
+            "max_rss_bytes": 1061519360,
+            "minor_faults": 65106,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.487019375,
+            "user_seconds": 0.39117599999999997,
+            "sys_seconds": 0.093225,
+            "max_rss_bytes": 1061617664,
+            "minor_faults": 65112,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.48509675,
+            "user_seconds": 0.39053699999999997,
+            "sys_seconds": 0.089791,
+            "max_rss_bytes": 1061552128,
+            "minor_faults": 65108,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    },
+    {
+      "workload": "tail-control/collatz-parity",
+      "tier": "tail-control",
+      "implementation": "ghc",
+      "language": "ghc",
+      "role": "canonical",
+      "toolchain": "ghc",
+      "source_rel_path": "bench/suites/tail-control/collatz-parity/Main.hs",
+      "source_sha3_256": "5b21b5b603915eabeee1117c7968f557fb4a94118a626c4ba7b63fffbd20b84a",
+      "compile_seconds": 0.304168,
+      "static_metrics": {
+        "binary_bytes": 13421376,
+        "code_section_bytes": 5062152,
+        "rodata_section_bytes": 486713,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.0268825,
+          "q1": 0.028185802250000003,
+          "median": 0.029413208,
+          "q3": 0.0302776035,
+          "iqr": 0.002091801249999997,
+          "mad": 0.0010412084999999998,
+          "mean": 0.029205637399999995,
+          "max": 0.030584833
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.015957,
+          "q1": 0.01605375,
+          "median": 0.016106999999999996,
+          "q3": 0.01622925,
+          "iqr": 0.00017550000000000204,
+          "mad": 0.00007099999999999988,
+          "mean": 0.016175,
+          "max": 0.016735
+        },
+        "peak_rss_bytes": 12255232,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.029742083,
+            "user_seconds": 0.016735,
+            "sys_seconds": 0.003642,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0268825,
+            "user_seconds": 0.016153999999999998,
+            "sys_seconds": 0.002621,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.027831917,
+            "user_seconds": 0.016056,
+            "sys_seconds": 0.0024419999999999997,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030349416,
+            "user_seconds": 0.016253,
+            "sys_seconds": 0.002853,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030559417,
+            "user_seconds": 0.016242,
+            "sys_seconds": 0.0035459999999999997,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.02789175,
+            "user_seconds": 0.016049,
+            "sys_seconds": 0.002911,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030584833,
+            "user_seconds": 0.016191,
+            "sys_seconds": 0.0037089999999999996,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.029067959,
+            "user_seconds": 0.015957,
+            "sys_seconds": 0.00261,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.029084333,
+            "user_seconds": 0.016052999999999998,
+            "sys_seconds": 0.0035229999999999997,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.030062166,
+            "user_seconds": 0.016059999999999998,
+            "sys_seconds": 0.002773,
+            "max_rss_bytes": 12255232,
+            "minor_faults": 935,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 56552,
+          "copied_bytes": null,
+          "collections": 1,
+          "live_bytes": null,
+          "peak_heap_bytes": 44328,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "tail-control/collatz-parity",
+      "tier": "tail-control",
+      "implementation": "ocaml",
+      "language": "ocaml",
+      "role": "canonical",
+      "toolchain": "ocaml",
+      "source_rel_path": "bench/suites/tail-control/collatz-parity/main.ml",
+      "source_sha3_256": "6226d2fbe88c1fffb9f6082ad669278907887523e614739c71fa6d9c070c533a",
+      "compile_seconds": 0.230019833,
+      "static_metrics": {
+        "binary_bytes": 1607632,
+        "code_section_bytes": 612804,
+        "rodata_section_bytes": 101280,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.022537542,
+          "q1": 0.02255911475,
+          "median": 0.0227510205,
+          "q3": 0.02290610375,
+          "iqr": 0.00034698899999999894,
+          "mad": 0.00019731199999999983,
+          "mean": 0.0228826584,
+          "max": 0.024243167
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.020728999999999997,
+          "q1": 0.02077125,
+          "median": 0.020841,
+          "q3": 0.02088825,
+          "iqr": 0.00011699999999999905,
+          "mad": 0.00006449999999999859,
+          "mean": 0.020896099999999997,
+          "max": 0.02158
+        },
+        "peak_rss_bytes": 3080192,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.022765333,
+            "user_seconds": 0.020895,
+            "sys_seconds": 0.0009109999999999999,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.022537542,
+            "user_seconds": 0.020767,
+            "sys_seconds": 0.0009509999999999999,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.023139584,
+            "user_seconds": 0.020912999999999998,
+            "sys_seconds": 0.00134,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.022580708,
+            "user_seconds": 0.020852,
+            "sys_seconds": 0.000874,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.022946541,
+            "user_seconds": 0.020829999999999998,
+            "sys_seconds": 0.001291,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.022784792,
+            "user_seconds": 0.020784,
+            "sys_seconds": 0.000991,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.022736708,
+            "user_seconds": 0.020867999999999998,
+            "sys_seconds": 0.00107,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.024243167,
+            "user_seconds": 0.02158,
+            "sys_seconds": 0.0012829999999999999,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.022551917,
+            "user_seconds": 0.020728999999999997,
+            "sys_seconds": 0.000976,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          },
+          {
+            "wall_seconds": 0.022540292,
+            "user_seconds": 0.020742999999999998,
+            "sys_seconds": 0.0008669999999999999,
+            "max_rss_bytes": 3080192,
+            "minor_faults": 268,
+            "major_faults": 16
+          }
+        ],
+        "telemetry": {
+          "allocated_bytes": 2288,
+          "copied_bytes": 0,
+          "collections": 0,
+          "live_bytes": null,
+          "peak_heap_bytes": 0,
+          "sps_capacity_words": null,
+          "sps_grows": null
+        }
+      }
+    },
+    {
+      "workload": "tail-control/collatz-parity",
+      "tier": "tail-control",
+      "implementation": "rustc",
+      "language": "rust",
+      "role": "reference-ceiling",
+      "toolchain": "rustc",
+      "source_rel_path": "bench/suites/tail-control/collatz-parity/main.rs",
+      "source_sha3_256": "7b5670cba94ab13fced9f7e366d2ab561e1a905d9d8edec333c948d7422e763e",
+      "compile_seconds": 0.104587584,
+      "static_metrics": {
+        "binary_bytes": 491248,
+        "code_section_bytes": 223632,
+        "rodata_section_bytes": 61795,
+        "sps_low": null
+      },
+      "execution": {
+        "wall_summary": {
+          "count": 10,
+          "min": 0.009926541,
+          "q1": 0.010014437250000001,
+          "median": 0.010105541999999999,
+          "q3": 0.010345885249999999,
+          "iqr": 0.0003314479999999981,
+          "mad": 0.0001580415,
+          "mean": 0.010191504,
+          "max": 0.010686583
+        },
+        "user_summary": {
+          "count": 10,
+          "min": 0.008572,
+          "q1": 0.008590500000000001,
+          "median": 0.008611,
+          "q3": 0.008647249999999999,
+          "iqr": 0.000056749999999997774,
+          "mad": 0.000022500000000000818,
+          "mean": 0.008630899999999999,
+          "max": 0.008780999999999999
+        },
+        "peak_rss_bytes": 2113536,
+        "raw_samples": [
+          {
+            "wall_seconds": 0.010686583,
+            "user_seconds": 0.008780999999999999,
+            "sys_seconds": 0.000968,
+            "max_rss_bytes": 2113536,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.010015875,
+            "user_seconds": 0.008572,
+            "sys_seconds": 0.0007599999999999999,
+            "max_rss_bytes": 2113536,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.0101795,
+            "user_seconds": 0.008624,
+            "sys_seconds": 0.000816,
+            "max_rss_bytes": 2097152,
+            "minor_faults": 215,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.01037375,
+            "user_seconds": 0.008686,
+            "sys_seconds": 0.0008759999999999999,
+            "max_rss_bytes": 2113536,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.010262291,
+            "user_seconds": 0.008587,
+            "sys_seconds": 0.0008889999999999999,
+            "max_rss_bytes": 2113536,
+            "minor_faults": 216,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.009926541,
+            "user_seconds": 0.008591999999999999,
+            "sys_seconds": 0.00073,
+            "max_rss_bytes": 2113536,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.009946208,
+            "user_seconds": 0.008598999999999999,
+            "sys_seconds": 0.000665,
+            "max_rss_bytes": 2113536,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.010031584,
+            "user_seconds": 0.00859,
+            "sys_seconds": 0.000705,
+            "max_rss_bytes": 2113536,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.01047875,
+            "user_seconds": 0.008655,
+            "sys_seconds": 0.001084,
+            "max_rss_bytes": 2113536,
+            "minor_faults": 217,
+            "major_faults": 0
+          },
+          {
+            "wall_seconds": 0.010013958,
+            "user_seconds": 0.008623,
+            "sys_seconds": 0.000732,
+            "max_rss_bytes": 2113536,
+            "minor_faults": 216,
+            "major_faults": 0
+          }
+        ],
+        "telemetry": null
+      }
+    }
+  ]
+}

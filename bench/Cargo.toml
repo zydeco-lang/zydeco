@@ -1,0 +1,35 @@
+[package]
+name = "zydeco-bench"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "Cross-compiler and in-tree benchmark framework for Zydeco"
+
+[[bin]]
+name = "zydeco-bench"
+path = "src/main.rs"
+
+[dependencies]
+zydeco-abi = { workspace = true, features = ["std"] }
+zydeco-cli = { workspace = true }
+zydeco-foundation = { workspace = true }
+zydeco-session = { workspace = true }
+zydeco-stackir = { workspace = true }
+
+clap = { workspace = true }
+libc = { workspace = true }
+object = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha3 = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+toml_edit = { workspace = true }
+walkdir = { workspace = true }
+wasmparser = { workspace = true }
+
+[lints]
+workspace = true

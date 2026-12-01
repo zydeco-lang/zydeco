@@ -1,0 +1,162 @@
+param (/OS; /args; /stdio; /process) : @(import("../../../../lib/std/builtin.zy")) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let string = text/string in
+begin
+  def Tree : VType =
+    data
+    | +Leaf : Unit
+    | +Node : Tree * Int * Int * Int * Tree
+    end
+  that
+  def ! height (t : Tree) : Ret Int =
+    match t
+    | +Leaf() => ret 0
+    | +Node(_, _, _, h, _) => ret h
+    end
+  that
+  def ! mk_node (l : Tree) (k : Int) (v : Int) (r : Tree) : Ret Tree =
+    do hl <- ! height l;
+    do hr <- ! height r;
+    do m <- ! int/gt (Ret Int) hl hr { ret hl } { ret hr };
+    do h <- ! int/add m 1;
+    ret +Node(l, k, v, h, r)
+  that
+  def ! rot_right (y : Tree) : Ret Tree =
+    match y
+    | +Leaf() => ret +Leaf()
+    | +Node(l, yk, yv, _, r) =>
+      match l
+      | +Leaf() => ret y
+      | +Node(ll, xk, xv, _, lr) =>
+        do new_r <- ! mk_node lr yk yv r;
+        ! mk_node ll xk xv new_r
+      end
+    end
+  that
+  def ! rot_left (x : Tree) : Ret Tree =
+    match x
+    | +Leaf() => ret +Leaf()
+    | +Node(l, xk, xv, _, r) =>
+      match r
+      | +Leaf() => ret x
+      | +Node(rl, yk, yv, _, rr) =>
+        do new_l <- ! mk_node l xk xv rl;
+        ! mk_node new_l yk yv rr
+      end
+    end
+  that
+  def ! balance (l : Tree) (k : Int) (v : Int) (r : Tree) : Ret Tree =
+    do hl <- ! height l;
+    do hr <- ! height r;
+    do diff <- ! int/sub hl hr;
+    ! int/gt (Ret Tree) diff 1 {
+      match l
+      | +Leaf() => ! mk_node l k v r
+      | +Node(ll, _, _, _, lr) =>
+        do hll <- ! height ll;
+        do hlr <- ! height lr;
+        ! int/lt (Ret Tree) hll hlr {
+          do l_rot <- ! rot_left l;
+          do node <- ! mk_node l_rot k v r;
+          ! rot_right node
+        } {
+          do node <- ! mk_node l k v r;
+          ! rot_right node
+        }
+      end
+    } {
+      ! int/lt (Ret Tree) diff -1 {
+        match r
+        | +Leaf() => ! mk_node l k v r
+        | +Node(rl, _, _, _, rr) =>
+          do hrr <- ! height rr;
+          do hrl <- ! height rl;
+          ! int/lt (Ret Tree) hrr hrl {
+            do r_rot <- ! rot_right r;
+            do node <- ! mk_node l k v r_rot;
+            ! rot_left node
+          } {
+            do node <- ! mk_node l k v r;
+            ! rot_left node
+          }
+        end
+      } {
+        ! mk_node l k v r
+      }
+    }
+  that
+  def fix insert (t : Tree) (k : Int) (v : Int) : Ret Tree =
+    match t
+    | +Leaf() => ret +Node(+Leaf(), k, v, 1, +Leaf())
+    | +Node(l, tk, tv, _, r) =>
+      ! int/lt (Ret Tree) k tk {
+        do l2 <- ! insert l k v;
+        ! balance l2 tk tv r
+      } {
+        ! int/gt (Ret Tree) k tk {
+          do r2 <- ! insert r k v;
+          ! balance l tk tv r2
+        } {
+          ! mk_node l k v r
+        }
+      }
+    end
+  that
+  def fix lookup (t : Tree) (k : Int) : Ret Int =
+    match t
+    | +Leaf() => ret 0
+    | +Node(l, tk, tv, _, r) =>
+      ! int/lt (Ret Int) k tk {
+        ! lookup l k
+      } {
+        ! int/gt (Ret Int) k tk {
+          ! lookup r k
+        } {
+          ret tv
+        }
+      }
+    end
+  that
+  def fix build_loop (i : Int) (limit : Int) (t : Tree) : Ret Tree =
+    ! int/gt (Ret Tree) i limit { ret t } {
+      do prod <- ! int/mul i 40503;
+      do shifted <- ! int/add prod 17;
+      do key <- ! int/mod shifted 16384;
+      do t2 <- ! insert t key i;
+      do next_i <- ! int/add i 1;
+      ! build_loop next_i limit t2
+    }
+  that
+  def fix query_loop (j : Int) (limit : Int) (t : Tree) (acc : Int) : Ret Int =
+    ! int/gt (Ret Int) j limit { ret acc } {
+      do rem <- ! int/mod j 2;
+      do key <- ! int/eq (Ret Int) rem 0 {
+        do half <- ! int/div j 2;
+        do idx <- ! int/add half 1;
+        do prod <- ! int/mul idx 40503;
+        do shifted <- ! int/add prod 17;
+        ! int/mod shifted 16384
+      } {
+        do prod <- ! int/mul j 25165;
+        do shifted <- ! int/add prod 7;
+        ! int/mod shifted 16384
+      };
+      do found <- ! lookup t key;
+      do next_acc <- ! int/add acc found;
+      do next_j <- ! int/add j 1;
+      ! query_loop next_j limit t next_acc
+    }
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw =>
+      ! string/parse_int OS raw { ! process/exit 2 } {
+        fn n =>
+          do tree <- ! build_loop 1 n +Leaf();
+          do answer <- ! query_loop 1 n tree 0;
+          ! stdio/write_int answer {
+            ! stdio/write_line "" { ! process/exit 0 }
+          }
+      }
+  }
+end

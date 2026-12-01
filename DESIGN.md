@@ -952,6 +952,7 @@ into a standalone `.sps.wasm` binary whose only imports belong to `wasi_snapshot
 | `lang/host/` | Shared growable Cheney collector, managed strings, I/O handles, OS entropy, and WASI (`wasm32-wasip1`) host exports. |
 | `lib/` | Standard library, reusable examples, and regression projects under `lib/tests/`. |
 | `cli/` | Source checking, shared backend execution (`wasmtime` and `node:wasi`), formatting, and native/WASI linking commands. |
+| `bench/` | Cross-compiler runtime benchmarks, representation/SPS ablations, and compiler-phase profiling (`cargo bench-zydeco`). |
 | `runtime/` | Native runtime instance caching (`ParkedInstance`) and process/FFI launchers over `zydeco-host`. |
 | `tui/` | Ratatui REPL using the shared compiler session. |
 | `xtask/` | Repository tasks, including `cargo test-resume` and `cargo xtask docs` (`docs/scripts/build-books.py`). |

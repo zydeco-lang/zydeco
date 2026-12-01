@@ -2800,6 +2800,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "zydeco-bench"
+version = "0.3.0"
+dependencies = [
+ "clap",
+ "libc",
+ "object 0.40.0",
+ "serde",
+ "serde_json",
+ "sha3",
+ "tempfile",
+ "thiserror",
+ "toml_edit",
+ "walkdir",
+ "wasmparser",
+ "zydeco-abi",
+ "zydeco-cli",
+ "zydeco-foundation",
+ "zydeco-session",
+ "zydeco-stackir",
+]
+
+[[package]]
 name = "zydeco-cli"
 version = "0.3.0"
 dependencies = [

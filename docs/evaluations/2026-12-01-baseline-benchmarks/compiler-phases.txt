@@ -1,0 +1,7 @@
+SOURCE                                 CHECK(ms)   CHECK_IQR SPS_LOW(ms)    CLIF(ms)     COMPUS   OBJ(KiB)
+----------------------------------------------------------------------------------------------------------
+lib/std/std.zy                           704.131      23.142           -           -          -          -
+lib/tests/oopsla/core.zydeco              13.891       0.407           -           -          -          -
+lib/tests/monadic/shadow.zy               10.976       2.302           -           -          -          -
+lib/tests/delimcc/try-catch.zy            14.474       0.191       0.191       1.309         43        6.5
+lib/tests/demos/avl-hash.zy              765.224      40.400       1.746      19.919        521      127.0

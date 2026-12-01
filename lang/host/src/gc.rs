@@ -185,6 +185,16 @@ pub struct OutOfMemory {
     pub capacity_bytes: usize,
 }
 
+/// Cumulative allocation and collection telemetry observed on a [`CheneyHeap`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HeapStats {
+    pub allocated_bytes: u64,
+    pub copied_bytes: u64,
+    pub collections: u64,
+    pub live_bytes: usize,
+    pub peak_semispace_bytes: usize,
+}
+
 #[derive(Clone, Copy)]
 pub struct RootRange {
     pub start: *mut Word,
@@ -223,6 +233,10 @@ pub struct CheneyHeap {
     active: usize,
     used: usize,
     indexed_used: usize,
+    baseline_live_bytes: usize,
+    retired_allocated_bytes: u64,
+    copied_bytes: u64,
+    peak_semispace_bytes: usize,
     collections: usize,
 }
 
@@ -255,6 +269,10 @@ impl CheneyHeap {
             active: 0,
             used: 0,
             indexed_used: 0,
+            baseline_live_bytes: 0,
+            retired_allocated_bytes: 0,
+            copied_bytes: 0,
+            peak_semispace_bytes: initial_bytes,
             collections: 0,
         }
     }
@@ -272,6 +290,18 @@ impl CheneyHeap {
     /// Number of copying collections performed on this heap.
     pub fn collections(&self) -> usize {
         self.collections
+    }
+
+    /// Cumulative mutator allocation, copying work, and peak semispace size.
+    pub fn stats(&self) -> HeapStats {
+        let epoch_allocated = self.used.saturating_sub(self.baseline_live_bytes) as u64;
+        HeapStats {
+            allocated_bytes: self.retired_allocated_bytes + epoch_allocated,
+            copied_bytes: self.copied_bytes,
+            collections: self.collections as u64,
+            live_bytes: self.used,
+            peak_semispace_bytes: self.peak_semispace_bytes,
+        }
     }
 
     /// Current `[ptr, limit)` bump-allocation window in the active semispace.
@@ -317,6 +347,9 @@ impl CheneyHeap {
         self.active = 0;
         self.used = 0;
         self.indexed_used = 0;
+        self.baseline_live_bytes = 0;
+        self.retired_allocated_bytes = 0;
+        self.copied_bytes = 0;
         self.collections = 0;
         self.next_to_capacity = self.initial_bytes;
         let shrink_limit = REUSE_SHRINK_THRESHOLD_BYTES.max(self.initial_bytes);
@@ -327,6 +360,7 @@ impl CheneyHeap {
                 self.space_bytes[index] = self.initial_bytes;
             }
         }
+        self.peak_semispace_bytes = self.space_bytes[0].max(self.space_bytes[1]);
     }
 
     /// Allocate a block, collecting (and growing geometrically when needed) if full.
@@ -419,6 +453,7 @@ impl CheneyHeap {
             self.starts[index] = BlockStartIndex::new(target_bytes);
             self.space_bytes[index] = target_bytes;
         }
+        self.peak_semispace_bytes = self.peak_semispace_bytes.max(self.space_bytes[index]);
     }
 
     fn cell_bytes(size_words: usize) -> Option<usize> {
@@ -493,6 +528,9 @@ impl CheneyHeap {
         }
         debug_assert_eq!(scan, to_used);
 
+        self.retired_allocated_bytes += from_used.saturating_sub(self.baseline_live_bytes) as u64;
+        self.copied_bytes += to_used as u64;
+        self.baseline_live_bytes = to_used;
         self.active = to_index;
         self.used = to_used;
         self.indexed_used = to_used;
@@ -1080,5 +1118,84 @@ mod tests {
         unsafe { heap.collect(&mut root_set) };
         assert_eq!(unsafe { (garbage_roots[0] as *const Word).read() }, immediate(3));
         assert_eq!(unsafe { (garbage_roots[1] as *const Word).read() }, 1234);
+    }
+
+    #[test]
+    fn heap_stats_track_mutator_allocations_without_double_counting_survivors() {
+        let mut heap = CheneyHeap::with_limits(64, None);
+        assert_eq!(
+            heap.stats(),
+            HeapStats {
+                allocated_bytes: 0,
+                copied_bytes: 0,
+                collections: 0,
+                live_bytes: 0,
+                peak_semispace_bytes: 64,
+            }
+        );
+
+        // Two two-word cells: each cell takes 2 header words + 2 payload words = 32 bytes.
+        let mut empty = TestRoots::new([]);
+        let survivor = unsafe { heap.allocate(2, AllocationKind::Scanned, empty.roots()) }.unwrap();
+        unsafe { write_words(survivor, &[immediate(10), immediate(20)]) };
+        let dead = unsafe { heap.allocate(2, AllocationKind::Opaque, empty.roots()) }.unwrap();
+        unsafe { write_words(dead, &[111, 222]) };
+        assert_eq!(heap.stats().allocated_bytes, 64);
+        assert_eq!(heap.stats().collections, 0);
+
+        // Allocate a third two-word cell while keeping only `survivor` live:
+        // triggers collection (32 bytes survive) and then allocates 32 fresh bytes.
+        let mut live_root = [survivor as Word];
+        let next = unsafe {
+            heap.allocate(
+                2,
+                AllocationKind::Opaque,
+                Roots {
+                    stack: RootRange {
+                        start: live_root.as_mut_ptr(),
+                        end: live_root.as_mut_ptr().add(1),
+                    },
+                    frame: RootRange::EMPTY,
+                    slots: &mut [],
+                },
+            )
+        }
+        .unwrap();
+        unsafe { write_words(next, &[333, 444]) };
+
+        let after_first_gc = heap.stats();
+        assert_eq!(after_first_gc.collections, 1);
+        assert_eq!(after_first_gc.copied_bytes, 32);
+        assert_eq!(after_first_gc.allocated_bytes, 96);
+        assert_eq!(after_first_gc.live_bytes, 64);
+
+        // Trigger a second collection keeping `live_root[0]` (still 32 bytes):
+        // survivor must not be counted again toward `allocated_bytes`.
+        let third = unsafe {
+            heap.allocate(
+                2,
+                AllocationKind::Opaque,
+                Roots {
+                    stack: RootRange {
+                        start: live_root.as_mut_ptr(),
+                        end: live_root.as_mut_ptr().add(1),
+                    },
+                    frame: RootRange::EMPTY,
+                    slots: &mut [],
+                },
+            )
+        }
+        .unwrap();
+        unsafe { write_words(third, &[555, 666]) };
+
+        let after_second_gc = heap.stats();
+        assert_eq!(after_second_gc.collections, 2);
+        assert_eq!(after_second_gc.copied_bytes, 64);
+        assert_eq!(after_second_gc.allocated_bytes, 128);
+
+        heap.reset();
+        assert_eq!(heap.stats().allocated_bytes, 0);
+        assert_eq!(heap.stats().copied_bytes, 0);
+        assert_eq!(heap.stats().collections, 0);
     }
 }

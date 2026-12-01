@@ -1,0 +1,77 @@
+param (/Addr; /OS; /memory; /scalar; /args; /stdio; /process) : @(import(
+  "../../../../lib/std/builtin.zy"
+)) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let int64 = numeric/int64 in
+let string = text/string in
+begin
+  let fail = { fn (_ : Int) => ! process/exit 41 } that
+  -- Static value functor specializing an affine 64-bit load-multiply-add-store kernel.
+  let make_affine_kernel =
+    val (mul_k : Int64, add_k : Int64) =>
+      (
+        {
+          fn (dst : Addr) (peer : Int64) (done : Thk OS) =>
+            ! scalar/int64/load_le OS dst {
+              fn cur =>
+                do prod <- ! int64/mul cur mul_k;
+                do with_peer <- ! int64/add prod peer;
+                do next_val <- ! int64/add with_peer add_k;
+                ! scalar/int64/store_le OS dst next_val done
+            }
+        } : Thk (Addr -> Int64 -> Thk OS -> OS)
+      )
+  that
+  let step0 =
+    make_affine_kernel (
+      6364136223846793005 : Int64,
+      1442695040888963407 : Int64
+    )
+  that
+  let step1 =
+    make_affine_kernel (
+      2862933555777941757 : Int64,
+      3037000493 : Int64
+    )
+  that
+  def fix run_iters (rem : Int) (slot0 : Addr) (slot1 : Addr) (done : Thk OS) : OS =
+    ! int/eq OS rem 0 done {
+      ! scalar/int64/load_le OS slot1 {
+        fn peer1 =>
+          ! step0 slot0 peer1 {
+            ! scalar/int64/load_le OS slot0 {
+              fn peer0 =>
+                ! step1 slot1 peer0 {
+                  do next_rem <- ! int/sub rem 1;
+                  ! run_iters next_rem slot0 slot1 done
+                }
+            }
+          }
+      }
+    }
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw =>
+      ! string/parse_int OS raw { ! process/exit 2 } {
+        fn n =>
+          ! memory/allocate OS 16 8 fail {
+            fn base =>
+              do slot1 <- ! memory/offset base 8;
+              ! scalar/int64/store_le OS base (1 : Int64) {
+                ! scalar/int64/store_le OS slot1 (2 : Int64) {
+                  ! run_iters n base slot1 {
+                    ! scalar/int64/load_le OS base {
+                      fn final0 =>
+                        ! memory/free OS base 16 8 fail {
+                          do rendered <- ! int64/to_string final0;
+                          ! stdio/write_line rendered { ! process/exit 0 }
+                        }
+                    }
+                  }
+                }
+              }
+          }
+      }
+  }
+end

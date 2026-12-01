@@ -1,5 +1,11 @@
 //! Host call conventions, trap codes, and I/O error categories.
 
+/// Environment variable naming a JSON output path for native runtime benchmark metrics.
+pub const BENCH_METRICS_ENV: &str = "ZYDECO_BENCH_METRICS_PATH";
+
+/// Prefix written to file descriptor 3 by workloads reporting in-process kernel nanoseconds.
+pub const BENCH_KERNEL_NS_PREFIX: &str = "ZYDECO_BENCH_KERNEL_NS=";
+
 /// How a host operation returns to compiled Zydeco code.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HostCallMode {

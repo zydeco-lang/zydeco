@@ -1,0 +1,41 @@
+param (/OS; /args; /stdio; /process) : @(import("../../../../lib/std/builtin.zy")) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let string = text/string in
+begin
+  def fix step (x : Int) (acc : Int) : Ret Int =
+    let fix on_even (v : Int) (steps : Int) : Ret Int =
+      do half <- ! int/div v 2;
+      do next_steps <- ! int/add steps 1;
+      ! step half next_steps
+    in
+    let fix on_odd (v : Int) (steps : Int) : Ret Int =
+      do tripled <- ! int/mul v 3;
+      do inc <- ! int/add tripled 1;
+      do next_steps <- ! int/add steps 1;
+      ! step inc next_steps
+    in
+    ! int/eq (Ret Int) x 1 { ret acc } {
+      do rem <- ! int/mod x 2;
+      ! int/eq (Ret Int) rem 0 { ! on_even x acc } { ! on_odd x acc }
+    }
+  that
+  def fix sum_range (i : Int) (limit : Int) (total : Int) : Ret Int =
+    ! int/gt (Ret Int) i limit { ret total } {
+      do s <- ! step i 0;
+      do next_total <- ! int/add total s;
+      do next_i <- ! int/add i 1;
+      ! sum_range next_i limit next_total
+    }
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw =>
+      ! string/parse_int OS raw { ! process/exit 2 } {
+        fn n =>
+          do answer <- ! sum_range 1 n 0;
+          ! stdio/write_int answer {
+            ! stdio/write_line "" { ! process/exit 0 }
+          }
+      }
+  }
+end

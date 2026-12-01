@@ -10,6 +10,7 @@ test-doc-all = "test --all --doc"
 # Resumable test run: rerun only tests that failed or never ran. See CONTRIBUTING.md.
 xtask = "run --package xtask --quiet --"
 test-resume = "run --package xtask --quiet -- test-resume"
+bench-zydeco = "run --release --package zydeco-bench --quiet --"
 clippy-all = "clippy --all --all-targets"
 clippy-fix-all = "clippy --all --all-targets --fix"
 doc-all = "doc --all --all-targets"
@@ -56,6 +57,9 @@ incremental = false
 [profile.dev.package.cajun]
 incremental = false
 
+[profile.dev.package.zydeco-bench]
+incremental = false
+
 # Deeply nested programs exercise recursive surface, static, and stackir passes;
 # optimizing these crates keeps their test stack frames small
 # without changing the whole profile.
@@ -92,4 +96,7 @@ incremental = false
 incremental = false
 
 [profile.test.package.cajun]
+incremental = false
+
+[profile.test.package.zydeco-bench]
 incremental = false

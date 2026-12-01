@@ -9,7 +9,8 @@ Each study lives in a `YYYY-MM-DD-topic/` directory, with its report in `README.
 reproduction scripts, and study-only supporting sources.
 Keep original measurements and manifests intact, including recorded commands, paths, and source hashes.
 Reusable measurement tooling remains beside the code it exercises,
-such as the [pipeline comparison](../../cli/examples/pipelines.rs)
+such as the [benchmark framework](../../bench/README.md) (`cargo bench-zydeco`),
+the [pipeline comparison](../../cli/examples/pipelines.rs),
 and the [representation comparison](../../cli/examples/representations.rs);
 this directory keeps only the dated runs, evidence, and reproduction instructions.
 The [references](../references/README.md) own current contracts and settled design rationale;
@@ -20,6 +21,7 @@ in [ideas](../ideas/README.md).
 | --- | --- | --- |
 | 2026-09-08 | [CBPV runtime evaluation](2026-09-08-cbpv-runtime/README.md) | Environment storage, capture copying, root discovery, native runtime comparisons, and Wasm memory. |
 | 2026-09-15 | [Typed fields and header-array updates](2026-09-15-typed-memory/README.md) | Independent storage/codecs, allocation-free local kernels, checked raw/typed header comparison, and remaining whole-path allocation sites. |
+| 2026-12-01 | [Cross-compiler and representation baseline benchmarks](2026-12-01-baseline-benchmarks/README.md) | Five-tier native/Wasm runtime comparisons against `ocamlopt`, `ghc`, `rustc`, and `cc`, representation policy ablations, GC/stack telemetry, and compiler phase latencies. |
 
 Two earlier studies, the 2026-10-21 cleanup audit and the 2026-10-25 size analysis, were retired on 2026-11-05.
 The resulting six-phase architecture refactor has since landed

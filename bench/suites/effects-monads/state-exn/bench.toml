@@ -1,0 +1,49 @@
+[workload]
+id = "effects-monads/state-exn"
+tier = "effects-monads"
+summary = "Relative monad @[monadic] State+Exception pipeline vs hand-specialized CBPV and GHC/OCaml monads"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["500"]
+expected_stdout = "398880108\n"
+
+[scales.standard]
+args = ["150000"]
+expected_stdout = "2519445600\n"
+
+[scales.large]
+args = ["1000000"]
+expected_stdout = "72534927860\n"
+
+[[implementations]]
+name = "zydeco-monadic"
+language = "zydeco"
+source = "monadic.zy"
+role = "canonical"
+
+[[implementations]]
+name = "zydeco-direct"
+language = "zydeco"
+source = "direct.zy"
+role = "hand-specialized"
+
+[[implementations]]
+name = "ghc"
+language = "ghc"
+source = "Main.hs"
+role = "canonical"
+numeric_note = "GHC StateExn Monad instance specialized under -O2"
+
+[[implementations]]
+name = "ocaml"
+language = "ocaml"
+source = "main.ml"
+role = "canonical"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "Rust Result<(i64, i64), i64> loop"
