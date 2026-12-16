@@ -1,8 +1,9 @@
 FROM rust:latest
-# Node 24 runs the WebAssembly host in end-to-end tests; nasm assembles AMD64 output.
+# Node 24 runs the WebAssembly host in end-to-end tests; wasm32-wasip1 links standalone WASI modules.
 COPY --from=node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends binutils nasm \
+RUN rustup target add wasm32-wasip1 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends binutils \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /usr/src/zydeco
