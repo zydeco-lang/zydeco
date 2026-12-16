@@ -5,9 +5,8 @@
 
 use super::syntax::*;
 use super::traverse::{Edge, Node, Occurrence, Scopes, Traversal, Visitor};
-use super::variables::{FreeVars, Variables};
+use super::variables::FreeVars;
 use crate::scheme::{FrameShape, PlacementError, SpsScheme, StackConsumer, StackShape};
-use rustc_hash::FxHashMap;
 use zydeco_foundation::diagnostic::Diagnostics;
 
 /// A lexical Stack IR tree that lies in the fragment of the scheme that compiled it.
@@ -31,10 +30,6 @@ pub enum FragmentError {
     SharedPattern { pattern: VPatId },
     #[error("computation {compu:?} calls procedure {procedure:?} outside the tail that binds it")]
     ProcedureOutOfScope { compu: CompuId, procedure: DefId },
-    #[error(
-        "computation {compu:?} calls open procedure {procedure:?} under a closure or fixed point, which hides non-closed procedures bound outside it"
-    )]
-    ProcedureUnderClosure { compu: CompuId, procedure: DefId },
     #[error("value {value:?} names procedure {procedure:?}, but a procedure is not a value")]
     ProcedureAsValue { value: ValueId, procedure: DefId },
 }
@@ -95,51 +90,14 @@ pub type FragmentErrors = Diagnostics<FragmentError>;
 pub struct FragmentValidator<'a> {
     scheme: SpsScheme,
     arena: &'a SpsInnerArena,
-    variables: Variables,
     errors: Vec<FragmentError>,
-    /// The procedure scopes around the current node.
-    scopes: Scopes<ProcedureScope>,
-    /// Value-closedness state and deferred cross-closure calls of each `LetProc`.
-    procs: SecondaryMap<CompuId, ProcInfo>,
-    /// Maps a `LetProc`'s `body` node back to its owning `LetProc` computation ID.
-    body_to_proc: FxHashMap<CompuId, CompuId>,
-    /// Enclosing `LetProc` bindings whose `body` is currently being traversed.
-    active_bodies: Vec<CompuId>,
-    /// Nested `LetProc` bindings whose closedness depends on an active enclosing `LetProc`.
-    pending_procs: Vec<CompuId>,
-}
-
-struct ProcInfo {
-    def: DefId,
-    recursive: bool,
-    body: CompuId,
-    cross_closure_calls: Vec<CompuId>,
-    closed: Option<bool>,
-    pending_deps: Vec<CompuId>,
-}
-
-/// A region where procedure calls are resolved.
-#[derive(Clone, Copy, Debug)]
-enum ProcedureScope {
-    /// The tail (or recursive body) of a procedure binding, where the procedure can be called.
-    Bound { def: DefId, binding: CompuId },
-    /// A closure or fixed-point body, which hides open procedures bound outside it.
-    Closed,
+    /// The lexically active procedure bindings around the current node.
+    scopes: Scopes<DefId>,
 }
 
 impl<'a> FragmentValidator<'a> {
     pub fn new(scheme: SpsScheme, arena: &'a SpsInnerArena) -> Self {
-        Self {
-            scheme,
-            arena,
-            variables: Variables::default(),
-            errors: Vec::new(),
-            scopes: Scopes::default(),
-            procs: SecondaryMap::new(),
-            body_to_proc: FxHashMap::default(),
-            active_bodies: Vec::new(),
-            pending_procs: Vec::new(),
-        }
+        Self { scheme, arena, errors: Vec::new(), scopes: Scopes::default() }
     }
 
     fn validate(program: &SpsProgram, scheme: SpsScheme) -> Result<(), FragmentErrors> {
@@ -164,17 +122,13 @@ impl<'a> FragmentValidator<'a> {
     fn resolve(&mut self, node: Node<'_>) -> Option<FragmentError> {
         self.scopes.enter(node.id());
         match node {
-            | Node::Value(_, Value::Ext(ValueExt::Closure(_))) => {
-                self.scopes.push(node.id(), ProcedureScope::Closed);
-                None
-            }
             | Node::Value(value, Value::Var(def)) => self
                 .scopes
                 .innermost_first()
-                .any(|scope| matches!(scope, ProcedureScope::Bound { def: bound, .. } if bound == def))
+                .any(|bound| bound == def)
                 .then_some(FragmentError::ProcedureAsValue { value, procedure: *def }),
             | Node::Computation(
-                id,
+                _,
                 Computation::Ext(CompuExt::LetProc(LetProc {
                     procedure,
                     recursive,
@@ -183,136 +137,18 @@ impl<'a> FragmentValidator<'a> {
                     ..
                 })),
             ) => {
-                self.procs.insert_new(
-                    id,
-                    ProcInfo {
-                        def: *procedure,
-                        recursive: *recursive,
-                        body: *body,
-                        cross_closure_calls: Vec::new(),
-                        closed: None,
-                        pending_deps: Vec::new(),
-                    },
-                );
-                self.body_to_proc.insert(*body, id);
-                let bound = ProcedureScope::Bound { def: *procedure, binding: id };
-                self.scopes.open_at((*tail).into(), bound);
+                self.scopes.open_at((*tail).into(), *procedure);
                 if *recursive {
-                    self.scopes.open_at((*body).into(), bound);
+                    self.scopes.open_at((*body).into(), *procedure);
                 }
-                None
-            }
-            | Node::Computation(_, Computation::Ext(CompuExt::Fix(SFix { body, .. }))) => {
-                self.scopes.open_at((*body).into(), ProcedureScope::Closed);
                 None
             }
             | Node::Computation(
                 compu,
                 Computation::Ext(CompuExt::CallProc(CallProc { procedure, .. })),
-            ) => {
-                let mut crossed_closure = false;
-                for scope in self.scopes.innermost_first() {
-                    match *scope {
-                        | ProcedureScope::Closed => crossed_closure = true,
-                        | ProcedureScope::Bound { def: bound, binding } if bound == *procedure => {
-                            if !crossed_closure {
-                                return None;
-                            }
-                            return match self.procs[binding].closed {
-                                | Some(true) => None,
-                                | Some(false) => Some(FragmentError::ProcedureUnderClosure {
-                                    compu,
-                                    procedure: *procedure,
-                                }),
-                                | None => {
-                                    self.procs[binding].cross_closure_calls.push(compu);
-                                    None
-                                }
-                            };
-                        }
-                        | ProcedureScope::Bound { .. } => {}
-                    }
-                }
-                Some(FragmentError::ProcedureOutOfScope { compu, procedure: *procedure })
-            }
+            ) => (!self.scopes.innermost_first().any(|bound| bound == procedure))
+                .then_some(FragmentError::ProcedureOutOfScope { compu, procedure: *procedure }),
             | _ => None,
-        }
-    }
-
-    fn finish_proc_body(&mut self, proc_id: CompuId) {
-        let ProcInfo { def: proc_def, recursive, body, .. } = self.procs[proc_id];
-        let Some(free) = self.variables.free_variables(body.into()) else {
-            return;
-        };
-        let mut open = false;
-        let mut deps = Vec::new();
-        for def in free {
-            if recursive && *def == proc_def {
-                continue;
-            }
-            let binding = self.scopes.innermost_first().find_map(|scope| match *scope {
-                | ProcedureScope::Bound { def: bound, binding } if bound == *def => Some(binding),
-                | _ => None,
-            });
-            let Some(dep) = binding else {
-                open = true;
-                break;
-            };
-            match self.procs[dep].closed {
-                | Some(false) => {
-                    open = true;
-                    break;
-                }
-                | Some(true) => {}
-                | None => deps.push(dep),
-            }
-        }
-        if open {
-            self.procs[proc_id].closed = Some(false);
-            self.flush_open_proc_calls(proc_id);
-        } else if deps.is_empty() {
-            self.procs[proc_id].closed = Some(true);
-        } else {
-            self.procs[proc_id].pending_deps = deps;
-            self.pending_procs.push(proc_id);
-        }
-        if self.active_bodies.is_empty() && !self.pending_procs.is_empty() {
-            self.resolve_pending_procs();
-        }
-    }
-
-    fn flush_open_proc_calls(&mut self, proc_id: CompuId) {
-        let procedure = self.procs[proc_id].def;
-        for compu in std::mem::take(&mut self.procs[proc_id].cross_closure_calls) {
-            self.errors.push(FragmentError::ProcedureUnderClosure { compu, procedure });
-        }
-    }
-
-    fn resolve_pending_procs(&mut self) {
-        loop {
-            let mut changed = false;
-            for &proc_id in &self.pending_procs {
-                if self.procs[proc_id].closed.is_none()
-                    && self.procs[proc_id]
-                        .pending_deps
-                        .iter()
-                        .any(|&dep| self.procs[dep].closed == Some(false))
-                {
-                    self.procs[proc_id].closed = Some(false);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        let pending = std::mem::take(&mut self.pending_procs);
-        for proc_id in pending {
-            if self.procs[proc_id].closed.is_none() {
-                self.procs[proc_id].closed = Some(true);
-            } else if self.procs[proc_id].closed == Some(false) {
-                self.flush_open_proc_calls(proc_id);
-            }
         }
     }
 }
@@ -339,7 +175,6 @@ impl StackShape<Sps> for StackExt {
 
 impl Visitor<Sps> for FragmentValidator<'_> {
     fn enter(&mut self, node: Node<'_>, edge: Edge, occurrence: Occurrence) {
-        self.variables.enter(node, edge, occurrence);
         if occurrence != Occurrence::First {
             self.errors.push(match node {
                 | Node::Pattern(pattern, _) => FragmentError::SharedPattern { pattern },
@@ -348,11 +183,6 @@ impl Visitor<Sps> for FragmentValidator<'_> {
                 | Node::Computation(compu, _) => FragmentError::SharedComputation { compu },
             });
             return;
-        }
-        if let Node::Computation(id, _) = node
-            && let Some(&proc_id) = self.body_to_proc.get(&id)
-        {
-            self.active_bodies.push(proc_id);
         }
         if let Some(error) = self.resolve(node) {
             self.errors.push(error);
@@ -365,16 +195,6 @@ impl Visitor<Sps> for FragmentValidator<'_> {
     }
 
     fn exit(&mut self, node: Node<'_>) {
-        self.variables.exit(node);
-        if let Node::Computation(id, _) = node {
-            if self.active_bodies.last().is_some_and(|&proc_id| self.procs[proc_id].body == id) {
-                let proc_id = self.active_bodies.pop().unwrap();
-                self.finish_proc_body(proc_id);
-            }
-            if self.procs.contains_key(id) && self.procs[id].closed == Some(false) {
-                self.flush_open_proc_calls(id);
-            }
-        }
         self.scopes.exit(node.id());
     }
 }
@@ -715,7 +535,26 @@ mod tests {
     }
 
     #[test]
-    fn open_procedures_reject_calls_under_closures_and_fixed_points() {
+    fn open_procedures_accept_calls_under_closures_and_fixed_points_and_convert_to_closed_labels() {
+        use crate::{SpsLowConverter, low::syntax as low};
+        use zydeco_foundation::pass::CompilerPass;
+
+        let check_and_convert = |procedures: Procedures, root: CompuId| {
+            let program = FragmentProgram::try_new(
+                SpsProgram::new(procedures.arena, root),
+                SpsScheme::BranchJoin,
+            )
+            .unwrap();
+            let low = SpsLowConverter.run(program).unwrap();
+            assert!(low.arena().inner.compus.iter().any(|(_, c)| matches!(
+                c,
+                low::Computation::Ext(low::CompuExt::LetLabel(low::LetLabel {
+                    kind: low::LabelKind::Closed,
+                    ..
+                }))
+            )));
+        };
+
         // Open procedure (reads outer value `y`) called under a closure.
         let mut procedures = Procedures::new();
         let y = procedures.arena.admin.fresh_def();
@@ -731,9 +570,7 @@ mod tests {
         let unit = Triv.build(&mut procedures.arena, None);
         let root =
             Let { binder: y_pat, bindee: unit, tail: bound }.build(&mut procedures.arena, None);
-        let procedure = procedures.procedure;
-        let error = FragmentError::ProcedureUnderClosure { compu: call, procedure };
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Err(error));
+        check_and_convert(procedures, root);
 
         // Open procedure called under a fixed point.
         let mut procedures = Procedures::new();
@@ -750,11 +587,9 @@ mod tests {
         let unit = Triv.build(&mut procedures.arena, None);
         let root =
             Let { binder: y_pat, bindee: unit, tail: bound }.build(&mut procedures.arena, None);
-        let procedure = procedures.procedure;
-        let error = FragmentError::ProcedureUnderClosure { compu: call, procedure };
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Err(error));
+        check_and_convert(procedures, root);
 
-        // Transitively open procedure (`p` calls open `q`) rejected under a closure.
+        // Transitively open procedure (`p` calls open `q`) called under a closure.
         let mut procedures = Procedures::new();
         let y = procedures.arena.admin.fresh_def();
         let q = procedures.arena.admin.fresh_def();
@@ -777,11 +612,9 @@ mod tests {
         let unit = Triv.build(&mut procedures.arena, None);
         let root =
             Let { binder: y_pat, bindee: unit, tail: bind_q }.build(&mut procedures.arena, None);
-        let procedure = procedures.procedure;
-        let error = FragmentError::ProcedureUnderClosure { compu: call_p, procedure };
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Err(error));
+        check_and_convert(procedures, root);
 
-        // Recursive open procedure calling itself under a closure in its own body is rejected.
+        // Recursive open procedure calling itself under a closure in its own body.
         let mut procedures = Procedures::new();
         let y = procedures.arena.admin.fresh_def();
         let self_call = procedures.call();
@@ -797,9 +630,7 @@ mod tests {
         let unit = Triv.build(&mut procedures.arena, None);
         let root =
             Let { binder: y_pat, bindee: unit, tail: bound }.build(&mut procedures.arena, None);
-        let procedure = procedures.procedure;
-        let error = FragmentError::ProcedureUnderClosure { compu: self_call, procedure };
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Err(error));
+        check_and_convert(procedures, root);
     }
 
     #[test]

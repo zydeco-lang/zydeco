@@ -8,6 +8,7 @@ e2e_sources!({
     dispatch => "tests/core/dispatch.zy",
     explosion => "tests/core/explosion.zy",
     fact => "tests/core/fact.zy",
+    fix_closure => "tests/core/fix-closure.zy",
     fn_cmp_ret => "tests/core/fn-cmp-ret.zy",
     hof => "tests/core/hof.zy",
     id => "tests/core/id.zy",
@@ -210,6 +211,24 @@ mod normalization {
         );
         assert_eq!(label_jumps(&sps), 6, "{sps}");
         assert!(!sps.contains("pack-closure("), "{sps}");
+    }
+
+    #[test]
+    fn bounded_fix_lifting_localizes_small_captures_and_keeps_large_captures_as_closures() {
+        let sps = Fixture::sps("fix-closure.zy");
+        // `open_stream` captures 1 runtime variable (`step`) under an escaping thunk, which fits
+        // the cross-closure lifting budget and lowers to a closed recursive label.
+        assert!(sps.contains("closed rec label open_stream["), "{sps}");
+        assert!(sps.contains("jump open_stream["), "{sps}");
+        // `heavy_stream` captures 3 runtime variables (`step`, `bonus`, `bias`) under an escaping
+        // thunk, exceeding the budget and remaining a self-referential closure block.
+        assert_eq!(sps.matches("block [__fix_code__").count(), 1, "{sps}");
+        assert!(sps.contains("let heavy_stream["), "{sps}");
+        assert!(sps.contains("open-closure heavy_stream#cap["), "{sps}");
+        // `closed_stream` (value-closed) and `sum_steps` both contify to closed recursive labels.
+        assert!(sps.contains("closed rec label closed_stream["), "{sps}");
+        assert!(sps.contains("jump closed_stream["), "{sps}");
+        assert!(sps.contains("closed rec label sum_steps["), "{sps}");
     }
 }
 

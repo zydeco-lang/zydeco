@@ -121,31 +121,29 @@ The stack-passing-style paper's second-class procedures share such code without 
 that each call supplies, bound to its own `•`, and `p ! S` calls it with a stack built over the ambient one.
 A procedure is not a value: it can only be called, and every call lies in the tail
 of its binding (or in its own body when recursive).
-Procedures separate into **open** procedures, whose bodies read free value variables directly or
-through another open procedure, and **value-closed** procedures, whose bodies read no free value variables
-and reference only other value-closed procedures or themselves.
-A closure or fixed-point body hides outer open procedures because that body runs at a later call
-without the enclosing frame; value-closed procedures require no environment capture and remain callable
-across closure and fixed-point boundaries.
+Calls to a lexically bound procedure may also cross a continuation, closure, or fixed-point boundary;
+closure conversion lifts any free value variables that the procedure reads so each crossing jump supplies them
+on the stack and enclosing blocks capture them directly.
 
 The [fragment validator](../../../../../lang/stackir/src/high/check.rs) checks this scope alongside ownership
 and placement.
-It rejects a call outside its procedure's scope, a call to an open procedure under a closure
-or fixed-point body, and any procedure used as a value.
+It rejects a call outside its procedure's lexical scope and any procedure used as a value.
 A call consumes its stack, so under the full scheme it receives `•`.
 
 The source language has no procedures.
 The [`localize` pass](../../../../../lang/stackir/src/high/localize.rs) introduces them
 by reading the paper's localize equation, `let x = λ_c •. N in M = letproc x • = N in M`,
 from left to right, and contifying non-escaping `SFix` fixed points into recursive `LetProc` bindings.
-A single traversal records first-class value escapes, lexically resolved procedure dependencies and value captures,
-and enclosing closure or fixed-point barriers for every candidate binding and existing procedure.
-A greatest-fixed-point pass then computes the maximal sound set of localized and value-closed procedures simultaneously:
-a candidate whose binder never escapes as a first-class value (and, for `LetValue`,
-is called at least once in its tail) localizes whenever it is either value-closed
-or called outside every remaining un-localized closure and fixed-point body.
-Transitive closed helper chains and closed recursive fixed points called from inner closures
-therefore localize together, while any open closure called under a remaining closure stays bound.
+A single traversal records first-class value escapes, lexically resolved procedure dependencies
+and free value variables, and enclosing closure or fixed-point barriers
+for every candidate binding and existing procedure.
+A fixed-point pass then computes the sound set of localized procedures: a candidate
+whose binder never escapes as a first-class value (and, for `LetValue`, is called at least once
+in its tail) localizes whenever either no call lies under a remaining un-localized closure or fixed-point body,
+or its transitive lifted free value count stays within the cross-closure capture budget (`MAX_CROSS_CLOSURE_CAPTURES`).
+Value-closed and small-capture helper chains and recursive fixed points called from inner closures
+therefore localize together, while procedures with large capture sets called under remaining closures stay bound
+to avoid duplicating many captured values across escaping environments.
 The rewrite replaces the eligible bindings and their calls in place,
 and the result is revalidated in the program's scheme.
 The default plan localizes after normalizing, so small and singly used closures inline rather than localizing;

@@ -1,19 +1,19 @@
-//! Localization turns a value-bound closure into a second-class procedure when every use of its
-//! binder calls it directly, either outside every remaining closure/fixed-point boundary or as a
-//! value-closed procedure reachable across closure boundaries.
+//! Localization turns a value-bound closure or non-escaping fixed point into a second-class
+//! procedure when every use of its binder calls it directly, either outside every remaining
+//! closure/fixed-point boundary or within the bounded cross-closure capture budget.
 //!
 //! The rewrite reads the stack-passing-style paper's localize equation,
 //! `let x = λ_c •. N in M = letproc x • = N in M`, from left to right: each call `x ! S` in `M`
 //! becomes a procedure call. Closure conversion lowers a procedure to a label that calls reach by
-//! direct jumps, so its binding builds no closure package. Value-closed procedures capture no
-//! runtime values and lower to closed labels reachable from nested closures and fixed points.
-//! Normalization runs first in the default plan, so that a closure called once is inlined rather
-//! than localized.
+//! direct jumps, so its binding builds no closure package. Procedures called across an un-localized
+//! closure or fixed-point boundary lower to closed labels whose lifted free value variables are
+//! pushed on the stack at each jump and captured by enclosing blocks; bounding that lifted capture
+//! count avoids duplicating large environments across escaping closures. Normalization runs first
+//! in the default plan, so that a closure called once is inlined rather than localized.
 //!
 //! A single traversal collects value-escape summaries, free variables, and enclosing closure
-//! barriers for every candidate binding; a greatest-fixed-point pass then computes the maximal
-//! sound set of localized and value-closed procedures, and a second traversal collects the calls
-//! to rewrite in place.
+//! barriers for every candidate binding; a fixed-point pass then computes the sound set of
+//! localized procedures, and a second traversal collects the calls to rewrite in place.
 
 use super::{
     check::FragmentProgram,
@@ -80,6 +80,14 @@ impl CompilerPass<FragmentProgram> for Localizer {
     }
 }
 
+/// Maximum number of distinct free value variables a procedure or fixed point may capture
+/// transitively and still localize across an un-localized closure or fixed-point boundary.
+///
+/// Zero- and one-capture procedures add no extra words to an enclosing closure's environment
+/// compared to capturing a closure package; allowing up to two avoids allocating a closure
+/// package and indirect jump for common small contexts while keeping large environments shared.
+pub(crate) const MAX_CROSS_CLOSURE_CAPTURES: usize = 2;
+
 struct Eligible {
     lets: Vec<(CompuId, DefId)>,
     fixes: Vec<(CompuId, DefId, bool)>,
@@ -91,12 +99,68 @@ enum CandidateKind {
     Fix { recursive: bool },
 }
 
+/// Distinct lifted free value variables up to [`MAX_CROSS_CLOSURE_CAPTURES`], or `Overflow` once
+/// a procedure's transitive capture count exceeds the cross-closure lifting budget.
+#[derive(Clone, Eq, PartialEq)]
+enum CaptureSet {
+    Bounded(Vec<DefId>),
+    Overflow,
+}
+
+impl CaptureSet {
+    fn from_defs(defs: &[DefId]) -> Self {
+        if defs.len() > MAX_CROSS_CLOSURE_CAPTURES {
+            Self::Overflow
+        } else {
+            Self::Bounded(defs.to_vec())
+        }
+    }
+
+    fn insert(&mut self, def: DefId) -> bool {
+        let Self::Bounded(defs) = self else {
+            return false;
+        };
+        if defs.contains(&def) {
+            return false;
+        }
+        if defs.len() == MAX_CROSS_CLOSURE_CAPTURES {
+            *self = Self::Overflow;
+        } else {
+            defs.push(def);
+        }
+        true
+    }
+
+    fn union_from(&mut self, other: &Self) -> bool {
+        match (self, other) {
+            | (Self::Overflow, _) => false,
+            | (this, Self::Overflow) => {
+                *this = Self::Overflow;
+                true
+            }
+            | (this, Self::Bounded(defs)) => {
+                let mut changed = false;
+                for &def in defs {
+                    if this.insert(def) {
+                        changed = true;
+                    }
+                }
+                changed
+            }
+        }
+    }
+
+    fn fits(&self) -> bool {
+        matches!(self, Self::Bounded(_))
+    }
+}
+
 struct Candidate {
     compu: CompuId,
     def: DefId,
     kind: CandidateKind,
-    /// Whether the candidate's body references any non-procedure free variable.
-    has_value_capture: bool,
+    /// Distinct non-procedure free value variables read directly by the candidate's body.
+    direct_captures: Vec<DefId>,
     /// Lexically enclosing candidates or existing procedures referenced by the candidate's body.
     proc_deps: Vec<ProcRef>,
     /// Whether `def` never escapes as a first-class value (and for `Let`, is called in its tail).
@@ -108,7 +172,7 @@ struct Candidate {
 }
 
 struct ExistingProc {
-    has_value_capture: bool,
+    direct_captures: Vec<DefId>,
     proc_deps: Vec<ProcRef>,
 }
 
@@ -192,46 +256,69 @@ impl<'a> Escapes<'a> {
     fn solve(self) -> Eligible {
         let mut localized: Vec<bool> =
             self.candidates.iter().map(|candidate| candidate.initially_eligible).collect();
-        let mut cand_closed: Vec<bool> = self
-            .candidates
-            .iter()
-            .map(|candidate| candidate.initially_eligible && !candidate.has_value_capture)
-            .collect();
-        let mut existing_closed: Vec<bool> =
-            self.existing_procs.iter().map(|existing| !existing.has_value_capture).collect();
-
-        let is_closed = |dep: ProcRef, cand_closed: &[bool], existing_closed: &[bool]| match dep {
-            | ProcRef::Candidate(idx) => cand_closed[idx],
-            | ProcRef::Existing(idx) => existing_closed[idx],
-        };
 
         loop {
+            let mut existing_caps: Vec<CaptureSet> = self
+                .existing_procs
+                .iter()
+                .map(|existing| CaptureSet::from_defs(&existing.direct_captures))
+                .collect();
+            let mut cand_caps: Vec<CaptureSet> = self
+                .candidates
+                .iter()
+                .map(|candidate| CaptureSet::from_defs(&candidate.direct_captures))
+                .collect();
+
+            loop {
+                let mut caps_changed = false;
+                for (idx, existing) in self.existing_procs.iter().enumerate() {
+                    let mut next = existing_caps[idx].clone();
+                    for &dep in &existing.proc_deps {
+                        let grew = match dep {
+                            | ProcRef::Existing(dep_idx) => {
+                                next.union_from(&existing_caps[dep_idx])
+                            }
+                            | ProcRef::Candidate(dep_idx) if localized[dep_idx] => {
+                                next.union_from(&cand_caps[dep_idx])
+                            }
+                            | ProcRef::Candidate(dep_idx) => {
+                                next.insert(self.candidates[dep_idx].def)
+                            }
+                        };
+                        caps_changed |= grew;
+                    }
+                    existing_caps[idx] = next;
+                }
+                for (idx, candidate) in self.candidates.iter().enumerate() {
+                    if !localized[idx] {
+                        continue;
+                    }
+                    let mut next = cand_caps[idx].clone();
+                    for &dep in &candidate.proc_deps {
+                        let grew = match dep {
+                            | ProcRef::Existing(dep_idx) => {
+                                next.union_from(&existing_caps[dep_idx])
+                            }
+                            | ProcRef::Candidate(dep_idx) if localized[dep_idx] => {
+                                next.union_from(&cand_caps[dep_idx])
+                            }
+                            | ProcRef::Candidate(dep_idx) => {
+                                next.insert(self.candidates[dep_idx].def)
+                            }
+                        };
+                        caps_changed |= grew;
+                    }
+                    cand_caps[idx] = next;
+                }
+                if !caps_changed {
+                    break;
+                }
+            }
+
             let mut changed = false;
-            for (idx, existing) in self.existing_procs.iter().enumerate() {
-                if existing_closed[idx]
-                    && existing
-                        .proc_deps
-                        .iter()
-                        .any(|&dep| !is_closed(dep, &cand_closed, &existing_closed))
-                {
-                    existing_closed[idx] = false;
-                    changed = true;
-                }
-            }
-            for (idx, candidate) in self.candidates.iter().enumerate() {
-                if cand_closed[idx]
-                    && candidate
-                        .proc_deps
-                        .iter()
-                        .any(|&dep| !is_closed(dep, &cand_closed, &existing_closed))
-                {
-                    cand_closed[idx] = false;
-                    changed = true;
-                }
-            }
             for (idx, candidate) in self.candidates.iter().enumerate() {
                 if localized[idx]
-                    && !cand_closed[idx]
+                    && !cand_caps[idx].fits()
                     && (candidate.under_permanent_barrier
                         || candidate.call_barriers.iter().any(|&barrier| !localized[barrier]))
                 {
@@ -262,8 +349,8 @@ impl<'a> Escapes<'a> {
 
     fn resolve_body_deps(
         &self, free: CoContext<DefId>, self_def: Option<DefId>,
-    ) -> (bool, Vec<ProcRef>) {
-        let mut has_value_capture = false;
+    ) -> (Vec<DefId>, Vec<ProcRef>) {
+        let mut direct_captures = Vec::new();
         let mut proc_deps = Vec::new();
         for def in free {
             if self_def == Some(def) {
@@ -271,16 +358,17 @@ impl<'a> Escapes<'a> {
             }
             match self.env_scopes.innermost_first().find(|entry| entry.def() == def).copied() {
                 | Some(ScopeEntry::Candidate { idx, .. }) => {
-                    proc_deps.push(ProcRef::Candidate(idx))
+                    proc_deps.push(ProcRef::Candidate(idx));
                 }
                 | Some(ScopeEntry::Existing { idx, .. }) => proc_deps.push(ProcRef::Existing(idx)),
                 | Some(ScopeEntry::Value(_)) | None => {
-                    has_value_capture = true;
-                    break;
+                    direct_captures.push(def);
                 }
             }
         }
-        (has_value_capture, proc_deps)
+        direct_captures.sort_unstable();
+        direct_captures.dedup();
+        (direct_captures, proc_deps)
     }
 
     fn take_value(&mut self, id: ValueId) -> CoContext<DefId> {
@@ -309,7 +397,7 @@ impl<'a> Escapes<'a> {
             compu,
             def,
             kind,
-            has_value_capture: false,
+            direct_captures: Vec::new(),
             proc_deps: Vec::new(),
             initially_eligible: false,
             under_permanent_barrier: false,
@@ -372,11 +460,11 @@ impl<'a> Escapes<'a> {
                 let stack_escapes = self.take_stack(*stack);
                 let free = self.free(*body);
                 let recursive = free.iter().any(|def| def == param);
-                let (has_value_capture, proc_deps) = self.resolve_body_deps(free, Some(*param));
+                let (direct_captures, proc_deps) = self.resolve_body_deps(free, Some(*param));
                 let idx = self.cand_by_compu[id];
                 let candidate = &mut self.candidates[idx];
                 candidate.kind = CandidateKind::Fix { recursive };
-                candidate.has_value_capture = has_value_capture;
+                candidate.direct_captures = direct_captures;
                 candidate.proc_deps = proc_deps;
                 candidate.initially_eligible =
                     !body_escapes.iter().any(|escaping| escaping == param);
@@ -406,12 +494,12 @@ impl<'a> Escapes<'a> {
                         unreachable!("a registered let candidate binds a closure")
                     };
                     let def = self.candidates[idx].def;
-                    let (has_value_capture, proc_deps) =
+                    let (direct_captures, proc_deps) =
                         self.resolve_body_deps(self.free(body), None);
                     let called = self.free(*tail).iter().any(|free| *free == def);
                     let escapes = tail_escapes.iter().any(|escaping| *escaping == def);
                     let candidate = &mut self.candidates[idx];
-                    candidate.has_value_capture = has_value_capture;
+                    candidate.direct_captures = direct_captures;
                     candidate.proc_deps = proc_deps;
                     candidate.initially_eligible = called && !escapes;
                 }
@@ -427,11 +515,11 @@ impl<'a> Escapes<'a> {
                 tail,
                 ..
             })) => {
-                let (has_value_capture, proc_deps) =
+                let (direct_captures, proc_deps) =
                     self.resolve_body_deps(self.free(*body), (*recursive).then_some(*procedure));
                 let idx = self.existing_by_compu[id];
                 let existing = &mut self.existing_procs[idx];
-                existing.has_value_capture = has_value_capture;
+                existing.direct_captures = direct_captures;
                 existing.proc_deps = proc_deps;
                 self.take_compu(*body) + self.take_compu(*tail)
             }
@@ -524,7 +612,7 @@ impl Visitor<Sps> for Escapes<'_> {
             ) => {
                 let idx = self.existing_procs.len();
                 self.existing_procs
-                    .push(ExistingProc { has_value_capture: false, proc_deps: Vec::new() });
+                    .push(ExistingProc { direct_captures: Vec::new(), proc_deps: Vec::new() });
                 self.existing_by_compu.insert_new(id, idx);
                 self.pending_scopes.insert(*tail, PendingScope::Existing { def: *procedure, idx });
                 if *recursive {

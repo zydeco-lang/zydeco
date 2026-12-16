@@ -1,0 +1,85 @@
+-- An open `fix` called from inside an escaping closure localizes into a closed recursive label
+-- when its captured value count stays within the cross-closure lifting budget (`open_stream`),
+-- matching the value-closed counterpart (`closed_stream`). Once the capture count exceeds that
+-- budget (`heavy_stream`), it stays an `SFix` and lowers to a self-referential closure block.
+param (/process; /args; builtin) : @(import("../../std/builtin.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+begin
+  let int = numeric/int that
+
+  def Step : VType =
+    data
+    | +Done : Unit
+    | +More : Int * Thk (Ret Step)
+    end
+  that
+
+  def fix sum_steps (step : Step) (acc : Int) : Ret Int =
+    match step
+    | +Done() => ret acc
+    | +More(value, rest) =>
+      do acc' <- ! int/add acc value;
+      do next <- ! rest;
+      ! sum_steps next acc'
+    end
+  that
+
+  -- Keep runtime captures unknown to normalization so they remain free variables at localization.
+  do step <- ! args/at (Ret Int) 0 { ret 3 } { fn _ => ret 5 };
+  do bonus <- ! args/at (Ret Int) 1 { ret 2 } { fn _ => ret 4 };
+  do bias <- ! args/at (Ret Int) 2 { ret 1 } { fn _ => ret 6 };
+
+  -- Captures 1 free variable (`step`) under an escaping `+More` thunk: lifts to a closed label.
+  do open_first <-
+    (
+      fix (open_stream : Thk (Int -> Ret Step)) =>
+        fn remaining =>
+          ! int/eq (Ret Step) remaining 0 { ret +Done() } {
+            do next <- ! int/sub remaining 1;
+            do value <- ! int/mul remaining step;
+            ret +More(value, { ! open_stream next })
+          }
+    )
+      4;
+
+  -- Captures 3 free variables (`step`, `bonus`, `bias`) under an escaping `+More` thunk:
+  -- exceeds the lifting budget, so closure conversion keeps a self-referential closure block.
+  do heavy_first <-
+    (
+      fix (heavy_stream : Thk (Int -> Ret Step)) =>
+        fn remaining =>
+          ! int/eq (Ret Step) remaining 0 { ret +Done() } {
+            do next <- ! int/sub remaining 1;
+            do scaled <- ! int/mul remaining step;
+            do shifted <- ! int/add scaled bonus;
+            do value <- ! int/add shifted bias;
+            ret +More(value, { ! heavy_stream next })
+          }
+    )
+      4;
+
+  -- Takes `step` on the stack instead of capturing it: value-closed, contifies to a closed label.
+  do closed_first <-
+    (
+      fix (closed_stream : Thk (Int -> Int -> Ret Step)) =>
+        fn stride remaining =>
+          ! int/eq (Ret Step) remaining 0 { ret +Done() } {
+            do next <- ! int/sub remaining 1;
+            do value <- ! int/mul remaining stride;
+            ret +More(value, { ! closed_stream stride next })
+          }
+    )
+      step
+      4;
+
+  -- `open_stream` and `closed_stream` each yield 4*3 + 3*3 + 2*3 + 1*3 = 30.
+  -- `heavy_stream` adds `bonus + bias` (2 + 1 = 3) to each of the 4 steps, yielding 30 + 12 = 42.
+  -- Total = 30 + 42 + 30 = 102.
+  do open_total <- ! sum_steps open_first 0;
+  do heavy_total <- ! sum_steps heavy_first 0;
+  do closed_total <- ! sum_steps closed_first 0;
+  do total <- ! int/add open_total heavy_total;
+  do total <- ! int/add total closed_total;
+  do status <- ! int/sub total 102;
+  ! process/exit status
+end

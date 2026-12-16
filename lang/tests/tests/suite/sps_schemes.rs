@@ -60,6 +60,7 @@ schemes_agree! {
     constructor_fallthrough => "constructor-fallthrough.zy",
     dispatch => "dispatch.zy",
     fact => "fact.zy",
+    fix_closure => "fix-closure.zy",
     fn_cmp_ret => "fn-cmp-ret.zy",
     kont_clone => "kont-clone.zy",
     let_stack => "let-stack.zy",

@@ -65,8 +65,8 @@ Its body pops the procedure's free variables, ordered by definition identity,
 and each jump pushes them over its stack; under the full scheme a stack let names each pushed variable.
 A value-closed procedure has no free value variables, so its closed label pops no environment words
 and nested closure or continuation blocks jump directly to it without capturing a closure package.
-An open closed-label procedure called from a continuation still causes that continuation
-to capture its free variables rather than a closure package.
+An open closed-label procedure called from a continuation, closure, or fixed-point block causes
+that enclosing block to capture its lifted free variables directly rather than a closure package.
 The verifier keeps each jump in its label's scope: a local label is reached only
 from its own block (rejecting jumps from both continuation and closure blocks),
 while a closed label's body reads no variable and is reachable from continuation and closure blocks alike.
