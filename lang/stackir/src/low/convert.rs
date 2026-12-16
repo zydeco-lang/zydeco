@@ -162,22 +162,22 @@ impl ClosureConversion {
         captures.iter().map(|capture| (*capture, self.alloc_capture(*capture))).collect()
     }
 
-    fn build_product_pattern(&mut self, items: Vec<low::VPatId>) -> low::VPatId {
-        let arity = items.len();
-        if arity == 0 {
-            return low::Triv.build(self, None);
+    fn build_environment_pattern(&mut self, mut items: Vec<low::VPatId>) -> low::VPatId {
+        match items.len() {
+            | 0 => low::Triv.build(self, None),
+            | 1 => items.pop().unwrap(),
+            | arity => low::VCons::new(items, low::ProductLayout { arity }).build(self, None),
         }
-        low::VCons::new(items, low::ProductLayout { arity }).build(self, None)
     }
 
-    fn build_product_value(
-        &mut self, items: Vec<low::ValueId>, site: Option<ir::TermId>,
+    fn build_environment_value(
+        &mut self, mut items: Vec<low::ValueId>, site: Option<ir::TermId>,
     ) -> low::ValueId {
-        let arity = items.len();
-        if arity == 0 {
-            return low::Triv.build(self, site);
+        match items.len() {
+            | 0 => low::Triv.build(self, site),
+            | 1 => items.pop().unwrap(),
+            | arity => low::VCons::new(items, low::ProductLayout { arity }).build(self, site),
         }
-        low::VCons::new(items, low::ProductLayout { arity }).build(self, site)
     }
 
     fn translated_var(
@@ -188,14 +188,14 @@ impl ClosureConversion {
 
     fn captured_pattern(&mut self, bindings: &[(high::DefId, high::DefId)]) -> low::VPatId {
         let patterns = bindings.iter().map(|(_, captured)| captured.build(self, None)).collect();
-        self.build_product_pattern(patterns)
+        self.build_environment_pattern(patterns)
     }
 
     fn captured_value_inside(
         &mut self, bindings: &[(high::DefId, high::DefId)], site: Option<ir::TermId>,
     ) -> low::ValueId {
         let values = bindings.iter().map(|(_, captured)| captured.build(self, site)).collect();
-        self.build_product_value(values, site)
+        self.build_environment_value(values, site)
     }
 
     fn captured_value_outside(
@@ -203,7 +203,7 @@ impl ClosureConversion {
     ) -> low::ValueId {
         let values =
             captures.iter().map(|capture| self.translated_var(*capture, env, site)).collect();
-        self.build_product_value(values, site)
+        self.build_environment_value(values, site)
     }
 }
 
@@ -255,12 +255,18 @@ mod tests {
         let program = fixture.convert(root);
         let arena = program.arena();
         assert_eq!(arena.admin.defs[&captured].plain(), "captured");
-        assert!(
-            arena.inner.values.iter().any(|(_, value)| matches!(
-                value,
-                low::Value::Ext(low::ValueExt::ClosurePackage(_))
-            ))
-        );
+        let package = arena
+            .inner
+            .values
+            .iter()
+            .find_map(|(_, value)| match value {
+                | low::Value::Ext(low::ValueExt::ClosurePackage(package)) => Some(package),
+                | _ => None,
+            })
+            .unwrap();
+        // A single capture passes its variable directly without wrapping it in a 1-tuple.
+        assert!(matches!(arena.inner.values[&package.environment], low::Value::Var(_)));
+        assert!(!arena.inner.values.iter().any(|(_, value)| matches!(value, low::Value::VCons(_))));
         let block = arena
             .inner
             .values
@@ -270,7 +276,11 @@ mod tests {
                 | _ => None,
             })
             .unwrap();
-        assert!(matches!(block.entry, low::EntryParameters::Closure { .. }));
+        assert!(matches!(
+            block.entry,
+            low::EntryParameters::Closure { environment }
+                if matches!(arena.inner.vpats[&environment], low::ValuePattern::Var(_))
+        ));
         assert_eq!(
             block.entry.words().map(|(role, _)| role).collect::<Vec<_>>(),
             vec![low::EntryRole::Environment]
@@ -283,6 +293,102 @@ mod tests {
             compu,
             low::Computation::Ext(low::CompuExt::OpenClosure(_))
         )));
+    }
+
+    #[test]
+    fn single_capture_environments_stay_unboxed_while_multi_captures_use_products() {
+        // Single-capture continuation and fixed point pass their captured word directly.
+        let mut fixture = Fixture::new();
+        let cap = fixture.def("cap");
+        let returned = fixture.def("returned");
+        let cap_use: high::ValueId = fixture.build(cap);
+        let body_stack = fixture.build(high::StackVar);
+        let body = fixture.build(high::SReturn { stack: body_stack, value: cap_use });
+        let binder: high::VPatId = fixture.build(returned);
+        let continuation = fixture.build(high::Kont { binder, body });
+        let value = fixture.build(high::Triv);
+        let ret = fixture.build(high::SReturn { stack: continuation, value });
+        let cap_pat: high::VPatId = fixture.build(cap);
+        let unit = fixture.build(high::Triv);
+        let root = fixture.build(high::Let { binder: cap_pat, bindee: unit, tail: ret });
+
+        let program = fixture.convert(root);
+        let inner = &program.arena().inner;
+        assert!(!inner.values.iter().any(|(_, v)| matches!(v, low::Value::VCons(_))));
+        let (package_id, entry) = inner.continuations.iter().next().unwrap();
+        assert_eq!(entry.captures.len(), 1);
+        let low::Stack::Ext(low::StackExt::ContinuationPackage(low::ContinuationPackage {
+            code,
+            residual,
+        })) = inner.stacks[package_id]
+        else {
+            unreachable!()
+        };
+        let low::Stack::Arg(low::Cons(env_val, _)) = inner.stacks[&residual] else {
+            unreachable!()
+        };
+        assert!(matches!(inner.values[&env_val], low::Value::Var(_)));
+        let low::Value::Ext(low::ValueExt::Block(block)) = &inner.values[&code] else {
+            unreachable!()
+        };
+        assert!(matches!(inner.vpats[&block.entry.environment()], low::ValuePattern::Var(_)));
+
+        // Single-capture `SFix` passes `cap` directly both outside and inside its self-package.
+        let mut fixture = Fixture::new();
+        let cap = fixture.def("cap");
+        let recursive = fixture.def("recursive");
+        let cap_use: high::ValueId = fixture.build(cap);
+        let rec_val: high::ValueId = fixture.build(recursive);
+        let ambient = fixture.build(high::StackVar);
+        let call_stack = fixture.build(high::Cons(cap_use, ambient));
+        let body = fixture.build(high::SForce { thunk: rec_val, stack: call_stack });
+        let root_stack = fixture.build(high::StackVar);
+        let fix = fixture.build(high::SFix { param: recursive, stack: root_stack, body });
+        let cap_pat: high::VPatId = fixture.build(cap);
+        let unit = fixture.build(high::Triv);
+        let root = fixture.build(high::Let { binder: cap_pat, bindee: unit, tail: fix });
+
+        let program = fixture.convert(root);
+        let inner = &program.arena().inner;
+        assert!(!inner.values.iter().any(|(_, v)| matches!(v, low::Value::VCons(_))));
+        assert!(inner.values.iter().any(|(_, v)| matches!(
+            v,
+            low::Value::Ext(low::ValueExt::ClosurePackage(low::ClosurePackage { environment, .. }))
+                if matches!(inner.values[environment], low::Value::Var(_))
+        )));
+
+        // Two captures pack into a 2-field `VCons` product.
+        let mut fixture = Fixture::new();
+        let first = fixture.def("first");
+        let second = fixture.def("second");
+        let pair_vals = vec![fixture.build(first), fixture.build(second)];
+        let pair = fixture.build(high::VCons::new(pair_vals, high::ProductLayout { arity: 2 }));
+        let body_stack = fixture.build(high::StackVar);
+        let body = fixture.build(high::SReturn { stack: body_stack, value: pair });
+        let closure = fixture.build(high::Closure { stack: high::StackVar, body });
+        let root_stack = fixture.build(high::StackVar);
+        let ret = fixture.build(high::SReturn { stack: root_stack, value: closure });
+        let second_pat: high::VPatId = fixture.build(second);
+        let unit = fixture.build(high::Triv);
+        let bind_second = fixture.build(high::Let { binder: second_pat, bindee: unit, tail: ret });
+        let first_pat: high::VPatId = fixture.build(first);
+        let unit = fixture.build(high::Triv);
+        let root = fixture.build(high::Let { binder: first_pat, bindee: unit, tail: bind_second });
+
+        let program = fixture.convert(root);
+        let inner = &program.arena().inner;
+        let package = inner
+            .values
+            .iter()
+            .find_map(|(_, v)| match v {
+                | low::Value::Ext(low::ValueExt::ClosurePackage(p)) => Some(p),
+                | _ => None,
+            })
+            .unwrap();
+        assert!(matches!(
+            &inner.values[&package.environment],
+            low::Value::VCons(vcons) if vcons.layout.arity == 2
+        ));
     }
 
     #[test]

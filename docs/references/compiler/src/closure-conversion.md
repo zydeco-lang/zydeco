@@ -81,7 +81,8 @@ The implementation departs from `SPS_l` in these respects:
   become [entry parameters](closure-conversion/word-contracts-and-protocols.md#word-entry-contracts),
   and each jump supplies the corresponding word.
 - An environment captures the free variables of the converted body, ordered by definition identity,
-  rather than every variable in scope.
+  rather than every variable in scope: zero captures use `()`, a single capture passes its variable directly
+  without a 1-tuple allocation, and two or more captures use a flat product.
   For the same reason, a procedure called from inside a continuation receives its free variables
   at each jump instead of finding them in a restored frame.
 - A fixed point becomes a closure block whose body first rebuilds its own package from its label and environment,

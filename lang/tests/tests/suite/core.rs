@@ -229,6 +229,11 @@ mod normalization {
         assert!(sps.contains("closed rec label closed_stream["), "{sps}");
         assert!(sps.contains("jump closed_stream["), "{sps}");
         assert!(sps.contains("closed rec label sum_steps["), "{sps}");
+        // Single-capture continuation environments pass their variable directly without a 1-tuple.
+        assert!(sps.contains("environment: acc'#cap["), "{sps}");
+        assert!(!sps.contains("environment: (acc'#cap["), "{sps}");
+        assert!(sps.contains("arg(acc'["), "{sps}");
+        assert!(!sps.contains("arg((acc'["), "{sps}");
     }
 }
 

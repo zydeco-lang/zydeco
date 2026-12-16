@@ -163,11 +163,15 @@ impl ContinuationEntry {
         if !matches!(arena.stacks[&ambient], Stack::Var(StackVar)) {
             return false;
         }
+        let single_value = [value];
+        let single_pattern = [environment];
         let (values, patterns) = match (&arena.values[&value], &arena.vpats[&environment]) {
             | (Value::Triv(_), ValuePattern::Triv(_)) => (&[][..], &[][..]),
+            | (Value::Var(_), ValuePattern::Var(_)) => (&single_value[..], &single_pattern[..]),
             | (Value::VCons(values), ValuePattern::VCons(patterns))
                 if values.layout.arity == values.items.len()
-                    && patterns.layout.arity == patterns.items.len() =>
+                    && patterns.layout.arity == patterns.items.len()
+                    && values.items.len() >= 2 =>
             {
                 (values.items.as_slice(), patterns.items.as_slice())
             }
@@ -805,5 +809,59 @@ mod tests {
         let root = labels.bind(LabelKind::Local, outer_body, inner);
         let label = labels.label;
         assert_eq!(labels.check(root), Err(SpsLowValidationError::DuplicateLabel { label }));
+    }
+
+    #[test]
+    fn single_capture_continuation_entries_require_direct_var_environments() {
+        let build_case = |boxed: bool| {
+            let mut arena = SpsLowArena::default();
+            let source = arena.admin.fresh_def();
+            let binding = arena.admin.fresh_def();
+            let label = arena.admin.fresh_def();
+            let result = Hole.build(&mut arena, None);
+            let read: ValueId = binding.build(&mut arena, None);
+            let body_ambient = StackVar.build(&mut arena, None);
+            let body_stack = Cons(read, body_ambient).build(&mut arena, None);
+            let body = SHole(body_stack).build(&mut arena, None);
+            let env_pat: VPatId = if boxed {
+                let item = binding.build(&mut arena, None);
+                VCons::new(vec![item], ProductLayout { arity: 1 }).build(&mut arena, None)
+            } else {
+                binding.build(&mut arena, None)
+            };
+            let entry = EntryParameters::Continuation { result, environment: env_pat };
+            let code = Block { label, entry, body }.build(&mut arena, None);
+            let env_val: ValueId = if boxed {
+                let item = source.build(&mut arena, None);
+                VCons::new(vec![item], ProductLayout { arity: 1 }).build(&mut arena, None)
+            } else {
+                source.build(&mut arena, None)
+            };
+            let ambient = StackVar.build(&mut arena, None);
+            let residual = Cons(env_val, ambient).build(&mut arena, None);
+            let package = ContinuationPackage { code, residual }.build(&mut arena, None);
+            arena.inner.continuations.insert_new(
+                package,
+                ContinuationEntry {
+                    result,
+                    body,
+                    captures: vec![CaptureBinding { source, binding }],
+                },
+            );
+            let tail = SHole(package).build(&mut arena, None);
+            let source_pat = source.build(&mut arena, None);
+            let unit = Triv.build(&mut arena, None);
+            let root = LetValue { binder: source_pat, bindee: unit, tail }.build(&mut arena, None);
+            (arena, root, package)
+        };
+
+        let (arena, root, _) = build_case(false);
+        assert!(SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).is_ok());
+
+        let (arena, root, package) = build_case(true);
+        assert_eq!(
+            SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap_err(),
+            SpsLowValidationError::ContinuationContext { stack: package }
+        );
     }
 }
