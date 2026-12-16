@@ -1,0 +1,21 @@
+-- Chained standard-library comparisons: `int/ge` and `int/ne` compose primitive
+-- comparisons with `bool/not` before `bool/if` dispatches on the result.
+--
+-- Sums 1..1000 and exits 0 if the total is 500500. Both chained continuations
+-- must commute away completely with zero closures or intermediate `Bool`s.
+param (/OS; builtin) : @(import("../../std/builtin.zy")) in
+let (/int; /bool; /process) = builtin |> (@(import("../../std/std.zy"))) in
+let fix loop (i : Int) (acc : Int) : OS =
+  do more <- ! int/ge i 1;
+  ! bool/if OS more
+    {
+      do i' <- ! int/sub i 1;
+      do acc' <- ! int/add acc i;
+      ! loop i' acc'
+    }
+    {
+      do bad <- ! int/ne acc 500500;
+      ! bool/if OS bad { ! process/exit 1 } { ! process/exit 0 }
+    }
+in
+! loop 1000 0

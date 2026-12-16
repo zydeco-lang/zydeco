@@ -53,6 +53,12 @@ pub(super) enum BranchJoin {
     Ambient,
 }
 
+struct KontMatch {
+    arms: Vec<Matcher<VPatId, CompuId>>,
+    match_env: EnvId,
+    inline_cost: usize,
+}
+
 pub(super) enum Work {
     Value(ValueId, EnvId, Demand),
     FinishValue {
@@ -777,57 +783,129 @@ impl<'a> NormalizationFolder<'a> {
         Step::TailCall(Work::BranchArms { source: branch, position: 0, known, arms, join, site })
     }
 
-    /// Commute an immediately enclosing single-case continuation (`kont b -> match b ...`) into
-    /// a branch whose every arm returns a direct constructor hitting a distinct arm of `match`.
-    /// Distinctness guarantees zero code duplication while eliminating intermediate constructor and
-    /// continuation allocations.
+    /// Commute an immediately enclosing single-case continuation (`kont b -> match b ...`),
+    /// including a bounded chain through small dispatch wrappers such as `bool/not` and
+    /// `bool/if`, into a branch whose every arm returns a direct constructor hitting a distinct
+    /// arm at each layer. Distinctness guarantees zero code duplication while eliminating
+    /// intermediate constructor and continuation allocations.
     fn try_commute_kont(
         &mut self, branch: CompuId, known: Option<Rc<KnownValue>>, guard: Option<StackId>,
         scope: &Scope,
     ) -> Option<(Scope, BranchJoin)> {
-        let (candidate, join, keep_inner_stack) = match guard {
+        const MAX_COMMUTE_CHAIN: usize = 4;
+
+        let (first, keep_inner_stack, default_join_is_ambient) = match guard {
             | Some(bindee) => {
                 if !self.norm.movable_stack(bindee) {
                     return None;
                 }
                 let resolved =
                     self.norm.resolve_stack(ScopedStack { node: bindee, scope: scope.clone() });
-                let join = match resolved.scope.stack {
-                    | Some(outer) => {
-                        let outer_stack = self.norm.delayed_stacks[outer.0].clone();
-                        if self.norm.ambient(&outer_stack) {
-                            BranchJoin::Ambient
-                        } else {
-                            BranchJoin::Stack(outer_stack)
-                        }
-                    }
-                    | None => BranchJoin::Ambient,
-                };
-                (resolved, join, false)
+                (resolved, false, true)
             }
             | None => {
                 let delayed_id = scope.stack?;
                 let resolved =
                     self.norm.resolve_stack(self.norm.delayed_stacks[delayed_id.0].clone());
                 if !self.norm.scheme.names_frames() {
-                    (resolved, BranchJoin::None, true)
+                    (resolved, true, false)
                 } else {
-                    let join = match resolved.scope.stack {
-                        | Some(outer) => {
-                            let outer_stack = self.norm.delayed_stacks[outer.0].clone();
-                            if self.norm.ambient(&outer_stack) {
-                                BranchJoin::None
-                            } else {
-                                BranchJoin::Stack(outer_stack)
-                            }
-                        }
-                        | None => BranchJoin::None,
-                    };
-                    (resolved, join, false)
+                    (resolved, false, false)
                 }
             }
         };
 
+        let mut current_rets = self.commutable_branch_arms(branch, &known, scope.values)?;
+        let arm_count = current_rets.len();
+        let mut total_inline_cost = 0usize;
+        let mut chain: Vec<ScopedStack> = Vec::new();
+        let mut next_candidate = Some(first);
+
+        while chain.len() < MAX_COMMUTE_CHAIN
+            && let Some(candidate) = next_candidate.take()
+        {
+            let Some(kont_match) = self.inspect_kont_match(&candidate) else {
+                break;
+            };
+            let next_cost = total_inline_cost.saturating_add(kont_match.inline_cost);
+            if next_cost.saturating_mul(arm_count) > self.norm.inlined_nodes_remaining {
+                break;
+            }
+            let Some(hit_indices) = self.match_distinct_kont_arms(&current_rets, &kont_match.arms)
+            else {
+                break;
+            };
+            total_inline_cost = next_cost;
+            let outer_stack = candidate.scope.stack;
+            chain.push(candidate);
+
+            if keep_inner_stack {
+                break;
+            }
+            let Some(outer_id) = outer_stack else {
+                break;
+            };
+            let mut next_rets = Vec::with_capacity(hit_indices.len());
+            let mut all_direct = true;
+            for idx in hit_indices {
+                let arm_tail = kont_match.arms[idx].tail;
+                if let Computation::Ext(CompuExt::Ret(SReturn { stack, value })) =
+                    self.norm.source.inner.compus[&arm_tail]
+                    && matches!(self.norm.source.inner.stacks[&stack], Stack::Var(StackVar))
+                {
+                    next_rets.push(ScopedValue { node: value, env: kont_match.match_env });
+                } else {
+                    all_direct = false;
+                    break;
+                }
+            }
+            if !all_direct {
+                break;
+            }
+            current_rets = next_rets;
+            next_candidate =
+                Some(self.norm.resolve_stack(self.norm.delayed_stacks[outer_id.0].clone()));
+        }
+
+        let outer_after_chain = chain.last()?.scope.stack;
+        let join = if keep_inner_stack {
+            BranchJoin::None
+        } else {
+            let empty =
+                if default_join_is_ambient { BranchJoin::Ambient } else { BranchJoin::None };
+            match outer_after_chain {
+                | Some(outer) => {
+                    let outer_stack = self.norm.delayed_stacks[outer.0].clone();
+                    if self.norm.ambient(&outer_stack) {
+                        empty
+                    } else {
+                        BranchJoin::Stack(outer_stack)
+                    }
+                }
+                | None => empty,
+            }
+        };
+
+        let mut delayed: Option<ScopedStackId> = if keep_inner_stack {
+            outer_after_chain.map(|id| self.norm.freshen_stack(id))
+        } else {
+            None
+        };
+        for layer in chain.into_iter().rev() {
+            let kont_values = if self.norm.envs[layer.scope.values.0].freshen {
+                layer.scope.values
+            } else {
+                self.norm.freshen_env(layer.scope.values)
+            };
+            delayed = Some(self.norm.delay_stack(ScopedStack {
+                node: layer.node,
+                scope: Scope { values: kont_values, stack: delayed },
+            }));
+        }
+        Some((Scope { values: scope.values, stack: delayed }, join))
+    }
+
+    fn inspect_kont_match(&self, candidate: &ScopedStack) -> Option<KontMatch> {
         let Stack::Ext(StackExt::Kont(Kont { binder: kont_binder, body: mut kont_body })) =
             self.norm.source.inner.stacks[&candidate.node]
         else {
@@ -836,29 +914,139 @@ impl<'a> NormalizationFolder<'a> {
         let ValuePattern::Var(kont_var) = self.norm.source.inner.vpats[&kont_binder] else {
             return None;
         };
+        let mut pushed_args = Vec::new();
         while let Computation::LetStack(Let { bindee, tail, .. }) =
             self.norm.source.inner.compus[&kont_body]
+        {
+            match self.norm.source.inner.stacks[&bindee] {
+                | Stack::Var(StackVar) if pushed_args.is_empty() => kont_body = tail,
+                | Stack::Arg(Cons(arg_val, rest))
+                    if matches!(self.norm.source.inner.stacks[&rest], Stack::Var(StackVar))
+                        && self.norm.discardable(arg_val) =>
+                {
+                    pushed_args.push(arg_val);
+                    kont_body = tail;
+                }
+                | _ => return None,
+            }
+        }
+        match self.norm.source.inner.compus[&kont_body].clone() {
+            | Computation::CoprodMatch(SCoprodMatch { scrut, arms }) if pushed_args.is_empty() => {
+                if !matches!(self.norm.source.inner.values[&scrut], Value::Var(v) if v == kont_var)
+                    || arms.is_empty()
+                {
+                    return None;
+                }
+                Some(KontMatch { arms, match_env: candidate.scope.values, inline_cost: 0 })
+            }
+            | Computation::Ext(CompuExt::Force(SForce { thunk, stack })) => self
+                .inspect_wrapper_kont_match(
+                    thunk,
+                    stack,
+                    &pushed_args,
+                    kont_var,
+                    candidate.scope.values,
+                ),
+            | _ => None,
+        }
+    }
+
+    fn inspect_wrapper_kont_match(
+        &self, thunk: ValueId, stack: StackId, pushed_args: &[ValueId], kont_var: DefId,
+        caller_env: EnvId,
+    ) -> Option<KontMatch> {
+        let (fn_body, fn_env, inline_cost) = match self.norm.source.inner.values[&thunk] {
+            | Value::Ext(ValueExt::Closure(Closure { body, .. })) => (body, caller_env, 0),
+            | _ => match self.norm.known(thunk, caller_env).as_ref() {
+                | KnownValue::Closure { body, env } => (*body, *env, 0),
+                | KnownValue::SmallClosure { body, env, .. } => {
+                    if self.norm.envs[caller_env.0].inline_depth >= inline::MAX_INLINE_DEPTH {
+                        return None;
+                    }
+                    let summary = inline::analyze_small_body(
+                        &self.norm.source.inner,
+                        *body,
+                        inline::MAX_INLINE_COST,
+                    )?;
+                    if summary.free.iter().any(|&def| {
+                        let (known, _) = self.norm.lookup_binding(*env, def);
+                        matches!(
+                            known.as_ref(),
+                            KnownValue::External(_) | KnownValue::Literal(Literal::String(_))
+                        )
+                    }) {
+                        return None;
+                    }
+                    (*body, *env, summary.cost)
+                }
+                | _ => return None,
+            },
+        };
+
+        let mut args = Vec::new();
+        let mut stack_cursor = stack;
+        while let Stack::Arg(Cons(arg_val, rest)) = self.norm.source.inner.stacks[&stack_cursor] {
+            if !self.norm.discardable(arg_val) {
+                return None;
+            }
+            args.push(arg_val);
+            stack_cursor = rest;
+        }
+        if !matches!(self.norm.source.inner.stacks[&stack_cursor], Stack::Var(StackVar)) {
+            return None;
+        }
+        args.extend(pushed_args.iter().rev().copied());
+
+        let mut cursor = fn_body;
+        let mut arg_iter = args.into_iter();
+        let mut matched_param = None;
+        while let Computation::LetArg(Let { binder: Cons(param_pat, StackVar), bindee, tail }) =
+            self.norm.source.inner.compus[&cursor]
+            && matches!(self.norm.source.inner.stacks[&bindee], Stack::Var(StackVar))
+        {
+            let arg_val = arg_iter.next()?;
+            if matches!(self.norm.source.inner.values[&arg_val], Value::Var(v) if v == kont_var) {
+                if matched_param.is_some() {
+                    return None;
+                }
+                let ValuePattern::Var(param_def) = self.norm.source.inner.vpats[&param_pat] else {
+                    return None;
+                };
+                matched_param = Some(param_def);
+            }
+            cursor = tail;
+        }
+        if arg_iter.next().is_some() {
+            return None;
+        }
+        while let Computation::LetStack(Let { bindee, tail, .. }) =
+            self.norm.source.inner.compus[&cursor]
         {
             if !matches!(self.norm.source.inner.stacks[&bindee], Stack::Var(StackVar)) {
                 return None;
             }
-            kont_body = tail;
+            cursor = tail;
         }
-        let Computation::CoprodMatch(SCoprodMatch { scrut: kont_scrut, arms: kont_arms }) =
-            self.norm.source.inner.compus[&kont_body].clone()
+        let scrut_param = matched_param?;
+        let Computation::CoprodMatch(SCoprodMatch { scrut, arms }) =
+            self.norm.source.inner.compus[&cursor].clone()
         else {
             return None;
         };
-        if !matches!(self.norm.source.inner.values[&kont_scrut], Value::Var(v) if v == kont_var)
-            || kont_arms.is_empty()
+        if !matches!(self.norm.source.inner.values[&scrut], Value::Var(v) if v == scrut_param)
+            || arms.is_empty()
         {
             return None;
         }
+        Some(KontMatch { arms, match_env: fn_env, inline_cost })
+    }
 
-        let inner_arms = self.commutable_branch_arms(branch, &known, scope.values)?;
-
+    fn match_distinct_kont_arms(
+        &self, rets: &[ScopedValue], kont_arms: &[Matcher<VPatId, CompuId>],
+    ) -> Option<Vec<usize>> {
         let mut hit = vec![false; kont_arms.len()];
-        for scoped_ret in inner_arms {
+        let mut indices = Vec::with_capacity(rets.len());
+        for &scoped_ret in rets {
             let ret_known = self.norm.shared(scoped_ret.node, scoped_ret.env);
             let mut matched_idx = None;
             for (idx, kont_arm) in kont_arms.iter().enumerate() {
@@ -895,23 +1083,9 @@ impl<'a> NormalizationFolder<'a> {
                 }
             }
             hit[idx] = true;
+            indices.push(idx);
         }
-
-        let kont_values = if self.norm.envs[candidate.scope.values.0].freshen {
-            candidate.scope.values
-        } else {
-            self.norm.freshen_env(candidate.scope.values)
-        };
-        let kont_stack = if keep_inner_stack {
-            candidate.scope.stack.map(|id| self.norm.freshen_stack(id))
-        } else {
-            None
-        };
-        let delayed_kont = self.norm.delay_stack(ScopedStack {
-            node: candidate.node,
-            scope: Scope { values: kont_values, stack: kont_stack },
-        });
-        Some((Scope { values: scope.values, stack: Some(delayed_kont) }, join))
+        Some(indices)
     }
 
     fn commutable_branch_arms(

@@ -1,0 +1,24 @@
+-- Continuation-elimination regression: the same loop as `loop-direct.zy`,
+-- except the comparison returns a `Bool` that is matched on immediately.
+--
+-- Normalization must commute the `match` into the comparison arms so no
+-- continuation closure or intermediate `Bool` survives into `SPSLow`.
+param (/process; builtin) : @(import("../../std/builtin.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let Bool =
+  data
+  | +False : Unit
+  | +True : Unit
+  end
+in
+let fix loop (i : Int) (acc : Int) : OS =
+  do done <- ! numeric/int/eq (Ret Bool) i 0 { ret +True() } { ret +False() };
+  match done
+  | +True(_) => ! numeric/int/eq OS acc 500500 { ! process/exit 0 } { ! process/exit 1 }
+  | +False(_) =>
+    do i' <- ! numeric/int/sub i 1;
+    do acc' <- ! numeric/int/add acc i;
+    ! loop i' acc'
+  end
+in
+! loop 1000 0

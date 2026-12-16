@@ -90,6 +90,24 @@ impl Fixture {
             .chain(arena.label_protocols.iter().map(|(_, protocol)| protocol))
     }
 
+    /// Result value protocols surviving either on residual continuation blocks or on localized
+    /// branch-join labels (`Argument(result, Unknown)`).
+    fn continuation_protocols(arena: &SpsLowInnerArena) -> impl Iterator<Item = &ValueProtocol> {
+        arena
+            .entry_protocols
+            .iter()
+            .filter_map(|(_, entry)| match entry {
+                | EntryProtocol::Continuation(protocol) => Some(protocol),
+                | EntryProtocol::Closure(_) => None,
+            })
+            .chain(arena.label_protocols.iter().filter_map(|(_, stack)| match stack {
+                | StackProtocol::Argument(value, rest) if **rest == StackProtocol::Unknown => {
+                    Some(value.as_ref())
+                }
+                | _ => None,
+            }))
+    }
+
     fn item_jump(arena: &SpsLowInnerArena) -> (CompuId, StackId) {
         arena
             .compus
@@ -143,8 +161,8 @@ fn instantiated_recursive_interfaces_survive_entries_and_returned_thunks() {
         );
     }
     assert!(
-        arena.entry_protocols.iter().any(|(_, entry)| {
-            let EntryProtocol::Continuation(ValueProtocol::Thunk(rest)) = entry else {
+        Fixture::continuation_protocols(arena).any(|value| {
+            let ValueProtocol::Thunk(rest) = value else {
                 return false;
             };
             matches!(**rest, StackProtocol::Codata(_))
@@ -316,7 +334,6 @@ fn polymorphic_calls_choose_independent_instantiations_on_every_backend() {
 #[test]
 fn source_protocols_survive_normalization_and_closure_conversion() {
     let program = Fixture::program();
-    let entries = &program.arena().inner.entry_protocols;
     let stream = StackProtocol::Codata(Fixture::stream(&program.arena().inner));
     let (parameter, worker) = Fixture::polymorphic_worker(&program.arena().inner);
     for required in [
@@ -343,7 +360,9 @@ fn source_protocols_survive_normalization_and_closure_conversion() {
             | EntryProtocol::Closure(stack) => {
                 Fixture::callable_protocols(&program.arena().inner).any(|entry| entry == stack)
             }
-            | EntryProtocol::Continuation(_) => entries.iter().any(|(_, entry)| entry == &required),
+            | EntryProtocol::Continuation(value) => {
+                Fixture::continuation_protocols(&program.arena().inner).any(|entry| entry == value)
+            }
         };
         assert!(found, "missing {required}");
     }

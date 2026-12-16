@@ -1,0 +1,15 @@
+-- Baseline loop: primitive `int/eq` receives the two branch thunks directly.
+--
+-- Sums 1..1000 and exits 0 if the total is 500500. Compare with `loop-bool.zy`.
+param (/process; builtin) : @(import("../../std/builtin.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let fix loop (i : Int) (acc : Int) : OS =
+  ! numeric/int/eq OS i 0
+    { ! numeric/int/eq OS acc 500500 { ! process/exit 0 } { ! process/exit 1 } }
+    {
+      do i' <- ! numeric/int/sub i 1;
+      do acc' <- ! numeric/int/add acc i;
+      ! loop i' acc'
+    }
+in
+! loop 1000 0

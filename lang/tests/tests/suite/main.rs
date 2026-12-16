@@ -9,6 +9,7 @@ mod cbn;
 mod cbv;
 mod cbv_decisions;
 mod cbv_sources;
+mod closure_elimination;
 mod constructor_fallthrough;
 mod core;
 mod delimcc;

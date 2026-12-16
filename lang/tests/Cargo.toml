@@ -23,9 +23,13 @@ walkdir = { workspace = true }
 workspace = true
 
 [dev-dependencies]
+zydeco-abi = { workspace = true }
 zydeco-surface = { workspace = true }
 libtest-mimic = { workspace = true }
 zydeco-cranelift = { workspace = true }
+object = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [[test]]
 name = "cases"

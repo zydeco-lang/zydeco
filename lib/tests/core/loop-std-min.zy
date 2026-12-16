@@ -1,0 +1,22 @@
+-- Standard-library `int/min` inside a hot loop combines boolean comparison
+-- commutation (`int/eq`, `int/lt`, `bool/if`) with a plain `Int` branch join.
+--
+-- Sums min(i, 50) for i in 1..1000 (total 48775) with zero closures, zero
+-- continuations, and zero heap allocations.
+param (/OS; builtin) : @(import("../../std/builtin.zy")) in
+let (/int; /bool; /process) = builtin |> (@(import("../../std/std.zy"))) in
+let fix loop (i : Int) (acc : Int) : OS =
+  do done <- ! int/eq i 0;
+  ! bool/if OS done
+    {
+      do ok <- ! int/eq acc 48775;
+      ! bool/if OS ok { ! process/exit 0 } { ! process/exit 1 }
+    }
+    {
+      do step <- ! int/min i 50;
+      do i' <- ! int/sub i 1;
+      do acc' <- ! int/add acc step;
+      ! loop i' acc'
+    }
+in
+! loop 1000 0

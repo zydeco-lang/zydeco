@@ -554,13 +554,26 @@ impl Normalization {
                     }),
                     output,
                 ),
-                // Never duplicate exclusive single-use closures/procedures or compound values
-                // across inlined copies; reference the outer binding.
+                | KnownValue::Closure { body, env }
+                    if inline::is_small_closure(&self.source.inner, *body) =>
+                {
+                    (
+                        Rc::new(KnownValue::SmallClosure {
+                            body: *body,
+                            env: *env,
+                            fallback: Some(output),
+                        }),
+                        output,
+                    )
+                }
+                | KnownValue::Constructor { .. } | KnownValue::Product(_) => {
+                    (Self::sanitize_nested_fact(known), output)
+                }
+                // Never duplicate exclusive single-use closures or procedures across inlined
+                // copies; reference the outer binding.
                 | KnownValue::Unknown
                 | KnownValue::Closure { .. }
-                | KnownValue::Procedure { .. }
-                | KnownValue::Product(_)
-                | KnownValue::Constructor { .. } => (Rc::default(), output),
+                | KnownValue::Procedure { .. } => (Rc::default(), output),
             };
             bindings.insert(def, EnvBinding { known: sanitized, output });
         }
@@ -573,6 +586,59 @@ impl Normalization {
             inline_depth: caller_depth + 1,
         });
         Some((target, body_env, entry_stack))
+    }
+
+    /// Retain read-only structural facts (tags, product arities, aliases, trivial values, and
+    /// non-string scalar literals) across multi-use inlining without duplicating compound values,
+    /// exclusive closures, host externals, or string literals.
+    fn sanitize_nested_fact(root: Rc<KnownValue>) -> Rc<KnownValue> {
+        enum Frame {
+            Enter(Rc<KnownValue>),
+            FinishCtor(CtorIdx),
+            FinishProduct(usize),
+        }
+        let mut work = vec![Frame::Enter(root)];
+        let mut results: Vec<Rc<KnownValue>> = Vec::new();
+        while let Some(frame) = work.pop() {
+            match frame {
+                | Frame::Enter(known) => match known.as_ref() {
+                    | KnownValue::Triv => results.push(Rc::new(KnownValue::Triv)),
+                    | KnownValue::Alias(alias) => results.push(Rc::new(KnownValue::Alias(*alias))),
+                    | KnownValue::Literal(literal) if !matches!(literal, Literal::String(_)) => {
+                        results.push(Rc::new(KnownValue::Literal(literal.clone())));
+                    }
+                    | KnownValue::Constructor { tag, payload, .. } => {
+                        work.push(Frame::FinishCtor(tag.clone()));
+                        work.push(Frame::Enter(payload.clone()));
+                    }
+                    | KnownValue::Product(fields) => {
+                        work.push(Frame::FinishProduct(fields.len()));
+                        work.extend(fields.iter().rev().cloned().map(Frame::Enter));
+                    }
+                    | KnownValue::Unknown
+                    | KnownValue::Literal(_)
+                    | KnownValue::External(_)
+                    | KnownValue::BuiltinBody(_)
+                    | KnownValue::Closure { .. }
+                    | KnownValue::SmallClosure { .. }
+                    | KnownValue::Procedure { .. } => results.push(Rc::default()),
+                },
+                | Frame::FinishCtor(tag) => {
+                    let payload = results.pop().expect("sanitized constructor payload");
+                    results.push(Rc::new(KnownValue::Constructor {
+                        tag,
+                        payload,
+                        product_payload: None,
+                    }));
+                }
+                | Frame::FinishProduct(len) => {
+                    let start = results.len() - len;
+                    let fields = results.split_off(start);
+                    results.push(Rc::new(KnownValue::Product(fields)));
+                }
+            }
+        }
+        results.pop().expect("sanitized root fact")
     }
 
     /// Split matching introductions and eliminations into bindings in value
@@ -2995,5 +3061,158 @@ mod tests {
                 .any(|(_, c)| matches!(c, Computation::Ext(CompuExt::Force(_)))),
             "alternating SmallClosure -> single-use Closure chain must stop at MAX_INLINE_DEPTH"
         );
+    }
+
+    #[test]
+    fn small_closure_captures_downgrade_small_single_use_closures_and_retain_sanitized_ctors() {
+        // Mirrors `std`'s `int/eq`: a multi-use small closure (`eq`) captures a single-use small
+        // closure (`compare`), which captures top-level `let t = +True(())` and `let f = +False(())`.
+        // Meanwhile a captured constructor carrying a string literal keeps its tag without
+        // duplicating the string literal into an inlined copy.
+        let mut fixture = Fixture::default();
+        let wrap_params = |fixture: &mut Fixture, params: &[DefId], mut tail: CompuId| {
+            for &def in params.iter().rev() {
+                let pat = fixture.build(def);
+                let amb = fixture.build(StackVar);
+                tail = fixture.build(Let { binder: Cons(pat, StackVar), bindee: amb, tail });
+            }
+            tail
+        };
+        let t_def = fixture.def("true_val");
+        let f_def = fixture.def("false_val");
+        let str_ctor_def = fixture.def("tagged_str");
+        let cmp_def = fixture.def("compare");
+        let eq_def = fixture.def("eq");
+        let a_def = fixture.def("a");
+        let b_def = fixture.def("b");
+        let done_def = fixture.def("done");
+
+        let true_ctor = CtorIdx { name: CtorName::new("+True"), idx: 1 };
+        let false_ctor = CtorIdx { name: CtorName::new("+False"), idx: 0 };
+        let t_val = {
+            let triv = fixture.build(Triv);
+            fixture.build(Ctor(true_ctor.clone(), triv))
+        };
+        let f_val = {
+            let triv = fixture.build(Triv);
+            fixture.build(Ctor(false_ctor.clone(), triv))
+        };
+        let str_ctor_val = {
+            let lit = fixture.build(Literal::String("keep".into()));
+            fixture.build(Ctor(true_ctor.clone(), lit))
+        };
+
+        let cmp_closure = {
+            let (cmp_x, cmp_y) = (fixture.def("cx"), fixture.def("cy"));
+            let (x_val, y_val) = (fixture.build(cmp_x), fixture.build(cmp_y));
+            let (t_ref, f_ref) = (fixture.build(t_def), fixture.build(f_def));
+            let (ret_t, ret_f) = (fixture.ret(t_ref), fixture.ret(f_ref));
+            let branch = fixture.build(CompareBranch {
+                operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+                operands: [x_val, y_val],
+                when_true: ret_t,
+                when_false: ret_f,
+            });
+            let amb = fixture.build(StackVar);
+            let guarded = fixture.build(Let { binder: StackVar, bindee: amb, tail: branch });
+            let body = wrap_params(&mut fixture, &[cmp_x, cmp_y], guarded);
+            fixture.build(Closure { stack: StackVar, body })
+        };
+
+        let eq_closure = {
+            let (eq_x, eq_y) = (fixture.def("ex"), fixture.def("ey"));
+            let x_val: ValueId = fixture.build(eq_x);
+            let y_val: ValueId = fixture.build(eq_y);
+            let amb: StackId = fixture.build(StackVar);
+            let s1: StackId = fixture.build(Cons(y_val, amb));
+            let s2: StackId = fixture.build(Cons(x_val, s1));
+            let cmp_ref = fixture.build(cmp_def);
+            let call = fixture.build(SForce { thunk: cmp_ref, stack: s2 });
+            let body = wrap_params(&mut fixture, &[eq_x, eq_y], call);
+            fixture.build(Closure { stack: StackVar, body })
+        };
+
+        // Multi-use consumer of `str_ctor_def`: matching `+True(s)` must NOT duplicate `"keep"`.
+        let use_str_def = fixture.def("use_str");
+        let use_str_closure = {
+            let s_def = fixture.def("s");
+            let s_pat: VPatId = fixture.build(s_def);
+            let pat = fixture.build(Ctor(true_ctor.clone(), s_pat));
+            let s_val = fixture.build(s_def);
+            let ret_s = fixture.ret(s_val);
+            let scrut = fixture.build(str_ctor_def);
+            let matched = fixture
+                .build(SCoprodMatch { scrut, arms: vec![Matcher { binder: pat, tail: ret_s }] });
+            let amb = fixture.build(StackVar);
+            let body = fixture.build(Let { binder: StackVar, bindee: amb, tail: matched });
+            fixture.build(Closure { stack: StackVar, body })
+        };
+
+        let eq_call = |fixture: &mut Fixture,
+                       lhs_def: DefId,
+                       done: DefId,
+                       on_true: CompuId,
+                       on_false: CompuId| {
+            let lhs: ValueId = fixture.build(lhs_def);
+            let zero: ValueId = fixture.build(Literal::Integer(IntegerLiteral::Int(0)));
+            let done_pat: VPatId = fixture.build(done);
+            let done_scrut = fixture.build(done);
+            let (h1, h2): (VPatId, VPatId) = (fixture.build(Hole), fixture.build(Hole));
+            let pat_t = fixture.build(Ctor(true_ctor.clone(), h1));
+            let pat_f = fixture.build(Ctor(false_ctor.clone(), h2));
+            let matched = fixture.build(SCoprodMatch {
+                scrut: done_scrut,
+                arms: vec![
+                    Matcher { binder: pat_t, tail: on_true },
+                    Matcher { binder: pat_f, tail: on_false },
+                ],
+            });
+            let amb = fixture.build(StackVar);
+            let kont_body = fixture.build(Let { binder: StackVar, bindee: amb, tail: matched });
+            let kont = fixture.build(Kont { binder: done_pat, body: kont_body });
+            let s1: StackId = fixture.build(Cons(zero, kont));
+            let s2: StackId = fixture.build(Cons(lhs, s1));
+            let eq_ref = fixture.build(eq_def);
+            fixture.build(SForce { thunk: eq_ref, stack: s2 })
+        };
+
+        // Call `eq` twice (making `eq` a SmallClosure) with immediate matches on `done`.
+        let u1 = fixture.build(use_str_def);
+        let arm_t = fixture.force(u1);
+        let u2 = fixture.build(use_str_def);
+        let arm_f = fixture.force(u2);
+        let done2 = fixture.def("done2");
+        let second_call = eq_call(&mut fixture, b_def, done2, arm_t, arm_f);
+        let zero_ret = fixture.build(Literal::Integer(IntegerLiteral::Int(0)));
+        let fallback_f = fixture.ret(zero_ret);
+        let mut root = eq_call(&mut fixture, a_def, done_def, second_call, fallback_f);
+
+        for (def, val) in [
+            (use_str_def, use_str_closure),
+            (eq_def, eq_closure),
+            (cmp_def, cmp_closure),
+            (str_ctor_def, str_ctor_val),
+            (f_def, f_val),
+            (t_def, t_val),
+        ] {
+            let pat: VPatId = fixture.build(def);
+            root = fixture.build(Let { binder: pat, bindee: val, tail: root });
+        }
+        root = wrap_params(&mut fixture, &[a_def, b_def], root);
+
+        let normalized = fixture.normalize(root);
+        assert_unique_binders(&normalized);
+        let inner = &normalized.arena().inner;
+        let konts =
+            inner.stacks.iter().filter(|(_, s)| matches!(s, Stack::Ext(StackExt::Kont(_)))).count();
+        assert_eq!(konts, 0, "both `eq` continuations must commute away completely");
+        let strings = inner
+            .values
+            .iter()
+            .filter(|(_, v)| matches!(v, Value::Literal(Literal::String(_))))
+            .count();
+        assert_eq!(strings, 1, "string payload inside captured constructor must not duplicate");
+        let fragment = FragmentProgram::try_new(normalized, SpsScheme::BranchJoin).unwrap();
+        crate::SpsLowConverter.run(fragment).unwrap();
     }
 }

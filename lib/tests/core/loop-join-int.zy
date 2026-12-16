@@ -1,0 +1,18 @@
+-- Plain branch join inside a hot loop: `int/lt` returns an `Int` consumed by
+-- the remainder of the loop body rather than an immediately matched constructor.
+--
+-- Adds 1 for 1..49 and 2 for 50..1000 (total 1951). Localization must turn the
+-- branch-guarded continuation into a local join label with zero heap allocation.
+param (/process; builtin) : @(import("../../std/builtin.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let fix loop (i : Int) (acc : Int) : OS =
+  ! numeric/int/eq OS i 0
+    { ! numeric/int/eq OS acc 1951 { ! process/exit 0 } { ! process/exit 1 } }
+    {
+      do delta <- ! numeric/int/lt (Ret Int) i 50 { ret 1 } { ret 2 };
+      do i' <- ! numeric/int/sub i 1;
+      do acc' <- ! numeric/int/add acc delta;
+      ! loop i' acc'
+    }
+in
+! loop 1000 0

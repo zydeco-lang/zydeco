@@ -1,0 +1,21 @@
+-- Standard-library loop conditional: `std`'s `int/eq` returns `Ret Bool` and
+-- `bool/if` dispatches on it.
+--
+-- Sums 1..1000 and exits 0 if the total is 500500. Must lower identically to
+-- `loop-direct.zy` with zero closures, continuations, or intermediate `Bool`s.
+param (/OS; builtin) : @(import("../../std/builtin.zy")) in
+let (/int; /bool; /process) = builtin |> (@(import("../../std/std.zy"))) in
+let fix loop (i : Int) (acc : Int) : OS =
+  do done <- ! int/eq i 0;
+  ! bool/if OS done
+    {
+      do ok <- ! int/eq acc 500500;
+      ! bool/if OS ok { ! process/exit 0 } { ! process/exit 1 }
+    }
+    {
+      do i' <- ! int/sub i 1;
+      do acc' <- ! int/add acc i;
+      ! loop i' acc'
+    }
+in
+! loop 1000 0

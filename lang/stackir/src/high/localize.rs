@@ -29,6 +29,8 @@ use zydeco_foundation::{
     pass::CompilerPass,
 };
 
+mod branch_joins;
+
 /// Localize every eligible closure binding.
 pub struct Localizer;
 
@@ -38,7 +40,8 @@ impl CompilerPass<FragmentProgram> for Localizer {
 
     fn run(&mut self, program: FragmentProgram) -> Result<Self::Output, Self::Error> {
         let scheme = program.scheme();
-        let (mut arena, root) = program.into_program().into_parts();
+        let (mut arena, mut root) = program.into_program().into_parts();
+        root = branch_joins::localize_branch_joins(&mut arena, root, scheme);
         let eligible = Escapes::analyze(&arena.inner, root);
         let calls = Calls::collect(&arena.inner, root, &eligible);
         for (binding, procedure) in eligible.lets {

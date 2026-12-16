@@ -202,6 +202,17 @@ fn manually_commuted_false_paths_jump_to_one_shared_procedure() {
 }
 
 #[test]
+fn original_program_reaches_shared_false_target() {
+    for &scheme in SpsScheme::ALL {
+        Fixture::assert_shared_false_target(&Fixture::lower(
+            "short-circuit.zy",
+            scheme,
+            SpsPlan::Default,
+        ));
+    }
+}
+
+#[test]
 fn original_and_commuted_programs_keep_one_copy_of_each_result_body() {
     for name in Fixture::SOURCES {
         for &scheme in SpsScheme::ALL {

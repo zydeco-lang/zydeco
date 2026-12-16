@@ -770,3 +770,256 @@ fn sibling_branches_reusing_def_ids_resolve_dependencies_lexically() {
         SpsLowConverter.run(localized).unwrap();
     }
 }
+
+#[test]
+fn plain_branch_join_localizes_in_branch_join_and_full_and_preserves_protocols() {
+    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+        let mut fixture = Fixture::new();
+        let x_def = fixture.def();
+        let x_pat: VPatId = x_def.build(&mut fixture.arena, None);
+        fixture
+            .arena
+            .inner
+            .pattern_protocols
+            .insert_new(x_pat, ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int)));
+        let x_val = fixture.var(x_def);
+        let kont_body = fixture.returns(x_val);
+        let kont = Kont { binder: x_pat, body: kont_body }.build(&mut fixture.arena, None);
+
+        let v1 = Literal::Integer(IntegerLiteral::Int(1)).build(&mut fixture.arena, None);
+        let v2 = Literal::Integer(IntegerLiteral::Int(2)).build(&mut fixture.arena, None);
+        let arm1 = fixture.returns(v1);
+        let arm2 = fixture.returns(v2);
+        let operands = [0, 1]
+            .map(|v| Literal::Integer(IntegerLiteral::Int(v)).build(&mut fixture.arena, None));
+        let branch = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Lt),
+            operands,
+            when_true: arm1,
+            when_false: arm2,
+        }
+        .build(&mut fixture.arena, None);
+        let root =
+            Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut fixture.arena, None);
+
+        let program =
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+        let localized = Localizer.run(program).unwrap();
+        localized.validate().unwrap();
+        let inner = &localized.as_program().arena().inner;
+        let mut forms = Forms::default();
+        Traversal { arena: inner }.run(localized.as_program().root().into(), &mut forms);
+        assert_eq!(forms.procedures, 1, "{scheme:?}: {forms:?}");
+        assert_eq!(forms.calls, 2, "{scheme:?}: {forms:?}");
+        let low = crate::SpsLowConverter.run(localized).unwrap();
+        let low_konts = low
+            .arena()
+            .inner
+            .stacks
+            .iter()
+            .filter(|(_, s)| matches!(s, crate::low::syntax::Stack::Ext(_)))
+            .count();
+        assert_eq!(low_konts, 0, "{scheme:?}: branch join kont must not reach SPSLow");
+        assert!(
+            low.arena().inner.label_protocols.iter().any(|(_, proto)| matches!(
+                proto,
+                crate::protocol::StackProtocol::Argument(val, rest)
+                    if **val == ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int))
+                        && **rest == crate::protocol::StackProtocol::Unknown
+            )),
+            "{scheme:?}: localized join must preserve its argument protocol"
+        );
+    }
+}
+
+#[test]
+fn plain_branch_join_declines_when_an_arm_pushes_a_nested_continuation() {
+    // Regression guard: `false -> f ! (kont y -> • @ y)` captures the outer ambient stack `•`
+    // inside the nested `Kont`, so the outer `LetStack(Kont)` MUST NOT be localized as a plain join.
+    let mut fixture = Fixture::new();
+    let f_def = fixture.def();
+    let f_pat: VPatId = f_def.build(&mut fixture.arena, None);
+    let x_def = fixture.def();
+    let x_pat: VPatId = x_def.build(&mut fixture.arena, None);
+    let x_val = fixture.var(x_def);
+    let outer_kont_body = fixture.returns(x_val);
+    let outer_kont = Kont { binder: x_pat, body: outer_kont_body }.build(&mut fixture.arena, None);
+
+    let v1 = Literal::Integer(IntegerLiteral::Int(1)).build(&mut fixture.arena, None);
+    let arm_true = fixture.returns(v1);
+
+    let y_def = fixture.def();
+    let y_pat: VPatId = y_def.build(&mut fixture.arena, None);
+    let y_val = fixture.var(y_def);
+    let nested_kont_body = fixture.returns(y_val);
+    let nested_kont =
+        Kont { binder: y_pat, body: nested_kont_body }.build(&mut fixture.arena, None);
+    let arm_false = fixture.call(f_def, nested_kont);
+
+    let operands =
+        [0, 1].map(|v| Literal::Integer(IntegerLiteral::Int(v)).build(&mut fixture.arena, None));
+    let branch = CompareBranch {
+        operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+        operands,
+        when_true: arm_true,
+        when_false: arm_false,
+    }
+    .build(&mut fixture.arena, None);
+    let guarded =
+        Let { binder: StackVar, bindee: outer_kont, tail: branch }.build(&mut fixture.arena, None);
+    let amb = fixture.ambient();
+    let root = Let { binder: Cons(f_pat, StackVar), bindee: amb, tail: guarded }
+        .build(&mut fixture.arena, None);
+
+    let program =
+        FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+            .unwrap();
+    let localized = Localizer.run(program).unwrap();
+    localized.validate().unwrap();
+    let mut forms = Forms::default();
+    Traversal { arena: &localized.as_program().arena().inner }
+        .run(localized.as_program().root().into(), &mut forms);
+    assert_eq!(forms.procedures, 0, "nested-kont arm must decline plain-join localization");
+    assert_eq!(forms.calls, 0);
+    crate::SpsLowConverter.run(localized).unwrap();
+}
+
+#[test]
+fn zero_arg_branch_join_keeps_trapping_returns_and_elides_discardable_returns() {
+    for trapping in [false, true] {
+        let mut fixture = Fixture::new();
+        let hole: VPatId = Hole.build(&mut fixture.arena, None);
+        let kont_body = fixture.returns_unit();
+        let kont = Kont { binder: hole, body: kont_body }.build(&mut fixture.arena, None);
+
+        let v1 = if trapping {
+            let a = Literal::Integer(IntegerLiteral::Int(1)).build(&mut fixture.arena, None);
+            let b = Literal::Integer(IntegerLiteral::Int(0)).build(&mut fixture.arena, None);
+            Primitive {
+                operation: PrimitiveOp::Integer(IntegerType::Int, IntegerArithmetic::Div),
+                operands: [a, b],
+            }
+            .build(&mut fixture.arena, None)
+        } else {
+            Triv.build(&mut fixture.arena, None)
+        };
+        let v2 = Triv.build(&mut fixture.arena, None);
+        let arm1 = fixture.returns(v1);
+        let arm2 = fixture.returns(v2);
+        let operands = [0, 1]
+            .map(|v| Literal::Integer(IntegerLiteral::Int(v)).build(&mut fixture.arena, None));
+        let branch = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+            operands,
+            when_true: arm1,
+            when_false: arm2,
+        }
+        .build(&mut fixture.arena, None);
+        let root =
+            Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut fixture.arena, None);
+
+        let program =
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+                .unwrap();
+        let localized = Localizer.run(program).unwrap();
+        localized.validate().unwrap();
+        let inner = &localized.as_program().arena().inner;
+        let has_let_arg = inner.compus.iter().any(|(_, c)| matches!(c, Computation::LetArg(_)));
+        assert_eq!(
+            has_let_arg, trapping,
+            "trapping={trapping}: trapping return must remain 1-arg while discardable drops arg"
+        );
+        crate::SpsLowConverter.run(localized).unwrap();
+    }
+}
+
+#[test]
+fn case_of_join_resolves_let_bound_nullary_ctors_and_respects_capture_budget() {
+    let true_ctor = CtorIdx { name: CtorName::new("+True"), idx: 1 };
+    let false_ctor = CtorIdx { name: CtorName::new("+False"), idx: 0 };
+
+    for over_budget in [false, true] {
+        let mut fixture = Fixture::new();
+        let t_def = fixture.def();
+        let f_def = fixture.def();
+        let z_def = fixture.def();
+        let unk_def = fixture.def();
+
+        let cap_count =
+            if over_budget { MAX_CROSS_CLOSURE_CAPTURES + 1 } else { MAX_CROSS_CLOSURE_CAPTURES };
+        let caps: Vec<DefId> = (0..cap_count).map(|_| fixture.def()).collect();
+        let cap_tuple = {
+            let items = caps.iter().map(|&d| fixture.var(d)).collect();
+            VCons::new(items, ProductLayout { arity: cap_count }).build(&mut fixture.arena, None)
+        };
+        let arm_true = fixture.returns(cap_tuple);
+        let arm_false = fixture.returns_unit();
+
+        let h1: VPatId = Hole.build(&mut fixture.arena, None);
+        let pat_t: VPatId = Ctor(true_ctor.clone(), h1).build(&mut fixture.arena, None);
+        let h2: VPatId = Hole.build(&mut fixture.arena, None);
+        let pat_f: VPatId = Ctor(false_ctor.clone(), h2).build(&mut fixture.arena, None);
+        let z_scrut = fixture.var(z_def);
+        let kont_match = SCoprodMatch {
+            scrut: z_scrut,
+            arms: vec![
+                Matcher { binder: pat_t, tail: arm_true },
+                Matcher { binder: pat_f, tail: arm_false },
+            ],
+        }
+        .build(&mut fixture.arena, None);
+        let amb = fixture.ambient();
+        let kont_body =
+            Let { binder: StackVar, bindee: amb, tail: kont_match }.build(&mut fixture.arena, None);
+        let z_pat: VPatId = z_def.build(&mut fixture.arena, None);
+        let kont = Kont { binder: z_pat, body: kont_body }.build(&mut fixture.arena, None);
+
+        // One arm returns let-bound nullary `t_def`; the other calls unknown `unk_def ! •`
+        // (creating a partial Case-of-Join with a dispatch `Kont` barrier).
+        let t_ref = fixture.var(t_def);
+        let branch_true = fixture.returns(t_ref);
+        let amb = fixture.ambient();
+        let branch_false = fixture.call(unk_def, amb);
+        let operands = [0, 1]
+            .map(|v| Literal::Integer(IntegerLiteral::Int(v)).build(&mut fixture.arena, None));
+        let branch = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+            operands,
+            when_true: branch_true,
+            when_false: branch_false,
+        }
+        .build(&mut fixture.arena, None);
+        let mut root =
+            Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut fixture.arena, None);
+        let triv = Triv.build(&mut fixture.arena, None);
+        let t_val = Ctor(true_ctor.clone(), triv).build(&mut fixture.arena, None);
+        let triv = Triv.build(&mut fixture.arena, None);
+        let f_val = Ctor(false_ctor.clone(), triv).build(&mut fixture.arena, None);
+        root = fixture.bind(f_def, f_val, root);
+        root = fixture.bind(t_def, t_val, root);
+        for &cap in caps.iter().rev() {
+            let unit = Triv.build(&mut fixture.arena, None);
+            root = fixture.bind(cap, unit, root);
+        }
+        let unk_pat: VPatId = unk_def.build(&mut fixture.arena, None);
+        let amb = fixture.ambient();
+        root = Let { binder: Cons(unk_pat, StackVar), bindee: amb, tail: root }
+            .build(&mut fixture.arena, None);
+
+        let program =
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+                .unwrap();
+        let localized = Localizer.run(program).unwrap();
+        localized.validate().unwrap();
+        let mut forms = Forms::default();
+        Traversal { arena: &localized.as_program().arena().inner }
+            .run(localized.as_program().root().into(), &mut forms);
+        if over_budget {
+            assert_eq!(forms.procedures, 0, "over-budget partial Case-of-Join must decline");
+        } else {
+            assert_eq!(forms.procedures, 1, "in-budget partial Case-of-Join must factor hit arm");
+            assert_eq!(forms.calls, 2, "both direct arm and dispatch kont jump to join_arm");
+        }
+        crate::SpsLowConverter.run(localized).unwrap();
+    }
+}

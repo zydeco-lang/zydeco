@@ -1,0 +1,28 @@
+-- Non-short-circuiting standard-library bounds check combining `int/lt`,
+-- `int/gt`, `bool/or`, `bool/if`, and `int/eq` inside a hot loop.
+--
+-- Sums 1..1000 (total 500500), exercising nested plain branch joins and
+-- Case-of-Join inline direct-return dispatch with zero heap allocations.
+param (/OS; builtin) : @(import("../../std/builtin.zy")) in
+let (/int; /bool; /process) = builtin |> (@(import("../../std/std.zy"))) in
+let fix loop (i : Int) (acc : Int) : OS =
+  do neg <- ! int/lt i 0;
+  do big <- ! int/gt i 1000;
+  do out_of_bounds <- ! bool/or neg big;
+  ! bool/if OS out_of_bounds
+    { ! process/exit 2 }
+    {
+      do done <- ! int/eq i 0;
+      ! bool/if OS done
+        {
+          do ok <- ! int/eq acc 500500;
+          ! bool/if OS ok { ! process/exit 0 } { ! process/exit 1 }
+        }
+        {
+          do i' <- ! int/sub i 1;
+          do acc' <- ! int/add acc i;
+          ! loop i' acc'
+        }
+    }
+in
+! loop 1000 0

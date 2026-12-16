@@ -3058,9 +3058,13 @@ name = "zydeco-tests"
 version = "0.3.0"
 dependencies = [
  "libtest-mimic",
+ "object 0.40.0",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "walkdir",
+ "zydeco-abi",
  "zydeco-cli",
  "zydeco-cranelift",
  "zydeco-host",
