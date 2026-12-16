@@ -23,7 +23,7 @@ const wasi = new WASI({ version: 'preview1', args: process.argv.slice(1), env: p
 const bytes = fs.readFileSync(process.argv[1]);\n\
 WebAssembly.compile(bytes)\n\
   .then((module) => WebAssembly.instantiate(module, wasi.getImportObject()))\n\
-  .then((instance) => wasi.start(instance))\n\
+  .then((instance) => { process.exitCode = wasi.start(instance); })\n\
   .catch((error) => { process.stderr.write(`${error?.stack ?? error}\\n`); process.exit(1); });";
 
 /// WebAssembly WASI runtime selected for executing standalone `.sps.wasm` binaries.
@@ -377,4 +377,62 @@ pub enum ExecutionError {
     Start { program: PathBuf, source: std::io::Error },
     #[error("WebAssembly host `{}` failed ({status}): {stderr}", program.display())]
     Host { program: PathBuf, status: std::process::ExitStatus, stderr: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_wasi_fallback_propagates_exit_codes_and_runtime_failures() {
+        let explicit_node = std::env::var_os("NODE");
+        let node = PathBuf::from(explicit_node.clone().unwrap_or_else(|| "node".into()));
+        if verify_runtime(&node).is_err() {
+            assert!(explicit_node.is_none(), "configured NODE runtime `{}` failed", node.display());
+            WasmRunner::discover().expect("either wasmtime or node must be available");
+            return;
+        }
+
+        let runner = WasmRunner::NodeWasi(node);
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let builtin = workspace.join("lib/std/builtin.zy");
+        let runtime_dir = workspace.join("runtime");
+
+        for (label, body, expected_code, expected_stderr) in [
+            ("zero", "! process/exit 0", 0, None),
+            ("nonzero", "! process/exit 7", 7, None),
+            (
+                "failure",
+                "@[partial] let 0 = 1 in ! process/exit 0",
+                1,
+                Some("pattern match failed"),
+            ),
+        ] {
+            let source = directory.path().join(format!("{label}.zy"));
+            std::fs::write(
+                &source,
+                format!(
+                    "param (/OS; /process) : @(import({:?})) in {body}\n",
+                    builtin.to_str().unwrap()
+                ),
+            )
+            .unwrap();
+            let backend = CommandCompiler::default().lower(&source).unwrap();
+            let object = backend.emit_wasm_sps().unwrap();
+            let options = BuildOptions::host(
+                directory.path().join(format!("build_{label}")),
+                runtime_dir.clone(),
+            )
+            .unwrap();
+            let artifact = options.link_wasm("program", &object).unwrap();
+            let output = runner.command(artifact.path()).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(expected_code), "{label}: {stderr}");
+            match expected_stderr {
+                | Some(expected) => assert!(stderr.contains(expected), "{label}: {stderr}"),
+                | None => assert!(stderr.is_empty(), "{label}: {stderr}"),
+            }
+        }
+    }
 }
