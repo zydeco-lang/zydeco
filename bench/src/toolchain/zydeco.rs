@@ -134,7 +134,10 @@ impl ZydecoToolchain {
         for (id, value) in arena.values.iter() {
             let is_box_candidate =
                 matches!(value, Value::VCons(_) | Value::Ext(ValueExt::ClosurePackage(_)));
-            if unboxing.values.contains(id) {
+            let is_unboxed = unboxing.values.contains(id)
+                || unboxing.continuation_values.contains(id)
+                || unboxing.inline_ctor_payloads.contains(id);
+            if is_unboxed {
                 if is_box_candidate {
                     eliminated_cells += 1;
                 }

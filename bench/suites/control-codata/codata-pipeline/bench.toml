@@ -1,0 +1,36 @@
+[workload]
+id = "control-codata/codata-pipeline"
+tier = "control-codata"
+summary = "Ten-stage compositional pull-codata stream pipeline with stateful scan and dual expansion"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["400"]
+expected_stdout = "140113421\n"
+
+[scales.standard]
+args = ["400000"]
+expected_stdout = "202605513891\n"
+
+[scales.large]
+args = ["3000000"]
+expected_stdout = "1677179797422\n"
+
+[[implementations]]
+name = "zydeco-codata"
+language = "zydeco"
+source = "codata.zy"
+role = "canonical"
+
+[[implementations]]
+name = "ocaml"
+language = "ocaml"
+source = "main.ml"
+role = "canonical"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "Rust iterator chain over i64"

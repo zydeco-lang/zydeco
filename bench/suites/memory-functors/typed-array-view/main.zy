@@ -1,0 +1,127 @@
+param (/Addr; /memory_ops; /args; /stdio; /process; /OS; /Int; /Int64) : @(import(
+  "../../../../lib/std/builtin.zy"
+)) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let int64 = numeric/int64 in
+let string = text/string in
+let memory_builtin : @(import("../../../../lib/std/builtin/memory.zy")) = (= Addr, memory_ops) in
+begin
+  let (
+    /Uninit;
+    /Init;
+    /Ptr;
+    /arrays;
+    /records;
+    /headers;
+    /views;
+    /fixed;
+    /allocation;
+    /pointer
+  )
+  =
+    memory_builtin |> (@(import("../../../../lib/std/memory/package.zy")))
+  in
+  let (= Plan, = Layout, layout) = fixed in
+  let (/Fault) = @(import("../../../../lib/std/memory/fault.zy")) in
+  let fail = { ! process/exit 41 } in
+  let no = { fn (_ : Fault) => ! fail } in
+  match layout/int
+  | +Left(_) => ! fail
+  | +Right(len_plan) =>
+    let (#L = Length, length) = layout/realize Int len_plan in
+    match layout/int64
+    | +Left(_) => ! fail
+    | +Right(elem_plan) =>
+      let (#L = Element, element) = layout/realize Int64 elem_plan in
+      match arrays/make Element element/storage 64 16
+      | +Left(_) => ! fail
+      | +Right(array) =>
+        let (/L = Array; /storage = array_storage; /elements) = array in
+        match records/product Length Array length/storage array_storage
+        | +Left(_) => ! fail
+        | +Right(record) =>
+          let (/L; /storage = object_storage; /states; /left; /right) = record in
+          let forms = headers/from_fields L Length Array Int length/codec left/path right/path in
+          let (/H; /unsafe = inline) = forms/inline in
+          let checked = views/bounded Array Init (H Init) 64 (inline/open Init) in
+          ! args/at OS 0 { ! process/exit 2 } {
+            fn raw =>
+              ! string/parse_int OS raw { ! process/exit 2 } {
+                fn n =>
+                  ! (allocation/reserve L Unit allocation/static_heap () object_storage) OS no {
+                    fn vacant =>
+                      let base = pointer/unsafe/address L Uninit vacant in
+                      ! (left/init Int length/codec Uninit (states/empty vacant) 64) OS {
+                        fn building =>
+                          do destination <- ! (right/project Uninit Init building);
+                          ! elements/init_each OS destination {
+                            fn idx slot _ yes =>
+                              do seed <- ! int/add idx 1;
+                              do seed64 <- ! int64/from_int seed;
+                              ! (element/codec/init slot seed64) OS yes
+                          } { fn _ _ => ! fail } {
+                            fn initialized =>
+                              let completed = right/replace Uninit Init Init building initialized in
+                              let live = states/finish completed in
+                              let base_live = pointer/unsafe/address L Init live in
+                              let fix run_loop (iter : Int) (acc : Int64) : OS =
+                                ! int/eq OS iter n {
+                                  let vacant_release = pointer/unsafe/from_address L Uninit base in
+                                  ! (
+                                    allocation/unsafe/release L Unit allocation/static_heap ()
+                                      object_storage
+                                      vacant_release
+                                  ) OS no {
+                                    do rendered <- ! int64/to_string acc;
+                                    ! stdio/write_line rendered { ! process/exit 0 }
+                                  }
+                                } {
+                                  ! (checked (inline/from_address Init base_live)) OS no {
+                                    fn (payload, count) =>
+                                      do idx0 <- ! int/mod iter count;
+                                      do p7 <- ! int/mul iter 7;
+                                      do p7_3 <- ! int/add p7 3;
+                                      do idx1 <- ! int/mod p7_3 count;
+                                      ! elements/at Init OS payload idx0 no {
+                                        fn slot0 =>
+                                          ! elements/at Init OS payload idx1 no {
+                                            fn slot1 =>
+                                              ! (element/codec/read slot0) OS {
+                                                fn v0 =>
+                                                  ! (element/codec/read slot1) OS {
+                                                    fn v1 =>
+                                                      do mul <- ! int64/mul acc (
+                                                        6364136223846793005 : Int64
+                                                      );
+                                                      do s0 <- ! int64/add mul v0;
+                                                      do next_acc <- ! int64/add s0 v1;
+                                                      let slot0_uninit =
+                                                        pointer/unsafe/from_address Element Uninit (
+                                                          pointer/unsafe/address Element Init slot0
+                                                        )
+                                                      in
+                                                      ! (element/codec/init slot0_uninit next_acc)
+                                                        OS {
+                                                        fn _ =>
+                                                          do next_iter <- ! int/add iter 1;
+                                                          ! run_loop next_iter next_acc
+                                                      }
+                                                  }
+                                              }
+                                          }
+                                      }
+                                  }
+                                }
+                              in
+                              ! run_loop 0 (1 : Int64)
+                          }
+                      }
+                  }
+              }
+          }
+        end
+      end
+    end
+  end
+end

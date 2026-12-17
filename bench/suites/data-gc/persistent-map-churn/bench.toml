@@ -1,0 +1,36 @@
+[workload]
+id = "data-gc/persistent-map-churn"
+tier = "data-gc"
+summary = "Large retained persistent AVL map with high-frequency Option-returning lookups and periodic persistent updates"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["500"]
+expected_stdout = "2846\n"
+
+[scales.standard]
+args = ["120000"]
+expected_stdout = "14293976008\n"
+
+[scales.large]
+args = ["300000"]
+expected_stdout = "220303018256\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "ocaml"
+language = "ocaml"
+source = "main.ml"
+role = "canonical"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "Rust persistent Rc<Node> tree"

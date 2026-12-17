@@ -1,0 +1,30 @@
+[workload]
+id = "memory-functors/typed-array-view"
+tier = "memory-functors"
+summary = "Checked lib/std/memory header-array bounded view and Int64 codec accumulation loop"
+numeric_contract = "boxed-int64"
+
+[scales.smoke]
+args = ["200"]
+expected_stdout = "858536916944039916\n"
+
+[scales.standard]
+args = ["300000"]
+expected_stdout = "1055943299782491268\n"
+
+[scales.large]
+args = ["1500000"]
+expected_stdout = "1010615862539994012\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "cc"
+language = "c"
+source = "main.c"
+role = "reference-ceiling"
+numeric_note = "C11 uint64_t checked header-array loop"

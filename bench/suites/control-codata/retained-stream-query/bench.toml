@@ -1,0 +1,36 @@
+[workload]
+id = "control-codata/retained-stream-query"
+tier = "control-codata"
+summary = "Sixteen-stage compositional pull-codata stream pipeline executed over a live retained persistent tree index"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["64", "300"]
+expected_stdout = "157329978\n"
+
+[scales.standard]
+args = ["32768", "200000"]
+expected_stdout = "154125630522\n"
+
+[scales.large]
+args = ["196608", "1500000"]
+expected_stdout = "1288714104472\n"
+
+[[implementations]]
+name = "zydeco-codata"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "ocaml"
+language = "ocaml"
+source = "main.ml"
+role = "canonical"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "Rust Box binary tree with fused iterator chain over i64"

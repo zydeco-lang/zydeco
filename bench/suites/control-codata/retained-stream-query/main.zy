@@ -1,0 +1,323 @@
+param (/OS; /args; /stdio; /process) : @(import("../../../../lib/std/builtin.zy")) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let string = text/string in
+begin
+  def Tree : VType =
+    data
+    | +Leaf : Unit
+    | +Node : Int * Int * Tree * Tree
+    end
+  that
+  def OptInt : VType =
+    data
+    | +None : Unit
+    | +Some : Int
+    end
+  that
+  def Step : VType =
+    data
+    | +Done : Unit
+    | +Yield : Int * Thk Stream
+    end
+  that
+  def Stream : CType =
+    codata
+    | .next : Ret Step
+    end
+  that
+  def fix build_tree (lo : Int) (hi : Int) : Ret Tree =
+    ! int/gt (Ret Tree) lo hi { ret +Leaf() } {
+      do sum <- ! int/add lo hi;
+      do mid <- ! int/div sum 2;
+      do p <- ! int/mul mid 40503;
+      do s <- ! int/add p 7;
+      do entry <- ! int/mod s 1048576;
+      do left_hi <- ! int/sub mid 1;
+      do right_lo <- ! int/add mid 1;
+      do left <- ! build_tree lo left_hi;
+      do right <- ! build_tree right_lo hi;
+      ret +Node(mid, entry, left, right)
+    }
+  that
+  def fix lookup_opt (t : Tree) (key : Int) : Ret OptInt =
+    match t
+    | +Leaf() => ret +None()
+    | +Node(k, v, l, r) =>
+      ! int/eq (Ret OptInt) key k { ret +Some(v) } {
+        ! int/lt (Ret OptInt) key k { ! lookup_opt l key } { ! lookup_opt r key }
+      }
+    end
+  that
+  def fix range_stream (cur : Int) (limit : Int) : Stream =
+    comatch
+    | .next =>
+      ! int/gt (Ret Step) cur limit { ret +Done() } {
+        do next_cur <- ! int/add cur 1;
+        ret +Yield(cur, { ! range_stream next_cur limit })
+      }
+    end
+  that
+  def fix map_linear (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do p <- ! int/mul x 5;
+        do y <- ! int/add p 3;
+        ret +Yield(y, { ! map_linear rest })
+      end
+    end
+  that
+  def fix filter_non_mult3 (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do rem <- ! int/mod x 3;
+        ! int/eq (Ret Step) rem 0
+          { ! filter_non_mult3 rest .next }
+          { ret +Yield(x, { ! filter_non_mult3 rest }) }
+      end
+    end
+  that
+  def fix stutter_expand (mode : Int) (saved : Int) (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      ! int/eq (Ret Step) mode 0 {
+        do step <- ! src .next;
+        match step
+        | +Done() => ret +Done()
+        | +Yield(x, rest) =>
+          do second <- ! int/add x 11;
+          ret +Yield(x, { ! stutter_expand 1 second rest })
+        end
+      } {
+        ret +Yield(saved, { ! stutter_expand 0 0 src })
+      }
+    end
+  that
+  def fix map_affine (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do p <- ! int/mul x 7;
+        do shifted <- ! int/add p 19;
+        do wrapped <- ! int/mod shifted 2097152;
+        ret +Yield(wrapped, { ! map_affine rest })
+      end
+    end
+  that
+  def fix filter_non_mult5 (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do rem <- ! int/mod x 5;
+        ! int/eq (Ret Step) rem 0
+          { ! filter_non_mult5 rest .next }
+          { ret +Yield(x, { ! filter_non_mult5 rest }) }
+      end
+    end
+  that
+  def fix scan_mix (run : Int) (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do acc <- ! int/add run x;
+        do next_run <- ! int/mod acc 1048576;
+        ret +Yield(next_run, { ! scan_mix next_run rest })
+      end
+    end
+  that
+  def fix duplicate_shifted (mode : Int) (saved : Int) (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      ! int/eq (Ret Step) mode 0 {
+        do step <- ! src .next;
+        match step
+        | +Done() => ret +Done()
+        | +Yield(x, rest) =>
+          do s <- ! int/add x 262143;
+          do second <- ! int/mod s 1048576;
+          ret +Yield(x, { ! duplicate_shifted 1 second rest })
+        end
+      } {
+        ret +Yield(saved, { ! duplicate_shifted 0 0 src })
+      }
+    end
+  that
+  def fix map_linear2 (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do p <- ! int/mul x 13;
+        do shifted <- ! int/add p 29;
+        do wrapped <- ! int/mod shifted 2097152;
+        ret +Yield(wrapped, { ! map_linear2 rest })
+      end
+    end
+  that
+  def fix filter_non_mult4 (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do rem <- ! int/mod x 4;
+        ! int/eq (Ret Step) rem 0
+          { ! filter_non_mult4 rest .next }
+          { ret +Yield(x, { ! filter_non_mult4 rest }) }
+      end
+    end
+  that
+  def fix scan_step (run : Int) (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do p <- ! int/mul run 3;
+        do s1 <- ! int/add p x;
+        do s2 <- ! int/add s1 7;
+        do next_run <- ! int/mod s2 1048576;
+        ret +Yield(next_run, { ! scan_step next_run rest })
+      end
+    end
+  that
+  def fix duplicate_half (mode : Int) (saved : Int) (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      ! int/eq (Ret Step) mode 0 {
+        do step <- ! src .next;
+        match step
+        | +Done() => ret +Done()
+        | +Yield(x, rest) =>
+          do s <- ! int/add x 524287;
+          do second <- ! int/mod s 1048576;
+          ret +Yield(x, { ! duplicate_half 1 second rest })
+        end
+      } {
+        ret +Yield(saved, { ! duplicate_half 0 0 src })
+      }
+    end
+  that
+  def fix map_small (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do p <- ! int/mul x 11;
+        do shifted <- ! int/add p 5;
+        do wrapped <- ! int/mod shifted 1048576;
+        ret +Yield(wrapped, { ! map_small rest })
+      end
+    end
+  that
+  def fix map_hash (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(x, rest) =>
+        do p <- ! int/mul x 40503;
+        do shifted <- ! int/add p 17;
+        do mixed <- ! int/mod shifted 1048576;
+        ret +Yield(mixed, { ! map_hash rest })
+      end
+    end
+  that
+  def fix filter_odd (src : Thk Stream) : Stream =
+    comatch
+    | .next =>
+      do step <- ! src .next;
+      match step
+      | +Done() => ret +Done()
+      | +Yield(y, rest) =>
+        do rem <- ! int/mod y 2;
+        ! int/eq (Ret Step) rem 0
+          { ! filter_odd rest .next }
+          { ret +Yield(y, { ! filter_odd rest }) }
+      end
+    end
+  that
+  def fix fold_sum (src : Thk Stream) (acc : Int) : Ret Int =
+    do step <- ! src .next;
+    match step
+    | +Done() => ret acc
+    | +Yield(v, rest) =>
+      do next_acc <- ! int/add acc v;
+      ! fold_sum rest next_acc
+    end
+  that
+  def fix query_loop (t : Tree) (tree_sz : Int) (ss : Int) (j : Int) (qacc : Int) : Ret Int =
+    ! int/eq (Ret Int) j 64 { ret qacc } {
+      do step <- ! int/mul j 40503;
+      do raw_key <- ! int/add ss step;
+      do key <- ! int/mod raw_key tree_sz;
+      do found <- ! lookup_opt t key;
+      do next_j <- ! int/add j 1;
+      match found
+      | +None() => ! query_loop t tree_sz ss next_j qacc
+      | +Some(v) =>
+        do next_qacc <- ! int/add qacc v;
+        ! query_loop t tree_sz ss next_j next_qacc
+      end
+    }
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw_tree =>
+      ! args/at OS 1 { ! process/exit 2 } {
+        fn raw_n =>
+          ! string/parse_int OS raw_tree { ! process/exit 2 } {
+            fn tree_sz =>
+              ! string/parse_int OS raw_n { ! process/exit 2 } {
+                fn n =>
+                  do hi <- ! int/sub tree_sz 1;
+                  do tree <- ! build_tree 0 hi;
+                  let s0 : Thk Stream = { ! range_stream 1 n } in
+                  let s1 : Thk Stream = { ! map_linear s0 } in
+                  let s2 : Thk Stream = { ! filter_non_mult3 s1 } in
+                  let s3 : Thk Stream = { ! stutter_expand 0 0 s2 } in
+                  let s4 : Thk Stream = { ! map_affine s3 } in
+                  let s5 : Thk Stream = { ! filter_non_mult5 s4 } in
+                  let s6 : Thk Stream = { ! scan_mix 0 s5 } in
+                  let s7 : Thk Stream = { ! duplicate_shifted 0 0 s6 } in
+                  let s8 : Thk Stream = { ! map_linear2 s7 } in
+                  let s9 : Thk Stream = { ! filter_non_mult4 s8 } in
+                  let s10 : Thk Stream = { ! scan_step 0 s9 } in
+                  let s11 : Thk Stream = { ! duplicate_half 0 0 s10 } in
+                  let s12 : Thk Stream = { ! map_small s11 } in
+                  let s13 : Thk Stream = { ! map_hash s12 } in
+                  let s14 : Thk Stream = { ! filter_odd s13 } in
+                  do ss <- ! fold_sum s14 0;
+                  do qsum <- ! query_loop tree tree_sz ss 0 0;
+                  do answer <- ! int/add ss qsum;
+                  ! stdio/write_int answer {
+                    ! stdio/write_line "" { ! process/exit 0 }
+                  }
+              }
+          }
+      }
+  }
+end
