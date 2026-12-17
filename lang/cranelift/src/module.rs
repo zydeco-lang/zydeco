@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use zydeco_abi::HostCallMode;
 use zydeco_machine::clif::{
     CLIF_ALLOC_SLOW_SYMBOL, CLIF_ENTRY_BEGIN_SYMBOL, CLIF_ENTRY_END_SYMBOL, CLIF_ENTRY_SYMBOL,
-    CLIF_FAIL_SYMBOL, CLIF_GROW_SPS_SYMBOL, CLIF_HOST_PREFIX, VMCTX_SPS_SP,
+    CLIF_FAIL_SYMBOL, CLIF_GROW_SPS_SYMBOL, CLIF_HOST_PREFIX, CLIF_REIFY_CTOR_PAYLOAD_SYMBOL,
+    VMCTX_SPS_SP,
 };
 use zydeco_stackir::SpsLowProgram;
 use zydeco_syntax::{ForeignSymbolName, HostOp};
@@ -42,6 +43,7 @@ pub(crate) struct DeclaredSymbols {
     pub(crate) cases: Vec<FuncId>,
     pub(crate) strings: Vec<DataId>,
     pub(crate) alloc_slow: FuncId,
+    pub(crate) reify_ctor_payload: FuncId,
     pub(crate) grow_sps: FuncId,
     pub(crate) fail: FuncId,
     pub(crate) entry_begin: Option<FuncId>,
@@ -192,6 +194,11 @@ fn declare_symbols(
         Linkage::Import,
         &simple_sig(default_cc, &[types::I64; 5], &[types::I64]),
     )?;
+    let reify_ctor_payload = module.declare_function(
+        CLIF_REIFY_CTOR_PAYLOAD_SYMBOL,
+        Linkage::Import,
+        &simple_sig(default_cc, &[types::I64; 4], &[types::I64]),
+    )?;
     let grow_sps = module.declare_function(
         CLIF_GROW_SPS_SYMBOL,
         Linkage::Import,
@@ -214,6 +221,7 @@ fn declare_symbols(
         cases,
         strings,
         alloc_slow,
+        reify_ctor_payload,
         grow_sps,
         fail,
         entry_begin,

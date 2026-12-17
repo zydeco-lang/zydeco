@@ -294,6 +294,37 @@ unsafe extern "C" fn zydeco_clif_alloc_slow(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn zydeco_clif_reify_ctor_payload(
+    vmctx: *mut ClifVmCtxHeader, ctor_ptr: Word, roots_ptr: *mut Word, roots_len: usize,
+) -> Word {
+    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
+    unsafe { instance.heap.sync_bump_ptr(instance.header.alloc_ptr) };
+    let total_words = unsafe { zydeco_host::gc::block_size_words(ctor_ptr as *const u8) };
+    debug_assert!(total_words >= 2, "inline constructor block must carry tag plus payload fields");
+    let arity = total_words - 1;
+    let mut ctor_root = ctor_ptr;
+    let stack = RootRange { start: instance.header.sps_base, end: instance.header.sps_sp };
+    let frame = if roots_len == 0 {
+        RootRange::EMPTY
+    } else {
+        RootRange { start: roots_ptr, end: unsafe { roots_ptr.add(roots_len) } }
+    };
+    let payload = unsafe {
+        instance.heap.allocate(
+            arity,
+            AllocationKind::Scanned,
+            Roots { stack, frame, slots: &mut [&raw mut ctor_root] },
+        )
+    }
+    .unwrap_or_else(|err| out_of_memory(err));
+    unsafe {
+        ptr::copy_nonoverlapping((ctor_root as *const Word).add(1), payload.cast::<Word>(), arity);
+    }
+    instance.refresh_bump_bounds();
+    payload as Word
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn zydeco_clif_grow_sps(
     vmctx: *mut ClifVmCtxHeader, current_sp: *mut Word, needed_words: usize,
 ) -> *mut Word {

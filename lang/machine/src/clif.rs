@@ -51,6 +51,7 @@ pub const ALLOC_KIND_OPAQUE: usize = AllocationKind::Opaque as usize;
 
 pub const CLIF_HOST_PREFIX: &str = "zydeco_clif_";
 pub const CLIF_ALLOC_SLOW_SYMBOL: &str = "zydeco_clif_alloc_slow";
+pub const CLIF_REIFY_CTOR_PAYLOAD_SYMBOL: &str = "zydeco_clif_reify_ctor_payload";
 pub const CLIF_GROW_SPS_SYMBOL: &str = "zydeco_clif_grow_sps";
 pub const CLIF_FAIL_SYMBOL: &str = "zydeco_clif_fail";
 pub const CLIF_ENTRY_BEGIN_SYMBOL: &str = "zydeco_clif_entry_begin";

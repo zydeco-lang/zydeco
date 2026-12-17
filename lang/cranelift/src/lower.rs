@@ -375,40 +375,46 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         self.builder.ins().jump(merge_block, &args);
     }
 
+    fn spill_live_roots(&mut self, live_vars: &[Variable]) -> (ClifValue, ClifValue) {
+        if live_vars.is_empty() {
+            return (
+                self.builder.ins().iconst(types::I64, 0),
+                self.builder.ins().iconst(types::I64, 0),
+            );
+        }
+        let needed_bytes = u32::try_from(live_vars.len() * 8).expect("GC root frame overflow");
+        let slot = match self.roots_slot {
+            | Some(slot) => {
+                if self.builder.func.sized_stack_slots[slot].size < needed_bytes {
+                    self.builder.func.sized_stack_slots[slot].size = needed_bytes;
+                }
+                slot
+            }
+            | None => {
+                let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    needed_bytes,
+                    3,
+                ));
+                self.roots_slot = Some(slot);
+                slot
+            }
+        };
+        let ptr = self.builder.ins().stack_addr(types::I64, slot, 0);
+        for (idx, &var) in live_vars.iter().enumerate() {
+            let val = self.builder.use_var(var);
+            self.builder.ins().store(MemFlagsData::trusted(), val, ptr, (idx * 8) as i32);
+        }
+        let len = self.builder.ins().iconst(types::I64, live_vars.len() as i64);
+        (ptr, len)
+    }
+
     fn emit_alloc_slow(
         &mut self, slow_block: ClifBlock, merge_block: ClifBlock, kind: usize, size_words: usize,
         live_vars: &[Variable],
     ) {
         self.builder.switch_to_block(slow_block);
-        let (roots_ptr, roots_len) = if live_vars.is_empty() {
-            (self.builder.ins().iconst(types::I64, 0), self.builder.ins().iconst(types::I64, 0))
-        } else {
-            let needed_bytes = u32::try_from(live_vars.len() * 8).expect("GC root frame overflow");
-            let slot = match self.roots_slot {
-                | Some(slot) => {
-                    if self.builder.func.sized_stack_slots[slot].size < needed_bytes {
-                        self.builder.func.sized_stack_slots[slot].size = needed_bytes;
-                    }
-                    slot
-                }
-                | None => {
-                    let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot,
-                        needed_bytes,
-                        3,
-                    ));
-                    self.roots_slot = Some(slot);
-                    slot
-                }
-            };
-            let ptr = self.builder.ins().stack_addr(types::I64, slot, 0);
-            for (idx, &var) in live_vars.iter().enumerate() {
-                let val = self.builder.use_var(var);
-                self.builder.ins().store(MemFlagsData::trusted(), val, ptr, (idx * 8) as i32);
-            }
-            let len = self.builder.ins().iconst(types::I64, live_vars.len() as i64);
-            (ptr, len)
-        };
+        let (roots_ptr, roots_len) = self.spill_live_roots(live_vars);
 
         let sp = self.current_sp();
         self.builder.ins().store(MemFlagsData::trusted(), sp, self.vmctx, VMCTX_SPS_SP);
@@ -462,6 +468,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 }
                 | Computation::ProductMatch(sps::SProductMatch { scrut, binder, body }) => {
                     let value = self.emit_value(scrut)?;
+                    self.current_compu = body;
                     self.bind_pattern(binder, value)?;
                     id = body;
                 }
@@ -474,6 +481,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                             self.bind_raw_var(def, ty, raw);
                         } else {
                             let value = self.emit_value(bindee)?;
+                            self.current_compu = tail;
                             self.bind_pattern(binder, value)?;
                         }
                     }
@@ -489,6 +497,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                     tail,
                 }) => {
                     let word = self.eval_let_arg(bindee)?;
+                    self.current_compu = tail;
                     self.bind_pattern(binder, EvalValue::Word(word))?;
                     id = tail;
                 }
@@ -517,11 +526,12 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
     fn emit_compu_ext(&mut self, ext: sps::CompuExt) -> Result<(), EmitError> {
         match ext {
             | sps::CompuExt::OpenClosure(sps::OpenClosure { package, environment, code, body }) => {
-                self.emit_open_closure(package, environment, code)?;
+                self.emit_open_closure(package, environment, code, body)?;
                 self.emit_compu(body)
             }
             | sps::CompuExt::OpenContinuation(sps::OpenContinuation { package, code, body }) => {
                 let code_word = self.eval_open_continuation(package)?;
+                self.current_compu = body;
                 self.bind_pattern(code, EvalValue::Word(code_word))?;
                 self.emit_compu(body)
             }
@@ -532,7 +542,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
     }
 
     fn emit_open_closure(
-        &mut self, package: ValueId, environment: VPatId, code: VPatId,
+        &mut self, package: ValueId, environment: VPatId, code: VPatId, body: CompuId,
     ) -> Result<(), EmitError> {
         if let Value::Var(def) = self.arena.inner.values[&package]
             && self.plan.unboxing.unboxed_vars.contains_key(def)
@@ -540,8 +550,9 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             let vars = self.def_vars.get(&def).ok_or(EmitError::MissingVariable(def))?.clone();
             let env_word = self.builder.use_var(vars[0]);
             let code_word = self.builder.use_var(vars[1]);
-            self.bind_pattern(environment, EvalValue::Word(env_word))?;
+            self.current_compu = body;
             self.bind_pattern(code, EvalValue::Word(code_word))?;
+            self.bind_pattern(environment, EvalValue::Word(env_word))?;
             return Ok(());
         }
         if self.plan.unboxing.values.contains(package)
@@ -564,8 +575,9 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 | EvalValue::Word(_) => EvalValue::Word(reloaded[0]),
                 | EvalValue::Unboxed(_) => EvalValue::Unboxed(reloaded),
             };
-            self.bind_pattern(environment, env_reloaded)?;
+            self.current_compu = body;
             self.bind_pattern(code, EvalValue::Word(code_word))?;
+            self.bind_pattern(environment, env_reloaded)?;
             return Ok(());
         }
         let pkg = self.emit_word(package)?;
@@ -581,8 +593,9 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             pkg,
             ClosureField::Code.offset() as i32,
         );
-        self.bind_pattern(environment, EvalValue::Word(env_word))?;
+        self.current_compu = body;
         self.bind_pattern(code, EvalValue::Word(code_word))?;
+        self.bind_pattern(environment, EvalValue::Word(env_word))?;
         Ok(())
     }
 
@@ -660,17 +673,37 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
 
     fn bind_peeled_params(
         &mut self, patterns: &[VPatId], peeled_tys: &[Option<ScalarType>], values: &[ClifValue],
+        inner_body: CompuId,
     ) -> Result<(), EmitError> {
-        for ((&pat, &ty_opt), &arg_val) in patterns.iter().zip(peeled_tys).zip(values) {
+        self.current_compu = inner_body;
+        let has_ctor = patterns.iter().any(|&pat| self.pattern_contains_ctor(pat));
+        let temp_base = self.temp_vars.len();
+        let rooted: Vec<Option<Variable>> = if has_ctor {
+            peeled_tys
+                .iter()
+                .zip(values)
+                .map(|(&ty_opt, &val)| ty_opt.is_none().then(|| self.push_temp(val)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (idx, ((&pat, &ty_opt), &arg_val)) in
+            patterns.iter().zip(peeled_tys).zip(values).enumerate()
+        {
             if let Some(ty) = ty_opt {
                 let ValuePattern::Var(def) = self.arena.inner.vpats[&pat] else {
                     unreachable!("raw scalar peeled slot must be a Var pattern");
                 };
                 self.bind_raw_var(def, ty, arg_val);
             } else {
-                self.bind_pattern(pat, EvalValue::Word(arg_val))?;
+                let word = rooted
+                    .get(idx)
+                    .and_then(|v| *v)
+                    .map_or(arg_val, |var| self.builder.use_var(var));
+                self.bind_pattern(pat, EvalValue::Word(word))?;
             }
         }
+        self.temp_vars.truncate(temp_base);
         Ok(())
     }
 
@@ -719,7 +752,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
 
         let params: Vec<ClifValue> = self.builder.block_params(label_block).to_vec();
         self.set_sp(params[0]);
-        self.bind_peeled_params(&peeled, &peeled_tys, &params[1..])?;
+        self.bind_peeled_params(&peeled, &peeled_tys, &params[1..], inner_body)?;
         if let_label.recursive {
             self.local_labels.insert(let_label.label, target);
         }
@@ -812,7 +845,12 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                     self.builder.switch_to_block(spec.block);
                     let params: Vec<ClifValue> = self.builder.block_params(spec.block).to_vec();
                     self.set_sp(params[0]);
-                    self.bind_peeled_params(&spec.pats, &spec.peeled_tys, &params[1..])?;
+                    self.bind_peeled_params(
+                        &spec.pats,
+                        &spec.peeled_tys,
+                        &params[1..],
+                        spec.inner_body,
+                    )?;
                     self.emit_compu(spec.inner_body)?;
                     progress = true;
                 }
@@ -976,11 +1014,12 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             let [sps::Matcher { binder, tail }] = arms.as_slice() else {
                 return Err(EmitError::InvalidCoprodMatch);
             };
+            self.current_compu = *tail;
             self.bind_pattern(*binder, EvalValue::Word(scrut_val))?;
             return self.emit_compu(*tail);
         }
 
-        let (raw_idx, payload_val) = self.split_ctor_word(scrut_val)?;
+        let (raw_idx, is_inline) = self.decode_ctor_tag(scrut_val);
         let fail_block = self.builder.create_block();
         self.builder.set_cold_block(fail_block);
         let saved_defined = self.save_defined_defs();
@@ -1008,13 +1047,15 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         for (arm_block, body, tail) in arm_blocks {
             self.restore_defined_defs(saved_defined.clone());
             self.builder.switch_to_block(arm_block);
-            self.bind_pattern(body, EvalValue::Word(payload_val))?;
+            self.current_compu = tail;
+            self.bind_ctor_payload(scrut_val, is_inline, body)?;
             self.emit_compu(tail)?;
         }
         Ok(())
     }
 
-    fn split_ctor_word(&mut self, scrut: ClifValue) -> Result<(ClifValue, ClifValue), EmitError> {
+    /// Decode `(raw_ctor_index, inline_bit_word)` from a constructor `Word`.
+    fn decode_ctor_tag(&mut self, scrut: ClifValue) -> (ClifValue, ClifValue) {
         let low_bit = self.builder.ins().band_imm_s(scrut, 1);
         let is_imm = self.builder.ins().icmp_imm_s(IntCC::NotEqual, low_bit, 0);
         let heap_block = self.builder.create_block();
@@ -1028,22 +1069,132 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         self.builder.switch_to_block(heap_block);
         let h_tag = self.builder.ins().load(types::I64, MemFlagsData::trusted(), scrut, 0);
         let h_idx = self.builder.ins().ushr_imm_u(h_tag, 2);
-        let h_slot1 = self.builder.ins().load(types::I64, MemFlagsData::trusted(), scrut, 8);
-        let h_inline_ptr = self.builder.ins().iadd_imm_s(scrut, 8);
-        let inline_bit =
+        let h_inline =
             self.builder.ins().band_imm_s(h_tag, RuntimeWord::HEAP_CTOR_INLINE_BIT as i64);
-        let is_inline = self.builder.ins().icmp_imm_s(IntCC::NotEqual, inline_bit, 0);
-        let h_pay = self.builder.ins().select(is_inline, h_inline_ptr, h_slot1);
-        self.builder.ins().jump(merge_block, &[BlockArg::Value(h_idx), BlockArg::Value(h_pay)]);
+        self.builder.ins().jump(merge_block, &[BlockArg::Value(h_idx), BlockArg::Value(h_inline)]);
 
         self.builder.switch_to_block(imm_block);
         let imm_idx = self.builder.ins().ushr_imm_u(scrut, 1);
-        let unit = self.builder.ins().iconst(types::I64, RuntimeWord::index(0)? as i64);
-        self.builder.ins().jump(merge_block, &[BlockArg::Value(imm_idx), BlockArg::Value(unit)]);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().jump(merge_block, &[BlockArg::Value(imm_idx), BlockArg::Value(zero)]);
 
         self.builder.switch_to_block(merge_block);
         let params = self.builder.block_params(merge_block);
-        Ok((params[0], params[1]))
+        (params[0], params[1])
+    }
+
+    /// Bind a constructor's payload without allowing an inline-constructor interior pointer
+    /// (`scrut + 8`) to escape into any variable or cross a GC safepoint.
+    fn bind_ctor_payload(
+        &mut self, scrut: ClifValue, is_inline: ClifValue, body: VPatId,
+    ) -> Result<(), EmitError> {
+        match self.arena.inner.vpats[&body].clone() {
+            | ValuePattern::Hole(_) | ValuePattern::Triv(_) => Ok(()),
+            | ValuePattern::VCons(sps::VCons { items }) => {
+                // Compute a transient base address, load every needed field immediately into SSA
+                // registers, and drop the transient base before recursing into sub-patterns.
+                let slot1 = self.builder.ins().load(types::I64, MemFlagsData::trusted(), scrut, 8);
+                let inline_base = self.builder.ins().iadd_imm_s(scrut, 8);
+                let is_inline_b = self.builder.ins().icmp_imm_s(IntCC::NotEqual, is_inline, 0);
+                let fields_base = self.builder.ins().select(is_inline_b, inline_base, slot1);
+                let loaded = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &pat)| {
+                        if matches!(
+                            self.arena.inner.vpats[&pat],
+                            ValuePattern::Hole(_) | ValuePattern::Triv(_)
+                        ) {
+                            None
+                        } else {
+                            Some(self.builder.ins().load(
+                                types::I64,
+                                MemFlagsData::trusted(),
+                                fields_base,
+                                (index * 8) as i32,
+                            ))
+                        }
+                    })
+                    .collect();
+                self.bind_words_to_patterns(items, loaded)
+            }
+            | ValuePattern::Var(_) | ValuePattern::Alias(_) | ValuePattern::Ctor(_) => {
+                let payload = self.materialize_ctor_payload(scrut, is_inline)?;
+                self.bind_pattern(body, EvalValue::Word(payload))
+            }
+        }
+    }
+
+    /// Materialize a constructor's payload as a standalone base-pointer `Word` (or immediate `Unit`
+    /// for a nullary constructor). Inline-tuple constructors copy their fields into a fresh tuple
+    /// block on a cold path so the runtime never needs GC interior-pointer support.
+    fn materialize_ctor_payload(
+        &mut self, scrut: ClifValue, is_inline: ClifValue,
+    ) -> Result<ClifValue, EmitError> {
+        let live_vars = self.live_root_variables();
+        let imm_block = self.builder.create_block();
+        let heap_block = self.builder.create_block();
+        let indirect_block = self.builder.create_block();
+        let reify_block = self.builder.create_block();
+        let merge_block = self.builder.create_block();
+        self.builder.append_block_param(merge_block, types::I64);
+        for _ in &live_vars {
+            self.builder.append_block_param(merge_block, types::I64);
+        }
+        self.builder.set_cold_block(reify_block);
+
+        let low_bit = self.builder.ins().band_imm_s(scrut, 1);
+        let is_imm = self.builder.ins().icmp_imm_s(IntCC::NotEqual, low_bit, 0);
+        self.builder.ins().brif(is_imm, imm_block, &[], heap_block, &[]);
+
+        self.builder.switch_to_block(imm_block);
+        let unit = self.builder.ins().iconst(types::I64, RuntimeWord::index(0)? as i64);
+        let mut args = Vec::with_capacity(1 + live_vars.len());
+        args.push(BlockArg::Value(unit));
+        for &var in &live_vars {
+            args.push(BlockArg::Value(self.builder.use_var(var)));
+        }
+        self.builder.ins().jump(merge_block, &args);
+
+        self.builder.switch_to_block(heap_block);
+        let is_inline_b = self.builder.ins().icmp_imm_s(IntCC::NotEqual, is_inline, 0);
+        self.builder.ins().brif(is_inline_b, reify_block, &[], indirect_block, &[]);
+
+        self.builder.switch_to_block(indirect_block);
+        let slot1 = self.builder.ins().load(types::I64, MemFlagsData::trusted(), scrut, 8);
+        let mut args = Vec::with_capacity(1 + live_vars.len());
+        args.push(BlockArg::Value(slot1));
+        for &var in &live_vars {
+            args.push(BlockArg::Value(self.builder.use_var(var)));
+        }
+        self.builder.ins().jump(merge_block, &args);
+
+        self.builder.switch_to_block(reify_block);
+        let (roots_ptr, roots_len) = self.spill_live_roots(&live_vars);
+        let sp = self.current_sp();
+        self.builder.ins().store(MemFlagsData::trusted(), sp, self.vmctx, VMCTX_SPS_SP);
+        let reify_ref = self.func_ref(self.symbols.reify_ctor_payload);
+        let call = self.builder.ins().call(reify_ref, &[self.vmctx, scrut, roots_ptr, roots_len]);
+        let payload = self.builder.inst_results(call)[0];
+        let mut args = Vec::with_capacity(1 + live_vars.len());
+        args.push(BlockArg::Value(payload));
+        for idx in 0..live_vars.len() {
+            let reloaded = self.builder.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                roots_ptr,
+                (idx * 8) as i32,
+            );
+            args.push(BlockArg::Value(reloaded));
+        }
+        self.builder.ins().jump(merge_block, &args);
+
+        self.builder.switch_to_block(merge_block);
+        let params: Vec<ClifValue> = self.builder.block_params(merge_block).to_vec();
+        for (&var, &param) in live_vars.iter().zip(&params[1..]) {
+            self.builder.def_var(var, param);
+        }
+        Ok(params[0])
     }
 
     fn emit_cocase(
@@ -1342,6 +1493,44 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         ptr
     }
 
+    fn pattern_contains_ctor(&self, pat_id: VPatId) -> bool {
+        let mut stack = vec![pat_id];
+        while let Some(id) = stack.pop() {
+            match &self.arena.inner.vpats[&id] {
+                | ValuePattern::Ctor(_) => return true,
+                | ValuePattern::Alias(sps::Alias(pats)) => stack.extend(pats.iter().copied()),
+                | ValuePattern::VCons(sps::VCons { items }) => stack.extend(items.iter().copied()),
+                | ValuePattern::Hole(_) | ValuePattern::Triv(_) | ValuePattern::Var(_) => {}
+            }
+        }
+        false
+    }
+
+    fn bind_words_to_patterns(
+        &mut self, pats: Vec<VPatId>, words: Vec<Option<ClifValue>>,
+    ) -> Result<(), EmitError> {
+        let has_ctor = pats.iter().any(|&pat| self.pattern_contains_ctor(pat));
+        if !has_ctor {
+            for (pat, word) in pats.into_iter().zip(words) {
+                if let Some(w) = word {
+                    self.bind_pattern(pat, EvalValue::Word(w))?;
+                }
+            }
+            return Ok(());
+        }
+        let temp_base = self.temp_vars.len();
+        let vars: Vec<Option<Variable>> =
+            words.into_iter().map(|w| w.map(|v| self.push_temp(v))).collect();
+        for (pat, var) in pats.into_iter().zip(vars) {
+            if let Some(var) = var {
+                let w = self.builder.use_var(var);
+                self.bind_pattern(pat, EvalValue::Word(w))?;
+            }
+        }
+        self.temp_vars.truncate(temp_base);
+        Ok(())
+    }
+
     pub(crate) fn bind_pattern(
         &mut self, pat_id: VPatId, value: EvalValue,
     ) -> Result<(), EmitError> {
@@ -1380,43 +1569,71 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 self.defined_defs.insert(def);
                 Ok(())
             }
-            | (ValuePattern::VCons(sps::VCons { items, .. }), EvalValue::Unboxed(words)) => {
+            | (ValuePattern::VCons(sps::VCons { items }), EvalValue::Unboxed(words)) => {
                 if !self.plan.unboxing.patterns.contains(pat_id) || items.len() != words.len() {
                     return Err(EmitError::InvalidUnboxingPattern(pat_id));
                 }
-                for (pat, word) in items.into_iter().zip(words) {
-                    self.bind_pattern(pat, EvalValue::Word(word))?;
-                }
-                Ok(())
+                let loaded = words.into_iter().map(Some).collect();
+                self.bind_words_to_patterns(items, loaded)
             }
             | (ValuePattern::Alias(sps::Alias(pats)), EvalValue::Unboxed(words)) => {
-                for pat in pats {
-                    self.bind_pattern(pat, EvalValue::Unboxed(words.clone()))?;
+                if !self.pattern_contains_ctor(pat_id) {
+                    for pat in pats {
+                        self.bind_pattern(pat, EvalValue::Unboxed(words.clone()))?;
+                    }
+                    return Ok(());
                 }
+                let temp_base = self.temp_vars.len();
+                let vars: Vec<Variable> = words.into_iter().map(|w| self.push_temp(w)).collect();
+                for pat in pats {
+                    let reloaded = vars.iter().map(|&v| self.builder.use_var(v)).collect();
+                    self.bind_pattern(pat, EvalValue::Unboxed(reloaded))?;
+                }
+                self.temp_vars.truncate(temp_base);
                 Ok(())
             }
             | (_, EvalValue::Unboxed(_)) => Err(EmitError::InvalidUnboxingPattern(pat_id)),
             | (ValuePattern::Alias(sps::Alias(pats)), EvalValue::Word(w)) => {
-                for pat in pats {
-                    self.bind_pattern(pat, EvalValue::Word(w))?;
+                if !self.pattern_contains_ctor(pat_id) {
+                    for pat in pats {
+                        self.bind_pattern(pat, EvalValue::Word(w))?;
+                    }
+                    return Ok(());
                 }
+                let temp_base = self.temp_vars.len();
+                let var = self.push_temp(w);
+                for pat in pats {
+                    let reloaded = self.builder.use_var(var);
+                    self.bind_pattern(pat, EvalValue::Word(reloaded))?;
+                }
+                self.temp_vars.truncate(temp_base);
                 Ok(())
             }
             | (ValuePattern::VCons(sps::VCons { items }), EvalValue::Word(w)) => {
-                for (index, pat) in items.into_iter().enumerate() {
-                    let elem = self.builder.ins().load(
-                        types::I64,
-                        MemFlagsData::trusted(),
-                        w,
-                        (index * 8) as i32,
-                    );
-                    self.bind_pattern(pat, EvalValue::Word(elem))?;
-                }
-                Ok(())
+                let loaded = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &pat)| {
+                        if matches!(
+                            self.arena.inner.vpats[&pat],
+                            ValuePattern::Hole(_) | ValuePattern::Triv(_)
+                        ) {
+                            None
+                        } else {
+                            Some(self.builder.ins().load(
+                                types::I64,
+                                MemFlagsData::trusted(),
+                                w,
+                                (index * 8) as i32,
+                            ))
+                        }
+                    })
+                    .collect();
+                self.bind_words_to_patterns(items, loaded)
             }
             | (ValuePattern::Ctor(sps::Ctor(ctor, body)), EvalValue::Word(w)) => {
                 let expected = ctor.idx as i64;
-                let (raw_idx, payload) = self.split_ctor_word(w)?;
+                let (raw_idx, is_inline) = self.decode_ctor_tag(w);
                 let ok = self.builder.ins().icmp_imm_s(IntCC::Equal, raw_idx, expected);
                 let ok_block = self.builder.create_block();
                 let fail_block = self.builder.create_block();
@@ -1427,7 +1644,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 self.emit_fail(RuntimeFailure::PatternMatch);
 
                 self.builder.switch_to_block(ok_block);
-                self.bind_pattern(body, EvalValue::Word(payload))
+                self.bind_ctor_payload(w, is_inline, body)
             }
         }
     }

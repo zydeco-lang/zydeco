@@ -71,6 +71,17 @@ impl BlockHeader {
     }
 }
 
+/// Return the payload word count of an unforwarded managed heap block.
+///
+/// # Safety
+///
+/// `payload` must point to the base payload of a live, unforwarded managed block.
+pub unsafe fn block_size_words(payload: *const u8) -> usize {
+    let header = unsafe { payload.sub(HEADER_BYTES).cast::<BlockHeader>().read() };
+    debug_assert!(header.forwarded_to().is_none());
+    header.size_words
+}
+
 #[derive(Clone, Copy)]
 struct RegionStarts {
     headers: Word,
