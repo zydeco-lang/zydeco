@@ -272,3 +272,74 @@ fn normalization_preserves_empty_and_wide_child_sequences() {
         }
     }
 }
+
+#[test]
+fn constructor_alias_payload_elides_variable_binder_over_product() {
+    let mut arena = SpsArena::default();
+    let a = arena.admin.alloc_def(VarName::new("a"));
+    let b = arena.admin.alloc_def(VarName::new("b"));
+    let pair_def = arena.admin.alloc_def(VarName::new("pair"));
+    let wrap_def = arena.admin.alloc_def(VarName::new("wrap"));
+    let y_def = arena.admin.alloc_def(VarName::new("y"));
+    let some_tag = CtorIdx { idx: 0, name: CtorName::new("+Some") };
+    let none_tag = CtorIdx { idx: 1, name: CtorName::new("+None") };
+
+    // let pair = (a, b) in let wrap = +Some(pair) in let • = • in case wrap | +None() -> • @ () | +Some(y) -> • @ y
+    let none_s = StackVar.build(&mut arena, None);
+    let none_v = Triv.build(&mut arena, None);
+    let none_tail = SReturn { stack: none_s, value: none_v }.build(&mut arena, None);
+    let none_inner = Triv.build(&mut arena, None);
+    let none_pat = Ctor(none_tag, none_inner).build(&mut arena, None);
+
+    let some_s = StackVar.build(&mut arena, None);
+    let some_y = y_def.build(&mut arena, None);
+    let some_tail = SReturn { stack: some_s, value: some_y }.build(&mut arena, None);
+    let y_pat = y_def.build(&mut arena, None);
+    let some_pat = Ctor(some_tag.clone(), y_pat).build(&mut arena, None);
+
+    let scrut = wrap_def.build(&mut arena, None);
+    let case = SCoprodMatch {
+        scrut,
+        arms: vec![
+            Matcher { binder: none_pat, tail: none_tail },
+            Matcher { binder: some_pat, tail: some_tail },
+        ],
+    }
+    .build(&mut arena, None);
+    let guard_s = StackVar.build(&mut arena, None);
+    let guarded = Let { binder: StackVar, bindee: guard_s, tail: case }.build(&mut arena, None);
+
+    let pair_use: ValueId = pair_def.build(&mut arena, None);
+    let wrap_val: ValueId = Ctor(some_tag, pair_use).build(&mut arena, None);
+    let wrap_pat: VPatId = wrap_def.build(&mut arena, None);
+    let let_wrap =
+        Let { binder: wrap_pat, bindee: wrap_val, tail: guarded }.build(&mut arena, None);
+
+    let a_use: ValueId = a.build(&mut arena, None);
+    let b_use: ValueId = b.build(&mut arena, None);
+    let pair_val: ValueId =
+        VCons::new(vec![a_use, b_use], ProductLayout { arity: 2 }).build(&mut arena, None);
+    let pair_pat: VPatId = pair_def.build(&mut arena, None);
+    let let_pair =
+        Let { binder: pair_pat, bindee: pair_val, tail: let_wrap }.build(&mut arena, None);
+
+    let b_pat = b.build(&mut arena, None);
+    let s1 = StackVar.build(&mut arena, None);
+    let arg_b =
+        Let { binder: Cons(b_pat, StackVar), bindee: s1, tail: let_pair }.build(&mut arena, None);
+    let a_pat = a.build(&mut arena, None);
+    let s0 = StackVar.build(&mut arena, None);
+    let root =
+        Let { binder: Cons(a_pat, StackVar), bindee: s0, tail: arg_b }.build(&mut arena, None);
+
+    let normalized = Fixture::normalize(&arena, root, SpsScheme::BranchJoin);
+    let inner = &normalized.arena().inner;
+    assert!(
+        !inner.compus.iter().any(|(_, c)| matches!(c, Computation::CoprodMatch(_))),
+        "known constructor wrapping a compound variable must elide CoprodMatch"
+    );
+    assert!(
+        !inner.values.iter().any(|(_, v)| matches!(v, Value::Ctor(_))),
+        "constructor wrapper allocation must be pruned"
+    );
+}

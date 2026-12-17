@@ -1023,3 +1023,457 @@ fn case_of_join_resolves_let_bound_nullary_ctors_and_respects_capture_budget() {
         crate::SpsLowConverter.run(localized).unwrap();
     }
 }
+
+#[test]
+fn case_of_join_inlines_single_hit_arms_and_factors_shared_arms_without_duplication() {
+    use crate::{SpsLowConverter, low::syntax as low};
+
+    let c_true = CtorIdx { name: CtorName::new("+True"), idx: 1 };
+    let c_false = CtorIdx { name: CtorName::new("+False"), idx: 0 };
+
+    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+        for duplicate in [false, true] {
+            let mut fixture = Fixture::new();
+            let a = fixture.def();
+            let b = fixture.def();
+
+            let s1 = fixture.ambient();
+            let m1 = ExternCall {
+                function: ExternalFunction::Host(HostOp::Builtin(BuiltinValueRole::WriteLine)),
+                stack: s1,
+            }
+            .build(&mut fixture.arena, None);
+            let s2 = fixture.ambient();
+            let m2 = ExternCall {
+                function: ExternalFunction::Host(HostOp::Builtin(BuiltinValueRole::WriteStr)),
+                stack: s2,
+            }
+            .build(&mut fixture.arena, None);
+            let t1: VPatId = Triv.build(&mut fixture.arena, None);
+            let t2: VPatId = Triv.build(&mut fixture.arena, None);
+            let pat_t: VPatId = Ctor(c_true.clone(), t1).build(&mut fixture.arena, None);
+            let pat_f: VPatId = Ctor(c_false.clone(), t2).build(&mut fixture.arena, None);
+            let b_val = fixture.var(b);
+            let mut kont_body = SCoprodMatch {
+                scrut: b_val,
+                arms: vec![
+                    Matcher { binder: pat_t, tail: m1 },
+                    Matcher { binder: pat_f, tail: m2 },
+                ],
+            }
+            .build(&mut fixture.arena, None);
+            if scheme == SpsScheme::BranchJoin {
+                let amb = fixture.ambient();
+                kont_body = Let { binder: StackVar, bindee: amb, tail: kont_body }
+                    .build(&mut fixture.arena, None);
+            }
+            let b_pat: VPatId = b.build(&mut fixture.arena, None);
+            let kont = Kont { binder: b_pat, body: kont_body }.build(&mut fixture.arena, None);
+
+            let v_t: ValueId = Triv.build(&mut fixture.arena, None);
+            let v_f: ValueId = Triv.build(&mut fixture.arena, None);
+            let true_ctor: ValueId = Ctor(c_true.clone(), v_t).build(&mut fixture.arena, None);
+            let false_ctor: ValueId =
+                Ctor(if duplicate { c_true.clone() } else { c_false.clone() }, v_f)
+                    .build(&mut fixture.arena, None);
+            let when_true = fixture.returns(true_ctor);
+            let when_false = fixture.returns(false_ctor);
+            let a_val = fixture.var(a);
+            let one: ValueId =
+                Literal::Integer(IntegerLiteral::Int(1)).build(&mut fixture.arena, None);
+            let compare = CompareBranch {
+                operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Lt),
+                operands: [a_val, one],
+                when_true,
+                when_false,
+            }
+            .build(&mut fixture.arena, None);
+            let let_kont = Let { binder: StackVar, bindee: kont, tail: compare }
+                .build(&mut fixture.arena, None);
+            let a_pat: VPatId = a.build(&mut fixture.arena, None);
+            let amb = fixture.ambient();
+            let root = Let { binder: Cons(a_pat, StackVar), bindee: amb, tail: let_kont }
+                .build(&mut fixture.arena, None);
+
+            let program =
+                FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+            let localized = Localizer.run(program).unwrap();
+            localized.validate().unwrap();
+            let mut forms = Forms::default();
+            Traversal { arena: &localized.as_program().arena().inner }
+                .run(localized.as_program().root().into(), &mut forms);
+            if duplicate {
+                assert_eq!(forms.procedures, 1, "{scheme:?}: shared arm must factor into LetProc");
+                assert_eq!(forms.calls, 2, "{scheme:?}: both arms call shared join_arm");
+            } else {
+                assert_eq!(forms.procedures, 0, "{scheme:?}: 1-hit arms must inline directly");
+                assert_eq!(forms.calls, 0, "{scheme:?}: 1-hit arms need no CallProc");
+            }
+
+            let low = SpsLowConverter.run(localized).unwrap();
+            let low_inner = &low.arena().inner;
+            let write_lines = low_inner
+                .compus
+                .iter()
+                .filter(|(_, c)| {
+                    matches!(
+                        c,
+                        low::Computation::ExternCall(low::ExternCall {
+                            function: ExternalFunction::Host(HostOp::Builtin(
+                                BuiltinValueRole::WriteLine
+                            )),
+                            ..
+                        })
+                    )
+                })
+                .count();
+            assert_eq!(write_lines, 1, "{scheme:?} duplicate={duplicate}: no code duplication");
+            assert!(
+                !low_inner.stacks.iter().any(|(_, s)| matches!(s, low::Stack::Ext(_))),
+                "{scheme:?} duplicate={duplicate}: kont must not survive"
+            );
+            assert!(
+                !low_inner
+                    .compus
+                    .iter()
+                    .any(|(_, c)| matches!(c, low::Computation::CoprodMatch(_))),
+                "{scheme:?} duplicate={duplicate}: intermediate match must not survive"
+            );
+            assert!(
+                !low_inner.values.iter().any(|(_, v)| matches!(v, low::Value::Ctor(_))),
+                "{scheme:?} duplicate={duplicate}: intermediate constructors must not survive"
+            );
+        }
+    }
+}
+
+#[test]
+fn case_of_join_hoists_inner_plain_join_without_duplicating_non_ambient_continuation() {
+    use crate::{SpsLowConverter, low::syntax as low};
+
+    let c_yes = CtorIdx { name: CtorName::new("+Yes"), idx: 0 };
+    let c_no = CtorIdx { name: CtorName::new("+No"), idx: 1 };
+
+    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+        let mut fixture = Fixture::new();
+        let a = fixture.def();
+        let flag = fixture.def();
+        let x = fixture.def();
+
+        let marker: ValueId = Literal::String("JOIN_ONCE".into()).build(&mut fixture.arena, None);
+        let x_val = fixture.var(x);
+        let pair: ValueId = VCons::new(vec![marker, x_val], ProductLayout { arity: 2 })
+            .build(&mut fixture.arena, None);
+        let join_tail = fixture.returns(pair);
+        let x_pat: VPatId = x.build(&mut fixture.arena, None);
+        let join_kont = Kont { binder: x_pat, body: join_tail }.build(&mut fixture.arena, None);
+
+        let one: ValueId = Literal::Integer(IntegerLiteral::Int(1)).build(&mut fixture.arena, None);
+        let two: ValueId = Literal::Integer(IntegerLiteral::Int(2)).build(&mut fixture.arena, None);
+        let arm_yes_tail = fixture.returns(one);
+        let arm_no_tail = fixture.returns(two);
+        let t1: VPatId = Triv.build(&mut fixture.arena, None);
+        let t2: VPatId = Triv.build(&mut fixture.arena, None);
+        let pat_yes: VPatId = Ctor(c_yes.clone(), t1).build(&mut fixture.arena, None);
+        let pat_no: VPatId = Ctor(c_no.clone(), t2).build(&mut fixture.arena, None);
+        let flag_val = fixture.var(flag);
+        let inner_match = SCoprodMatch {
+            scrut: flag_val,
+            arms: vec![
+                Matcher { binder: pat_yes, tail: arm_yes_tail },
+                Matcher { binder: pat_no, tail: arm_no_tail },
+            ],
+        }
+        .build(&mut fixture.arena, None);
+        let guarded_inner = Let { binder: StackVar, bindee: join_kont, tail: inner_match }
+            .build(&mut fixture.arena, None);
+        let flag_pat: VPatId = flag.build(&mut fixture.arena, None);
+        let outer_kont =
+            Kont { binder: flag_pat, body: guarded_inner }.build(&mut fixture.arena, None);
+
+        let t3: ValueId = Triv.build(&mut fixture.arena, None);
+        let t4: ValueId = Triv.build(&mut fixture.arena, None);
+        let yes_val: ValueId = Ctor(c_yes.clone(), t3).build(&mut fixture.arena, None);
+        let no_val: ValueId = Ctor(c_no.clone(), t4).build(&mut fixture.arena, None);
+        let when_true = fixture.returns(yes_val);
+        let when_false = fixture.returns(no_val);
+        let a_val = fixture.var(a);
+        let ten: ValueId =
+            Literal::Integer(IntegerLiteral::Int(10)).build(&mut fixture.arena, None);
+        let compare = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Lt),
+            operands: [a_val, ten],
+            when_true,
+            when_false,
+        }
+        .build(&mut fixture.arena, None);
+        let tail = Let { binder: StackVar, bindee: outer_kont, tail: compare }
+            .build(&mut fixture.arena, None);
+        let a_pat: VPatId = a.build(&mut fixture.arena, None);
+        let amb = fixture.ambient();
+        let root = Let { binder: Cons(a_pat, StackVar), bindee: amb, tail }
+            .build(&mut fixture.arena, None);
+
+        let program =
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+        let localized = Localizer.run(program).unwrap();
+        localized.validate().unwrap();
+        let low = SpsLowConverter.run(localized).unwrap();
+        let low_inner = &low.arena().inner;
+        let markers = low_inner
+            .values
+            .iter()
+            .filter(|(_, v)| matches!(v, low::Value::Literal(Literal::String(s)) if s.as_str() == "JOIN_ONCE"))
+            .count();
+        assert_eq!(markers, 1, "{scheme:?}: non-ambient continuation must not duplicate");
+        assert!(
+            !low_inner.stacks.iter().any(|(_, s)| matches!(s, low::Stack::Ext(_))),
+            "{scheme:?}: both continuations must collapse into one hoisted join label"
+        );
+        assert!(
+            !low_inner.compus.iter().any(|(_, c)| matches!(c, low::Computation::CoprodMatch(_))),
+            "{scheme:?}: intermediate flag match must disappear"
+        );
+    }
+}
+
+#[test]
+fn case_of_join_eliminates_constructors_through_straight_line_prefixes() {
+    use crate::{SpsLowConverter, low::syntax as low};
+
+    let ok_tag = CtorIdx { idx: 0, name: CtorName::new("+Ok") };
+    let err_tag = CtorIdx { idx: 1, name: CtorName::new("+Err") };
+
+    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+        for distinct in [true, false] {
+            let mut fixture = Fixture::new();
+            let x = fixture.def();
+            let tmp = fixture.def();
+            let out = fixture.def();
+            let a_def = fixture.def();
+            let b_def = fixture.def();
+
+            let a_ret_v = fixture.var(a_def);
+            let ok_tail = fixture.returns(a_ret_v);
+            let a_pat: VPatId = a_def.build(&mut fixture.arena, None);
+            let ok_pat: VPatId = Ctor(ok_tag.clone(), a_pat).build(&mut fixture.arena, None);
+
+            let b_ret_v = fixture.var(b_def);
+            let err_tail = fixture.returns(b_ret_v);
+            let b_pat: VPatId = b_def.build(&mut fixture.arena, None);
+            let err_pat: VPatId = Ctor(err_tag.clone(), b_pat).build(&mut fixture.arena, None);
+
+            let out_scrut = fixture.var(out);
+            let mut kont_body = SCoprodMatch {
+                scrut: out_scrut,
+                arms: vec![
+                    Matcher { binder: ok_pat, tail: ok_tail },
+                    Matcher { binder: err_pat, tail: err_tail },
+                ],
+            }
+            .build(&mut fixture.arena, None);
+            if scheme == SpsScheme::BranchJoin {
+                let amb = fixture.ambient();
+                kont_body = Let { binder: StackVar, bindee: amb, tail: kont_body }
+                    .build(&mut fixture.arena, None);
+            }
+            let out_pat: VPatId = out.build(&mut fixture.arena, None);
+            let kont = Kont { binder: out_pat, body: kont_body }.build(&mut fixture.arena, None);
+
+            let t_x = fixture.var(x);
+            let t_tag = if distinct { err_tag.clone() } else { ok_tag.clone() };
+            let t_ctor: ValueId = Ctor(t_tag, t_x).build(&mut fixture.arena, None);
+            let when_true = fixture.returns(t_ctor);
+
+            let f_x = fixture.var(x);
+            let f_one: ValueId =
+                Literal::Integer(IntegerLiteral::Int(1)).build(&mut fixture.arena, None);
+            let f_add: ValueId = Primitive {
+                operation: PrimitiveOp::Integer(IntegerType::Int, IntegerArithmetic::Add),
+                operands: [f_x, f_one],
+            }
+            .build(&mut fixture.arena, None);
+            let f_tmp = fixture.var(tmp);
+            let f_ctor: ValueId = Ctor(ok_tag.clone(), f_tmp).build(&mut fixture.arena, None);
+            let f_ret = fixture.returns(f_ctor);
+            let when_false = fixture.bind(tmp, f_add, f_ret);
+
+            let cmp_lhs = fixture.var(x);
+            let cmp_rhs: ValueId =
+                Literal::Integer(IntegerLiteral::Int(0)).build(&mut fixture.arena, None);
+            let cmp = CompareBranch {
+                operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+                operands: [cmp_lhs, cmp_rhs],
+                when_true,
+                when_false,
+            }
+            .build(&mut fixture.arena, None);
+            let let_stack =
+                Let { binder: StackVar, bindee: kont, tail: cmp }.build(&mut fixture.arena, None);
+            let x_pat: VPatId = x.build(&mut fixture.arena, None);
+            let arg_s = fixture.ambient();
+            let root = Let { binder: Cons(x_pat, StackVar), bindee: arg_s, tail: let_stack }
+                .build(&mut fixture.arena, None);
+
+            let program =
+                FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+            let localized = Localizer.run(program).unwrap();
+            localized.validate().unwrap();
+            let mut forms = Forms::default();
+            Traversal { arena: &localized.as_program().arena().inner }
+                .run(localized.as_program().root().into(), &mut forms);
+            if distinct {
+                assert_eq!(forms.procedures, 0, "{scheme:?}: distinct prefix arms inline directly");
+            } else {
+                assert_eq!(forms.procedures, 1, "{scheme:?}: shared prefix arm factors into proc");
+                assert_eq!(forms.calls, 2, "{scheme:?}: both arms jump to shared join_arm");
+            }
+            let low = SpsLowConverter.run(localized).unwrap();
+            let low_inner = &low.arena().inner;
+            assert!(
+                !low_inner.stacks.iter().any(|(_, s)| matches!(s, low::Stack::Ext(_))),
+                "{scheme:?} distinct={distinct}: kont must disappear"
+            );
+            assert!(
+                !low_inner.values.iter().any(|(_, v)| matches!(v, low::Value::Ctor(_))),
+                "{scheme:?} distinct={distinct}: constructor allocations must disappear"
+            );
+            assert!(
+                !low_inner
+                    .compus
+                    .iter()
+                    .any(|(_, c)| matches!(c, low::Computation::CoprodMatch(_))),
+                "{scheme:?} distinct={distinct}: intermediate match must disappear"
+            );
+        }
+    }
+}
+
+#[test]
+fn chained_case_of_join_collapses_bottom_up_and_prunes_dead_nullary_ctors() {
+    use crate::{SpsLowConverter, low::syntax as low};
+
+    let c_true = CtorIdx { name: CtorName::new("+True"), idx: 1 };
+    let c_false = CtorIdx { name: CtorName::new("+False"), idx: 0 };
+
+    // Models `compare -> bool/not -> bool/if` using let-bound nullary constructors in both
+    // `BranchJoin` and `Full`, verifying zero Konts, zero Matches, zero Ctors, and zero Procs
+    // from a single `Localizer` pass.
+    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+        let mut fixture = Fixture::new();
+        let a = fixture.def();
+        let t_def = fixture.def();
+        let f_def = fixture.def();
+        let b1 = fixture.def();
+        let b2 = fixture.def();
+
+        let one: ValueId = Literal::Integer(IntegerLiteral::Int(1)).build(&mut fixture.arena, None);
+        let zero: ValueId =
+            Literal::Integer(IntegerLiteral::Int(0)).build(&mut fixture.arena, None);
+        let if_true = fixture.returns(one);
+        let if_false = fixture.returns(zero);
+        let h1: VPatId = Hole.build(&mut fixture.arena, None);
+        let h2: VPatId = Hole.build(&mut fixture.arena, None);
+        let if_pat_t: VPatId = Ctor(c_true.clone(), h1).build(&mut fixture.arena, None);
+        let if_pat_f: VPatId = Ctor(c_false.clone(), h2).build(&mut fixture.arena, None);
+        let b2_scrut = fixture.var(b2);
+        let mut if_match = SCoprodMatch {
+            scrut: b2_scrut,
+            arms: vec![
+                Matcher { binder: if_pat_t, tail: if_true },
+                Matcher { binder: if_pat_f, tail: if_false },
+            ],
+        }
+        .build(&mut fixture.arena, None);
+        if scheme == SpsScheme::BranchJoin {
+            let amb = fixture.ambient();
+            if_match = Let { binder: StackVar, bindee: amb, tail: if_match }
+                .build(&mut fixture.arena, None);
+        }
+        let b2_pat: VPatId = b2.build(&mut fixture.arena, None);
+        let kont_if = Kont { binder: b2_pat, body: if_match }.build(&mut fixture.arena, None);
+
+        let f_ref1 = fixture.var(f_def);
+        let t_ref1 = fixture.var(t_def);
+        let not_true = fixture.returns(f_ref1);
+        let not_false = fixture.returns(t_ref1);
+        let h3: VPatId = Hole.build(&mut fixture.arena, None);
+        let h4: VPatId = Hole.build(&mut fixture.arena, None);
+        let not_pat_t: VPatId = Ctor(c_true.clone(), h3).build(&mut fixture.arena, None);
+        let not_pat_f: VPatId = Ctor(c_false.clone(), h4).build(&mut fixture.arena, None);
+        let b1_scrut = fixture.var(b1);
+        let not_match = SCoprodMatch {
+            scrut: b1_scrut,
+            arms: vec![
+                Matcher { binder: not_pat_t, tail: not_true },
+                Matcher { binder: not_pat_f, tail: not_false },
+            ],
+        }
+        .build(&mut fixture.arena, None);
+
+        let t_ref2 = fixture.var(t_def);
+        let f_ref2 = fixture.var(f_def);
+        let cmp_true = fixture.returns(t_ref2);
+        let cmp_false = fixture.returns(f_ref2);
+        let a_val = fixture.var(a);
+        let ten: ValueId =
+            Literal::Integer(IntegerLiteral::Int(10)).build(&mut fixture.arena, None);
+        let compare = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Gt),
+            operands: [a_val, ten],
+            when_true: cmp_true,
+            when_false: cmp_false,
+        }
+        .build(&mut fixture.arena, None);
+
+        let b1_pat: VPatId = b1.build(&mut fixture.arena, None);
+        let body = if scheme == SpsScheme::BranchJoin {
+            let not_guarded = Let { binder: StackVar, bindee: kont_if, tail: not_match }
+                .build(&mut fixture.arena, None);
+            let kont_not =
+                Kont { binder: b1_pat, body: not_guarded }.build(&mut fixture.arena, None);
+            Let { binder: StackVar, bindee: kont_not, tail: compare }
+                .build(&mut fixture.arena, None)
+        } else {
+            let kont_not = Kont { binder: b1_pat, body: not_match }.build(&mut fixture.arena, None);
+            let inner = Let { binder: StackVar, bindee: kont_not, tail: compare }
+                .build(&mut fixture.arena, None);
+            Let { binder: StackVar, bindee: kont_if, tail: inner }.build(&mut fixture.arena, None)
+        };
+
+        let triv1: ValueId = Triv.build(&mut fixture.arena, None);
+        let t_ctor: ValueId = Ctor(c_true.clone(), triv1).build(&mut fixture.arena, None);
+        let triv2: ValueId = Triv.build(&mut fixture.arena, None);
+        let f_ctor: ValueId = Ctor(c_false.clone(), triv2).build(&mut fixture.arena, None);
+        let body = fixture.bind(f_def, f_ctor, body);
+        let body = fixture.bind(t_def, t_ctor, body);
+        let a_pat: VPatId = a.build(&mut fixture.arena, None);
+        let amb = fixture.ambient();
+        let root = Let { binder: Cons(a_pat, StackVar), bindee: amb, tail: body }
+            .build(&mut fixture.arena, None);
+
+        let program =
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+        let localized = Localizer.run(program).unwrap();
+        localized.validate().unwrap();
+        let mut forms = Forms::default();
+        Traversal { arena: &localized.as_program().arena().inner }
+            .run(localized.as_program().root().into(), &mut forms);
+        assert_eq!(forms.procedures, 0, "{scheme:?}: 1-hit chain needs no LetProc");
+
+        let low = SpsLowConverter.run(localized).unwrap();
+        let low_inner = &low.arena().inner;
+        assert!(
+            !low_inner.stacks.iter().any(|(_, s)| matches!(s, low::Stack::Ext(_))),
+            "{scheme:?}: chained konts must disappear"
+        );
+        assert!(
+            !low_inner.compus.iter().any(|(_, c)| matches!(c, low::Computation::CoprodMatch(_))),
+            "{scheme:?}: chained matches must disappear"
+        );
+        assert!(
+            !low_inner.values.iter().any(|(_, v)| matches!(v, low::Value::Ctor(_))),
+            "{scheme:?}: dead let-bound nullary constructors must be pruned"
+        );
+    }
+}

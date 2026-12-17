@@ -6,6 +6,11 @@ use super::super::{syntax::*, traverse::EntityId, variables::Vars as _};
 /// arm across multiple force sites.
 pub(super) const MAX_INLINE_COST: usize = 12;
 
+/// Expanded per-body cost limit for higher-order CPS combinators that force a `LetArg`-bound
+/// continuation or callback parameter (e.g. `elements/at`, checked typed views), where inlining
+/// beta-reduces caller closures and folds constant layout parameters.
+pub(super) const MAX_CPS_INLINE_COST: usize = 44;
+
 /// Maximum nesting depth of multi-use inlining to prevent chained exponential expansion while
 /// allowing linear monadic `do`-chains to inline through their `.bind` and `.return` steps.
 pub(super) const MAX_INLINE_DEPTH: usize = 8;
@@ -23,6 +28,85 @@ enum WorkItem {
     PopBound(usize),
 }
 
+/// Select the multi-use inlining cost budget for `body`, granting [`MAX_CPS_INLINE_COST`] when
+/// `body` accepts leading `LetArg` value parameters and directly forces at least one of them.
+pub(super) fn inline_cost_limit(arena: &SpsInnerArena, mut body: CompuId) -> usize {
+    let mut params = Vec::new();
+    while let Computation::LetArg(Let { binder: Cons(pat, StackVar), bindee, tail }) =
+        arena.compus[&body]
+        && matches!(arena.stacks[&bindee], Stack::Var(StackVar))
+    {
+        if let ValuePattern::Var(def) = arena.vpats[&pat] {
+            params.push(def);
+        }
+        body = tail;
+    }
+    if !params.is_empty() && forces_any_param(arena, body, &params) {
+        MAX_CPS_INLINE_COST
+    } else {
+        MAX_INLINE_COST
+    }
+}
+
+fn forces_any_param(arena: &SpsInnerArena, root: CompuId, params: &[DefId]) -> bool {
+    let mut work = vec![root];
+    let mut steps = 0usize;
+    while let Some(id) = work.pop() {
+        steps += 1;
+        if steps > MAX_CPS_INLINE_COST * 4 {
+            return false;
+        }
+        match &arena.compus[&id] {
+            | Computation::Ext(CompuExt::Force(SForce { thunk, .. })) => {
+                if let Value::Var(def) = arena.values[thunk]
+                    && params.contains(&def)
+                {
+                    return true;
+                }
+            }
+            | Computation::LetValue(Let { tail, .. })
+            | Computation::ProductMatch(SProductMatch { body: tail, .. })
+            | Computation::LetArg(Let { tail, .. })
+            | Computation::LetStack(Let { tail, .. })
+            | Computation::Memory(
+                MemoryStep::Load { next: tail, .. } | MemoryStep::Store { next: tail, .. },
+            ) => work.push(*tail),
+            | Computation::Compare(CompareBranch { when_true, when_false, .. }) => {
+                work.push(*when_false);
+                work.push(*when_true);
+            }
+            | Computation::CoprodMatch(SCoprodMatch { arms, .. }) => {
+                work.extend(arms.iter().map(|arm| arm.tail));
+            }
+            | Computation::CoCase(SCoMatch { arms, .. }) => {
+                work.extend(arms.iter().map(|arm| arm.tail));
+            }
+            | Computation::Ext(CompuExt::LetProc(LetProc {
+                recursive: false, body, tail, ..
+            })) => {
+                work.push(*tail);
+                work.push(*body);
+            }
+            | Computation::Hole(_)
+            | Computation::ExternCall(_)
+            | Computation::Ext(
+                CompuExt::Ret(_)
+                | CompuExt::Fix(_)
+                | CompuExt::LetProc(LetProc { recursive: true, .. })
+                | CompuExt::CallProc(_),
+            ) => {}
+        }
+    }
+    false
+}
+
+/// Whether a non-recursive procedure body is a bounded higher-order CPS combinator (accepts
+/// leading `LetArg` parameters and forces at least one) eligible for multi-use inlining.
+pub(super) fn is_small_cps_procedure(arena: &SpsInnerArena, body: CompuId) -> bool {
+    let limit = inline_cost_limit(arena, body);
+    limit == MAX_CPS_INLINE_COST && analyze_small_body(arena, body, limit).is_some()
+}
+
 /// Whether a closure body is eligible for multi-use inlining: either a small non-recursive body,
 /// or a comatch over the ambient stack with at least one small non-recursive arm.
 pub(super) fn is_small_closure(arena: &SpsInnerArena, body: CompuId) -> bool {
@@ -30,9 +114,15 @@ pub(super) fn is_small_closure(arena: &SpsInnerArena, body: CompuId) -> bool {
         | Computation::CoCase(SCoMatch { scrut, arms })
             if matches!(arena.stacks[scrut], Stack::Var(StackVar)) =>
         {
-            arms.iter().any(|arm| analyze_small_body(arena, arm.tail, MAX_INLINE_COST).is_some())
+            arms.iter().any(|arm| {
+                let limit = inline_cost_limit(arena, arm.tail);
+                analyze_small_body(arena, arm.tail, limit).is_some()
+            })
         }
-        | _ => analyze_small_body(arena, body, MAX_INLINE_COST).is_some(),
+        | _ => {
+            let limit = inline_cost_limit(arena, body);
+            analyze_small_body(arena, body, limit).is_some()
+        }
     }
 }
 

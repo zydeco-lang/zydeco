@@ -16,7 +16,12 @@ impl Fixture {
         CtorIdx { idx: 1, name: CtorName::new("other") }
     }
     fn ctor_fact(tag: CtorIdx) -> KnownValue {
-        KnownValue::Constructor { tag, payload: Rc::default(), product_payload: None }
+        KnownValue::Constructor {
+            tag,
+            payload: Rc::default(),
+            alias_payload: None,
+            product_payload: None,
+        }
     }
 }
 

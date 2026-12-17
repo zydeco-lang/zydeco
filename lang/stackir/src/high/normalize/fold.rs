@@ -49,14 +49,6 @@ pub(super) enum ComputationParent {
 pub(super) enum BranchJoin {
     None,
     Stack(ScopedStack),
-    /// Preserve the `let • = • in <branch>` guard required by `SpsScheme::BranchJoin`.
-    Ambient,
-}
-
-struct KontMatch {
-    arms: Vec<Matcher<VPatId, CompuId>>,
-    match_env: EnvId,
-    inline_cost: usize,
 }
 
 pub(super) enum Work {
@@ -585,6 +577,12 @@ impl<'a> NormalizationFolder<'a> {
                     let stack = Some(self.norm.delay_stack(stack));
                     let values = self.norm.inherit_inline_context(*env, caller);
                     Step::TailCall(Work::Computation(*body, Scope { values, stack }))
+                } else if let KnownValue::SmallClosure { body, env, .. } = known.as_ref()
+                    && let Some((target, values, entry_stack)) =
+                        self.norm.enter_small_closure(*body, *env, stack.clone(), caller)
+                {
+                    let stack = Some(self.norm.delay_stack(entry_stack));
+                    Step::TailCall(Work::Computation(target, Scope { values, stack }))
                 } else {
                     Step::Call {
                         input: Work::Stack(stack),
@@ -691,9 +689,7 @@ impl<'a> NormalizationFolder<'a> {
                     scope,
                 ));
             }
-            let (arms, join) = self
-                .try_commute_kont(branch, None, guard, &scope)
-                .unwrap_or_else(|| self.unknown(guard, scope));
+            let (arms, join) = self.unknown(guard, scope);
             return Step::TailCall(Work::ComparisonChildren {
                 source: branch,
                 compare,
@@ -727,6 +723,7 @@ impl<'a> NormalizationFolder<'a> {
                             };
                             if let KnownValue::Constructor {
                                 payload: payload_known,
+                                alias_payload,
                                 product_payload,
                                 ..
                             } = scrut_known.as_ref()
@@ -741,6 +738,23 @@ impl<'a> NormalizationFolder<'a> {
                                         scope.values,
                                         payload_pat,
                                         payload_known.clone(),
+                                    );
+                                    return Step::TailCall(Work::Computation(
+                                        arm.tail,
+                                        Scope { values, ..scope },
+                                    ));
+                                }
+                                if let Some(alias_def) = *alias_payload
+                                    && self.norm.can_elide_pattern_binding(
+                                        payload_pat,
+                                        &KnownValue::Alias(alias_def),
+                                    )
+                                {
+                                    let scope = self.selected(guard, scope);
+                                    let values = self.norm.bind(
+                                        scope.values,
+                                        payload_pat,
+                                        Rc::new(KnownValue::Alias(alias_def)),
                                     );
                                     return Step::TailCall(Work::Computation(
                                         arm.tail,
@@ -777,361 +791,8 @@ impl<'a> NormalizationFolder<'a> {
                 }
             }
         }
-        let (arms, join) = self
-            .try_commute_kont(branch, Some(known.clone()), guard, &scope)
-            .unwrap_or_else(|| self.unknown(guard, scope));
+        let (arms, join) = self.unknown(guard, scope);
         Step::TailCall(Work::BranchArms { source: branch, position: 0, known, arms, join, site })
-    }
-
-    /// Commute an immediately enclosing single-case continuation (`kont b -> match b ...`),
-    /// including a bounded chain through small dispatch wrappers such as `bool/not` and
-    /// `bool/if`, into a branch whose every arm returns a direct constructor hitting a distinct
-    /// arm at each layer. Distinctness guarantees zero code duplication while eliminating
-    /// intermediate constructor and continuation allocations.
-    fn try_commute_kont(
-        &mut self, branch: CompuId, known: Option<Rc<KnownValue>>, guard: Option<StackId>,
-        scope: &Scope,
-    ) -> Option<(Scope, BranchJoin)> {
-        const MAX_COMMUTE_CHAIN: usize = 4;
-
-        let (first, keep_inner_stack, default_join_is_ambient) = match guard {
-            | Some(bindee) => {
-                if !self.norm.movable_stack(bindee) {
-                    return None;
-                }
-                let resolved =
-                    self.norm.resolve_stack(ScopedStack { node: bindee, scope: scope.clone() });
-                (resolved, false, true)
-            }
-            | None => {
-                let delayed_id = scope.stack?;
-                let resolved =
-                    self.norm.resolve_stack(self.norm.delayed_stacks[delayed_id.0].clone());
-                if !self.norm.scheme.names_frames() {
-                    (resolved, true, false)
-                } else {
-                    (resolved, false, false)
-                }
-            }
-        };
-
-        let mut current_rets = self.commutable_branch_arms(branch, &known, scope.values)?;
-        let arm_count = current_rets.len();
-        let mut total_inline_cost = 0usize;
-        let mut chain: Vec<ScopedStack> = Vec::new();
-        let mut next_candidate = Some(first);
-
-        while chain.len() < MAX_COMMUTE_CHAIN
-            && let Some(candidate) = next_candidate.take()
-        {
-            let Some(kont_match) = self.inspect_kont_match(&candidate) else {
-                break;
-            };
-            let next_cost = total_inline_cost.saturating_add(kont_match.inline_cost);
-            if next_cost.saturating_mul(arm_count) > self.norm.inlined_nodes_remaining {
-                break;
-            }
-            let Some(hit_indices) = self.match_distinct_kont_arms(&current_rets, &kont_match.arms)
-            else {
-                break;
-            };
-            total_inline_cost = next_cost;
-            let outer_stack = candidate.scope.stack;
-            chain.push(candidate);
-
-            if keep_inner_stack {
-                break;
-            }
-            let Some(outer_id) = outer_stack else {
-                break;
-            };
-            let mut next_rets = Vec::with_capacity(hit_indices.len());
-            let mut all_direct = true;
-            for idx in hit_indices {
-                let arm_tail = kont_match.arms[idx].tail;
-                if let Computation::Ext(CompuExt::Ret(SReturn { stack, value })) =
-                    self.norm.source.inner.compus[&arm_tail]
-                    && matches!(self.norm.source.inner.stacks[&stack], Stack::Var(StackVar))
-                {
-                    next_rets.push(ScopedValue { node: value, env: kont_match.match_env });
-                } else {
-                    all_direct = false;
-                    break;
-                }
-            }
-            if !all_direct {
-                break;
-            }
-            current_rets = next_rets;
-            next_candidate =
-                Some(self.norm.resolve_stack(self.norm.delayed_stacks[outer_id.0].clone()));
-        }
-
-        let outer_after_chain = chain.last()?.scope.stack;
-        let join = if keep_inner_stack {
-            BranchJoin::None
-        } else {
-            let empty =
-                if default_join_is_ambient { BranchJoin::Ambient } else { BranchJoin::None };
-            match outer_after_chain {
-                | Some(outer) => {
-                    let outer_stack = self.norm.delayed_stacks[outer.0].clone();
-                    if self.norm.ambient(&outer_stack) {
-                        empty
-                    } else {
-                        BranchJoin::Stack(outer_stack)
-                    }
-                }
-                | None => empty,
-            }
-        };
-
-        let mut delayed: Option<ScopedStackId> = if keep_inner_stack {
-            outer_after_chain.map(|id| self.norm.freshen_stack(id))
-        } else {
-            None
-        };
-        for layer in chain.into_iter().rev() {
-            let kont_values = if self.norm.envs[layer.scope.values.0].freshen {
-                layer.scope.values
-            } else {
-                self.norm.freshen_env(layer.scope.values)
-            };
-            delayed = Some(self.norm.delay_stack(ScopedStack {
-                node: layer.node,
-                scope: Scope { values: kont_values, stack: delayed },
-            }));
-        }
-        Some((Scope { values: scope.values, stack: delayed }, join))
-    }
-
-    fn inspect_kont_match(&self, candidate: &ScopedStack) -> Option<KontMatch> {
-        let Stack::Ext(StackExt::Kont(Kont { binder: kont_binder, body: mut kont_body })) =
-            self.norm.source.inner.stacks[&candidate.node]
-        else {
-            return None;
-        };
-        let ValuePattern::Var(kont_var) = self.norm.source.inner.vpats[&kont_binder] else {
-            return None;
-        };
-        let mut pushed_args = Vec::new();
-        while let Computation::LetStack(Let { bindee, tail, .. }) =
-            self.norm.source.inner.compus[&kont_body]
-        {
-            match self.norm.source.inner.stacks[&bindee] {
-                | Stack::Var(StackVar) if pushed_args.is_empty() => kont_body = tail,
-                | Stack::Arg(Cons(arg_val, rest))
-                    if matches!(self.norm.source.inner.stacks[&rest], Stack::Var(StackVar))
-                        && self.norm.discardable(arg_val) =>
-                {
-                    pushed_args.push(arg_val);
-                    kont_body = tail;
-                }
-                | _ => return None,
-            }
-        }
-        match self.norm.source.inner.compus[&kont_body].clone() {
-            | Computation::CoprodMatch(SCoprodMatch { scrut, arms }) if pushed_args.is_empty() => {
-                if !matches!(self.norm.source.inner.values[&scrut], Value::Var(v) if v == kont_var)
-                    || arms.is_empty()
-                {
-                    return None;
-                }
-                Some(KontMatch { arms, match_env: candidate.scope.values, inline_cost: 0 })
-            }
-            | Computation::Ext(CompuExt::Force(SForce { thunk, stack })) => self
-                .inspect_wrapper_kont_match(
-                    thunk,
-                    stack,
-                    &pushed_args,
-                    kont_var,
-                    candidate.scope.values,
-                ),
-            | _ => None,
-        }
-    }
-
-    fn inspect_wrapper_kont_match(
-        &self, thunk: ValueId, stack: StackId, pushed_args: &[ValueId], kont_var: DefId,
-        caller_env: EnvId,
-    ) -> Option<KontMatch> {
-        let (fn_body, fn_env, inline_cost) = match self.norm.source.inner.values[&thunk] {
-            | Value::Ext(ValueExt::Closure(Closure { body, .. })) => (body, caller_env, 0),
-            | _ => match self.norm.known(thunk, caller_env).as_ref() {
-                | KnownValue::Closure { body, env } => (*body, *env, 0),
-                | KnownValue::SmallClosure { body, env, .. } => {
-                    if self.norm.envs[caller_env.0].inline_depth >= inline::MAX_INLINE_DEPTH {
-                        return None;
-                    }
-                    let summary = inline::analyze_small_body(
-                        &self.norm.source.inner,
-                        *body,
-                        inline::MAX_INLINE_COST,
-                    )?;
-                    if summary.free.iter().any(|&def| {
-                        let (known, _) = self.norm.lookup_binding(*env, def);
-                        matches!(
-                            known.as_ref(),
-                            KnownValue::External(_) | KnownValue::Literal(Literal::String(_))
-                        )
-                    }) {
-                        return None;
-                    }
-                    (*body, *env, summary.cost)
-                }
-                | _ => return None,
-            },
-        };
-
-        let mut args = Vec::new();
-        let mut stack_cursor = stack;
-        while let Stack::Arg(Cons(arg_val, rest)) = self.norm.source.inner.stacks[&stack_cursor] {
-            if !self.norm.discardable(arg_val) {
-                return None;
-            }
-            args.push(arg_val);
-            stack_cursor = rest;
-        }
-        if !matches!(self.norm.source.inner.stacks[&stack_cursor], Stack::Var(StackVar)) {
-            return None;
-        }
-        args.extend(pushed_args.iter().rev().copied());
-
-        let mut cursor = fn_body;
-        let mut arg_iter = args.into_iter();
-        let mut matched_param = None;
-        while let Computation::LetArg(Let { binder: Cons(param_pat, StackVar), bindee, tail }) =
-            self.norm.source.inner.compus[&cursor]
-            && matches!(self.norm.source.inner.stacks[&bindee], Stack::Var(StackVar))
-        {
-            let arg_val = arg_iter.next()?;
-            if matches!(self.norm.source.inner.values[&arg_val], Value::Var(v) if v == kont_var) {
-                if matched_param.is_some() {
-                    return None;
-                }
-                let ValuePattern::Var(param_def) = self.norm.source.inner.vpats[&param_pat] else {
-                    return None;
-                };
-                matched_param = Some(param_def);
-            }
-            cursor = tail;
-        }
-        if arg_iter.next().is_some() {
-            return None;
-        }
-        while let Computation::LetStack(Let { bindee, tail, .. }) =
-            self.norm.source.inner.compus[&cursor]
-        {
-            if !matches!(self.norm.source.inner.stacks[&bindee], Stack::Var(StackVar)) {
-                return None;
-            }
-            cursor = tail;
-        }
-        let scrut_param = matched_param?;
-        let Computation::CoprodMatch(SCoprodMatch { scrut, arms }) =
-            self.norm.source.inner.compus[&cursor].clone()
-        else {
-            return None;
-        };
-        if !matches!(self.norm.source.inner.values[&scrut], Value::Var(v) if v == scrut_param)
-            || arms.is_empty()
-        {
-            return None;
-        }
-        Some(KontMatch { arms, match_env: fn_env, inline_cost })
-    }
-
-    fn match_distinct_kont_arms(
-        &self, rets: &[ScopedValue], kont_arms: &[Matcher<VPatId, CompuId>],
-    ) -> Option<Vec<usize>> {
-        let mut hit = vec![false; kont_arms.len()];
-        let mut indices = Vec::with_capacity(rets.len());
-        for &scoped_ret in rets {
-            let ret_known = self.norm.shared(scoped_ret.node, scoped_ret.env);
-            let mut matched_idx = None;
-            for (idx, kont_arm) in kont_arms.iter().enumerate() {
-                match self.norm.matches(kont_arm.binder, &ret_known) {
-                    | Some(true) => {
-                        matched_idx = Some(idx);
-                        break;
-                    }
-                    | Some(false) => {}
-                    | None => return None,
-                }
-            }
-            let idx = matched_idx?;
-            if hit[idx] {
-                return None;
-            }
-            let kont_binder = kont_arms[idx].binder;
-            if matches!(self.norm.source.inner.vpats[&kont_binder], ValuePattern::Ctor(_))
-                && self.norm.components(kont_binder, scoped_ret).is_none()
-            {
-                let ValuePattern::Ctor(Ctor(_, payload_pat)) =
-                    self.norm.source.inner.vpats[&kont_binder]
-                else {
-                    unreachable!()
-                };
-                let KnownValue::Constructor { payload: payload_known, .. } = ret_known.as_ref()
-                else {
-                    return None;
-                };
-                if !self.norm.discardable_scoped(scoped_ret)
-                    || !self.norm.can_elide_pattern_binding(payload_pat, payload_known.as_ref())
-                {
-                    return None;
-                }
-            }
-            hit[idx] = true;
-            indices.push(idx);
-        }
-        Some(indices)
-    }
-
-    fn commutable_branch_arms(
-        &mut self, branch: CompuId, known: &Option<Rc<KnownValue>>, env: EnvId,
-    ) -> Option<Vec<ScopedValue>> {
-        let returned_arm = |norm: &mut Normalization, binder: Option<VPatId>, tail: CompuId| {
-            let arm_env = match (binder, known) {
-                | (Some(binder), Some(known)) => norm.bind(env, binder, known.clone()),
-                | _ => env,
-            };
-            let (body, body_env) = match norm.source.inner.compus[&tail] {
-                | Computation::Ext(CompuExt::Force(SForce { thunk, stack }))
-                    if matches!(norm.source.inner.stacks[&stack], Stack::Var(StackVar)) =>
-                {
-                    match norm.source.inner.values[&thunk] {
-                        | Value::Ext(ValueExt::Closure(Closure { body, .. })) => (body, arm_env),
-                        | _ => match norm.known(thunk, arm_env).as_ref() {
-                            | KnownValue::Closure { body, env } => (*body, *env),
-                            | _ => return None,
-                        },
-                    }
-                }
-                | _ => (tail, arm_env),
-            };
-            let Computation::Ext(CompuExt::Ret(SReturn { stack, value })) =
-                norm.source.inner.compus[&body]
-            else {
-                return None;
-            };
-            matches!(norm.source.inner.stacks[&stack], Stack::Var(StackVar))
-                .then_some(ScopedValue { node: value, env: body_env })
-        };
-        match self.norm.source.inner.compus[&branch].clone() {
-            | Computation::Compare(CompareBranch { when_true, when_false, .. }) => [
-                returned_arm(self.norm, None, when_true),
-                returned_arm(self.norm, None, when_false),
-            ]
-            .into_iter()
-            .collect(),
-            | Computation::CoprodMatch(SCoprodMatch { arms, .. })
-                if !arms.is_empty() && arms.len() <= 4 =>
-            {
-                arms.iter().map(|arm| returned_arm(self.norm, Some(arm.binder), arm.tail)).collect()
-            }
-            | _ => None,
-        }
     }
 
     /// Normalize a full-scheme stack let-binding, which names one frame. A movable frame is
@@ -1174,12 +835,6 @@ impl<'a> NormalizationFolder<'a> {
                 input: Work::Stack(bindee),
                 frame: Work::BranchStack { tail: branch, demands, site },
             },
-            | BranchJoin::Ambient => {
-                let bindee = StackVar.build(self.norm, site);
-                let node = Let { binder: StackVar, bindee, tail: branch }.build(self.norm, site);
-                self.computations.push(Residual { node, demands });
-                Step::Return(())
-            }
             | BranchJoin::None => {
                 self.computations.push(Residual { node: branch, demands });
                 Step::Return(())

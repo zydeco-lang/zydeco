@@ -28,8 +28,13 @@ impl CompilerPass<FragmentProgram> for SpsLowPipeline {
     type Error = Infallible;
 
     fn run(&mut self, stackir: FragmentProgram) -> Result<Self::Output, Self::Error> {
-        // The default plan, composed statically: normalize, then localize what stays shared.
+        // The default plan, composed statically: normalize, localize, specialize, contify,
+        // then normalize and localize the exposed residual procedures.
         Self.with_optimizations(pipeline![
+            crate::high::normalize::Normalizer,
+            crate::high::localize::Localizer,
+            crate::high::specialize::Specializer,
+            crate::high::contify::Contifier,
             crate::high::normalize::Normalizer,
             crate::high::localize::Localizer,
         ])

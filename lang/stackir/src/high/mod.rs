@@ -4,6 +4,8 @@
 pub mod arena;
 /// Validation of lexical ownership, placement in the compiling scheme's fragment, and procedure scope.
 pub mod check;
+/// Local join-point contification and Case-of-Join factoring.
+pub mod contify;
 /// Deep copies of SPS subtrees for the duplicating scheme.
 mod copy;
 /// Consumer demands used by normalization.
@@ -16,6 +18,8 @@ pub mod localize;
 pub mod lower;
 /// Local reductions and demand-driven pruning before closure conversion.
 pub mod normalize;
+/// Coinductive call-pattern and stream wrapper specialization.
+pub mod specialize;
 /// High Stack IR syntax and identifiers.
 pub mod syntax;
 /// Shared structural traversal and independent analysis composition.

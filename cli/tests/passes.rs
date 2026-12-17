@@ -90,10 +90,14 @@ fn discovery_and_expansion_need_no_source_file() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("normalize:"));
     assert!(text.contains("localize:"));
+    assert!(text.contains("specialize:"));
+    assert!(text.contains("contify:"));
     for scheme in SpsScheme::ALL {
         assert!(text.contains(&format!("{scheme}: {}", scheme.description())), "{text}");
     }
-    for plan in ["default", "none", "normalize,normalize", "normalize,localize"] {
+    for plan in
+        ["default", "none", "normalize,normalize", "normalize,localize", "specialize,contify"]
+    {
         let output = Command::new(env!("CARGO_BIN_EXE_zydeco"))
             .args(["passes", "--sps-passes", plan])
             .output()
@@ -934,7 +938,9 @@ in
 ! memory/allocate OS 16 8 fail {{ fn source =>
   do destination <- ! memory/offset source 8;
   ! scalar/{group}/store_le OS source ({initial} : {ty}) {{
-    ! update source destination ({amount} : {ty})
+    ! system/args/at OS 99
+      {{ ! update source destination ({amount} : {ty}) }}
+      {{ fn _ => ! update source destination ({one} : {ty}) }}
   }}
 }}
 "#
@@ -1042,20 +1048,40 @@ fn scalar_memory_kernel_stops_at_shared_values_and_unknown_callbacks() {
         ),
         ("read", "! process/exit 0"),
     ] {
-        let fixture = Fixture::new(&format!(
-            r#"
-let fail = {{ fn (_ : Int) => ! process/exit 41 }} in
-let fix read (address : Addr) (next : Thk (Int64 -> OS)) : OS =
-  ! scalar/int64/load_le OS address next
-in
-! memory/allocate OS 8 8 fail {{ fn address =>
-  ! scalar/int64/store_le OS address (7 : Int64) {{
-    ! {reader} address {{ fn value =>
+        let call_reader = if reader == "read" {
+            format!(
+                r#"! system/args/at OS 99 {{
+      ! read address {{ fn value =>
+        do result <- ! numeric/int64/add value (1 : Int64);
+        ! scalar/int64/store_le OS address result {{
+          ! memory/free OS address 8 8 fail {{ {continuation} }}
+        }}
+      }}
+    }} {{ fn _ =>
+      ! read address {{ fn _ => ! process/exit 42 }}
+    }}"#
+            )
+        } else {
+            format!(
+                r#"! {reader} address {{ fn value =>
       do result <- ! numeric/int64/add value (1 : Int64);
       ! scalar/int64/store_le OS address result {{
         ! memory/free OS address 8 8 fail {{ {continuation} }}
       }}
-    }}
+    }}"#
+            )
+        };
+        let fixture = Fixture::new(&format!(
+            r#"
+let fail = {{ fn (_ : Int) => ! process/exit 41 }} in
+let fix read (address : Addr) (next : Thk (Int64 -> OS)) : OS =
+  ! system/args/at OS 99
+    {{ ! scalar/int64/load_le OS address next }}
+    {{ fn _ => ! process/exit 41 }}
+in
+! memory/allocate OS 8 8 fail {{ fn address =>
+  ! scalar/int64/store_le OS address (7 : Int64) {{
+    {call_reader}
   }}
 }}
 "#
@@ -1157,7 +1183,7 @@ let fix run (divisor : Int) : OS =
     }}
   }}
 }}
-in ! run {divisor}
+in ! system/args/at OS 99 {{ ! run {divisor} }} {{ fn _ => ! run 2 }}
 "#
         ));
         let backend = CommandCompiler::default().lower(&fixture.source()).unwrap();

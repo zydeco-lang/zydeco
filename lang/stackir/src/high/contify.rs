@@ -1,0 +1,1195 @@
+//! Tail-recursive procedure contification and Case-of-Join factoring for high Stack IR.
+//!
+//! Turns trailing continuations on tail-recursive procedures (`p ! args :: (kont x -> M)`) into
+//! second-class `LetProc` join points so closure conversion lowers them to intra-function local
+//! labels rather than heap- or stack-allocated continuation frames.
+//!
+//! When `M` immediately matches a constructor on `x` (Case-of-Join), each constructor arm becomes
+//! its own join procedure (0-arg when the payload binder binds no variables), letting direct
+//! constructor-returning arms jump straight to their target without allocating the constructor or
+//! running the intermediate `CoprodMatch`.
+
+use super::{
+    check::FragmentProgram,
+    syntax::*,
+    traverse::{EntityId, Traversal},
+    variables::{Variables, Vars as _},
+};
+use crate::protocol::StackProtocol;
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+};
+use zydeco_foundation::{
+    fold::{Explicit, Folder, Step},
+    pass::CompilerPass,
+};
+
+const MAX_CONTIFIED_CLONES: usize = 8;
+const MAX_CLONE_COMPU_NODES: usize = 24;
+
+/// Turn trailing continuations on tail-recursive procedures into second-class join procedures.
+pub struct Contifier;
+
+impl CompilerPass<FragmentProgram> for Contifier {
+    type Output = FragmentProgram;
+    type Error = Infallible;
+
+    fn run(&mut self, program: FragmentProgram) -> Result<Self::Output, Self::Error> {
+        let scheme = program.scheme();
+        if scheme.names_frames() {
+            return Ok(program);
+        }
+        let (mut arena, mut root) = program.into_program().into_parts();
+        root = contify_recursive_procs(&mut arena, root);
+        Ok(FragmentProgram::from_pass(SpsProgram::new(arena, root), scheme))
+    }
+}
+
+// ============================================================================
+// Shared AST Inspection Helpers
+// ============================================================================
+
+fn is_discardable(arena: &SpsInnerArena, root: ValueId) -> bool {
+    let mut work = vec![root];
+    while let Some(id) = work.pop() {
+        match &arena.values[&id] {
+            | Value::Var(_)
+            | Value::Triv(_)
+            | Value::Literal(_)
+            | Value::Ext(ValueExt::Closure(_)) => {}
+            | Value::Ctor(Ctor(_, body)) => work.push(*body),
+            | Value::VCons(VCons { items, .. }) => work.extend(items.iter().copied()),
+            | Value::Primitive(Primitive { operation, operands }) => {
+                if operation.may_trap() {
+                    return false;
+                }
+                work.extend(operands.iter().copied());
+            }
+            | Value::AddrOffset(AddrOffset { base, displacement }) => {
+                work.push(*base);
+                work.push(*displacement);
+            }
+            | Value::Hole(_) => return false,
+        }
+    }
+    true
+}
+
+fn mentions_def(arena: &SpsInnerArena, root: EntityId, needle: DefId) -> bool {
+    let mut work = vec![root];
+    while let Some(id) = work.pop() {
+        let node = id.node(arena);
+        match node {
+            | super::traverse::Node::Value(_, Value::Var(d)) if *d == needle => return true,
+            | super::traverse::Node::Computation(
+                _,
+                Computation::Ext(CompuExt::CallProc(CallProc { procedure, .. })),
+            ) if *procedure == needle => return true,
+            | _ => {
+                for pos in 0.. {
+                    let Some((child, _)) = node.child(pos) else { break };
+                    work.push(child);
+                }
+            }
+        }
+    }
+    false
+}
+
+struct CaseOfJoin<'a> {
+    leading_procs: Vec<CompuId>,
+    arms: &'a [Matcher<VPatId, CompuId>],
+}
+
+fn match_case_of_join<'a>(
+    arena: &'a SpsInnerArena, binder: VPatId, body: CompuId,
+) -> Option<CaseOfJoin<'a>> {
+    let ValuePattern::Var(z) = arena.vpats[&binder] else {
+        return None;
+    };
+    let mut leading_procs = Vec::new();
+    let mut cursor = body;
+    while let Computation::Ext(CompuExt::LetProc(LetProc {
+        recursive: false,
+        body: lp_body,
+        tail: lp_tail,
+        ..
+    })) = arena.compus[&cursor]
+    {
+        if mentions_def(arena, lp_body.into(), z) {
+            return None;
+        }
+        leading_procs.push(cursor);
+        cursor = lp_tail;
+    }
+    if let Computation::LetStack(Let { bindee, tail, .. }) = arena.compus[&cursor] {
+        if !matches!(arena.stacks[&bindee], Stack::Var(StackVar)) {
+            return None;
+        }
+        cursor = tail;
+    }
+    let Computation::CoprodMatch(SCoprodMatch { scrut, arms }) = &arena.compus[&cursor] else {
+        return None;
+    };
+    if !matches!(arena.values[scrut], Value::Var(v) if v == z) || arms.is_empty() {
+        return None;
+    }
+    let mut seen_tags = HashSet::new();
+    for arm in arms {
+        let ValuePattern::Ctor(Ctor(ctor, _)) = &arena.vpats[&arm.binder] else {
+            return None;
+        };
+        if !seen_tags.insert(ctor.idx) || mentions_def(arena, arm.tail.into(), z) {
+            return None;
+        }
+    }
+    Some(CaseOfJoin { leading_procs, arms })
+}
+
+fn stack_contains_ambient(arena: &SpsInnerArena, mut stack: StackId) -> bool {
+    loop {
+        match &arena.stacks[&stack] {
+            | Stack::Var(_) => return true,
+            | Stack::Arg(Cons(_, rest)) | Stack::Tag(Cons(_, rest)) => stack = *rest,
+            | Stack::Ext(StackExt::Kont(_)) => return false,
+        }
+    }
+}
+
+// ============================================================================
+// Tail-Recursive LetProc Called With Trailing Kont
+// ============================================================================
+
+#[derive(Clone)]
+enum CallPrefix {
+    Plain(usize),
+    CoCase(HashMap<usize, usize>),
+}
+
+#[derive(Clone)]
+struct TailRecProc {
+    procedure: DefId,
+    prefix: CallPrefix,
+    body: CompuId,
+    external_calls: usize,
+    all_ctor_tags: Option<Vec<usize>>,
+    all_discardable: bool,
+}
+
+fn peel_let_arg_arity(arena: &SpsInnerArena, mut body: CompuId) -> (usize, CompuId) {
+    let mut arity = 0usize;
+    while arity < 16
+        && let Computation::LetArg(Let { binder: Cons(_, StackVar), bindee, tail }) =
+            arena.compus[&body]
+        && matches!(arena.stacks[&bindee], Stack::Var(StackVar))
+    {
+        arity += 1;
+        body = tail;
+    }
+    (arity, body)
+}
+
+fn match_prefix_stack(
+    arena: &SpsInnerArena, stack: StackId, prefix: &CallPrefix,
+) -> Option<(Option<DtorIdx>, Vec<ValueId>, StackId)> {
+    let (entry_dtor, arity, mut cur) = match prefix {
+        | CallPrefix::Plain(k) => (None, *k, stack),
+        | CallPrefix::CoCase(map) => {
+            let Stack::Tag(Cons(dtor, rest)) = &arena.stacks[&stack] else {
+                return None;
+            };
+            let &k = map.get(&dtor.idx)?;
+            (Some(dtor.clone()), k, *rest)
+        }
+    };
+    let mut args = Vec::with_capacity(arity);
+    for _ in 0..arity {
+        let Stack::Arg(Cons(val, rest)) = arena.stacks[&cur] else {
+            return None;
+        };
+        args.push(val);
+        cur = rest;
+    }
+    Some((entry_dtor, args, cur))
+}
+
+fn count_reachable_proc_calls(arena: &SpsInnerArena, root: CompuId) -> HashMap<DefId, usize> {
+    let mut total_calls: HashMap<DefId, usize> = HashMap::new();
+    let mut work: Vec<EntityId> = vec![root.into()];
+    while let Some(entity) = work.pop() {
+        if let EntityId::Computation(cid) = entity
+            && let Computation::Ext(CompuExt::CallProc(CallProc { procedure, .. })) =
+                arena.compus[&cid]
+        {
+            *total_calls.entry(procedure).or_default() += 1;
+        }
+        let node = entity.node(arena);
+        for pos in 0.. {
+            let Some((child, _)) = node.child(pos) else { break };
+            work.push(child);
+        }
+    }
+    total_calls
+}
+
+fn contify_recursive_procs(arena: &mut SpsArena, root: CompuId) -> CompuId {
+    let candidates = collect_tail_rec_candidates(&arena.inner, root);
+    if candidates.is_empty() {
+        return root;
+    }
+    let mut folder = RecContifyFolder {
+        arena,
+        candidates,
+        active_proc_bodies: HashSet::new(),
+        clones_remaining: MAX_CONTIFIED_CLONES,
+    };
+    let EntityId::Computation(new_root) = Explicit::run(&mut folder, root.into()) else {
+        unreachable!("root remains a computation")
+    };
+    new_root
+}
+
+fn collect_tail_rec_candidates(
+    arena: &SpsInnerArena, root: CompuId,
+) -> HashMap<DefId, TailRecProc> {
+    let mut variables = Variables::default();
+    Traversal { arena }.run(root.into(), &mut variables);
+
+    let total_calls = count_reachable_proc_calls(arena, root);
+
+    let mut out = HashMap::new();
+    for (id, compu) in arena.compus.iter() {
+        let Computation::Ext(CompuExt::LetProc(LetProc {
+            procedure, recursive: true, body, ..
+        })) = *compu
+        else {
+            continue;
+        };
+        let Some(info) = validate_tail_rec(arena, id, procedure, body, &variables, &total_calls)
+        else {
+            continue;
+        };
+        out.insert(procedure, info);
+    }
+    out
+}
+
+fn validate_tail_rec(
+    arena: &SpsInnerArena, _letproc_id: CompuId, procedure: DefId, body: CompuId,
+    variables: &Variables, total_calls: &HashMap<DefId, usize>,
+) -> Option<TailRecProc> {
+    let (arity, core) = peel_let_arg_arity(arena, body);
+    let (prefix, mut work) = if arity > 0 {
+        (CallPrefix::Plain(arity), vec![core])
+    } else if let Computation::CoCase(SCoMatch { scrut, arms }) = &arena.compus[&core]
+        && matches!(arena.stacks[scrut], Stack::Var(StackVar))
+        && !arms.is_empty()
+    {
+        let mut arm_map = HashMap::with_capacity(arms.len());
+        let mut roots = Vec::with_capacity(arms.len());
+        for CoMatcher { dtor: Cons(dtor, StackVar), tail } in arms {
+            if let std::collections::hash_map::Entry::Vacant(entry) = arm_map.entry(dtor.idx) {
+                let (arm_arity, arm_core) = peel_let_arg_arity(arena, *tail);
+                entry.insert(arm_arity);
+                roots.push(arm_core);
+            }
+        }
+        (CallPrefix::CoCase(arm_map), roots)
+    } else {
+        return None;
+    };
+
+    let mut self_calls = 0usize;
+    let mut compu_count = 0usize;
+    let mut has_extern_or_other_call = false;
+    let mut returns = Vec::new();
+    let mut inner_procs: HashMap<DefId, (usize, usize)> = HashMap::new();
+
+    while let Some(cid) = work.pop() {
+        compu_count += 1;
+        match &arena.compus[&cid] {
+            | Computation::Ext(CompuExt::LetProc(LetProc {
+                procedure: inner_p,
+                body: inner_body,
+                tail: inner_tail,
+                ..
+            })) => {
+                if *inner_p == procedure || inner_procs.contains_key(inner_p) {
+                    return None;
+                }
+                let (inner_arity, inner_core) = peel_let_arg_arity(arena, *inner_body);
+                inner_procs.insert(*inner_p, (inner_arity, 0));
+                work.push(*inner_tail);
+                work.push(inner_core);
+            }
+            | Computation::Ext(CompuExt::CallProc(CallProc { procedure: target, stack })) => {
+                if *target == procedure {
+                    let (_, _, tail_stack) = match_prefix_stack(arena, *stack, &prefix)?;
+                    if !matches!(arena.stacks[&tail_stack], Stack::Var(StackVar)) {
+                        return None;
+                    }
+                    self_calls += 1;
+                } else if let Some((inner_arity, seen)) = inner_procs.get_mut(target) {
+                    let mut cur = *stack;
+                    for _ in 0..*inner_arity {
+                        let Stack::Arg(Cons(_, rest)) = arena.stacks[&cur] else {
+                            return None;
+                        };
+                        cur = rest;
+                    }
+                    if !matches!(arena.stacks[&cur], Stack::Var(StackVar)) {
+                        return None;
+                    }
+                    *seen += 1;
+                } else {
+                    has_extern_or_other_call = true;
+                    if stack_contains_ambient(arena, *stack) {
+                        return None;
+                    }
+                }
+            }
+            | Computation::Ext(CompuExt::Ret(SReturn { stack, value })) => {
+                if matches!(arena.stacks[stack], Stack::Var(StackVar)) {
+                    returns.push(*value);
+                } else if stack_contains_ambient(arena, *stack) {
+                    return None;
+                }
+            }
+            | Computation::LetValue(Let { tail, .. })
+            | Computation::ProductMatch(SProductMatch { body: tail, .. })
+            | Computation::Memory(
+                MemoryStep::Load { next: tail, .. } | MemoryStep::Store { next: tail, .. },
+            ) => work.push(*tail),
+            | Computation::LetStack(Let { bindee, tail, .. }) => {
+                if matches!(arena.stacks[bindee], Stack::Var(StackVar)) {
+                    work.push(*tail);
+                } else {
+                    return None;
+                }
+            }
+            | Computation::Compare(CompareBranch { when_true, when_false, .. }) => {
+                work.push(*when_false);
+                work.push(*when_true);
+            }
+            | Computation::CoprodMatch(SCoprodMatch { arms, .. }) => {
+                work.extend(arms.iter().map(|arm| arm.tail));
+            }
+            | Computation::ExternCall(_) => {
+                return None;
+            }
+            | _ => return None,
+        }
+    }
+
+    if returns.is_empty() {
+        return None;
+    }
+
+    // Ensure `procedure` and any inner helper procedures do not also appear inside closures/konts.
+    let body_total_self = count_proc_calls_anywhere(arena, body, procedure);
+    if body_total_self != self_calls {
+        return None;
+    }
+    if inner_procs
+        .iter()
+        .any(|(&inner_p, &(_, seen))| count_proc_calls_anywhere(arena, body, inner_p) != seen)
+    {
+        return None;
+    }
+
+    let external_calls =
+        total_calls.get(&procedure).copied().unwrap_or(0).saturating_sub(self_calls);
+    if external_calls == 0 {
+        return None;
+    }
+    let is_value_closed = variables
+        .free_variables(body.into())
+        .is_none_or(|free| free.iter().all(|&def| def == procedure));
+    let eligible = external_calls == 1
+        || (external_calls <= 4
+            && is_value_closed
+            && compu_count <= MAX_CLONE_COMPU_NODES
+            && !has_extern_or_other_call);
+    if !eligible {
+        return None;
+    }
+
+    let all_ctor_tags = returns
+        .iter()
+        .map(|&v| match &arena.values[&v] {
+            | Value::Ctor(Ctor(c, _)) => Some(c.idx),
+            | _ => None,
+        })
+        .collect::<Option<Vec<usize>>>();
+    let all_discardable = returns.iter().all(|&v| is_discardable(arena, v));
+
+    Some(TailRecProc { procedure, prefix, body, external_calls, all_ctor_tags, all_discardable })
+}
+
+fn count_proc_calls_anywhere(arena: &SpsInnerArena, root: CompuId, target: DefId) -> usize {
+    let mut count = 0usize;
+    let mut work: Vec<EntityId> = vec![root.into()];
+    while let Some(entity) = work.pop() {
+        if let EntityId::Computation(cid) = entity
+            && let Computation::Ext(CompuExt::CallProc(CallProc { procedure, .. })) =
+                arena.compus[&cid]
+            && procedure == target
+        {
+            count += 1;
+        }
+        let node = entity.node(arena);
+        for pos in 0.. {
+            let Some((child, _)) = node.child(pos) else { break };
+            work.push(child);
+        }
+    }
+    count
+}
+
+enum RecNode {
+    Value(ValueId, Value),
+    Stack(StackId, Stack),
+    Computation(CompuId, Computation),
+}
+
+struct RecContifyFolder<'a> {
+    arena: &'a mut SpsArena,
+    candidates: HashMap<DefId, TailRecProc>,
+    active_proc_bodies: HashSet<DefId>,
+    clones_remaining: usize,
+}
+
+struct RecFrame {
+    node: RecNode,
+    position: usize,
+    pop_proc_body: Option<DefId>,
+}
+
+impl Folder for RecContifyFolder<'_> {
+    type Input = EntityId;
+    type Output = EntityId;
+    type Frame = RecFrame;
+
+    fn enter(&mut self, input: EntityId) -> Step<Self> {
+        let node = match input {
+            | EntityId::Pattern(id) => return Step::Return(id.into()),
+            | EntityId::Value(id) => RecNode::Value(id, self.arena.inner.values[&id].clone()),
+            | EntityId::Stack(id) => RecNode::Stack(id, self.arena.inner.stacks[&id].clone()),
+            | EntityId::Computation(id) => {
+                RecNode::Computation(id, self.arena.inner.compus[&id].clone())
+            }
+        };
+        let pop_proc_body = match &node {
+            | RecNode::Computation(
+                _,
+                Computation::Ext(CompuExt::LetProc(LetProc { procedure, recursive: true, .. })),
+            ) => {
+                self.active_proc_bodies.insert(*procedure);
+                Some(*procedure)
+            }
+            | _ => None,
+        };
+        self.advance(RecFrame { node, position: 0, pop_proc_body })
+    }
+
+    fn resume(&mut self, mut frame: RecFrame, child: EntityId) -> Step<Self> {
+        rec_set_child(&mut frame.node, frame.position, child);
+        if frame.position == 0
+            && let Some(p) = frame.pop_proc_body.take()
+        {
+            self.active_proc_bodies.remove(&p);
+        }
+        frame.position += 1;
+        self.advance(frame)
+    }
+}
+
+impl RecContifyFolder<'_> {
+    fn advance(&mut self, mut frame: RecFrame) -> Step<Self> {
+        if let Some(child) = rec_child(&frame.node, frame.position) {
+            return Step::Call { input: child, frame };
+        }
+        if let Some(p) = frame.pop_proc_body.take() {
+            self.active_proc_bodies.remove(&p);
+        }
+        Step::Return(self.finish(frame.node))
+    }
+
+    fn finish(&mut self, node: RecNode) -> EntityId {
+        match node {
+            | RecNode::Value(id, val) => {
+                self.arena.inner.values.replace_existing(id, val);
+                id.into()
+            }
+            | RecNode::Stack(id, st) => {
+                self.arena.inner.stacks.replace_existing(id, st);
+                id.into()
+            }
+            | RecNode::Computation(id, compu) => self.finish_compu(id, compu).into(),
+        }
+    }
+
+    fn finish_compu(&mut self, id: CompuId, compu: Computation) -> CompuId {
+        if let Computation::Ext(CompuExt::CallProc(CallProc { procedure, stack })) = compu {
+            if !self.active_proc_bodies.contains(&procedure)
+                && let Some(cand) = self.candidates.get(&procedure).cloned()
+                && let Some(rewritten) = self.try_contify_call(&cand, stack)
+            {
+                return rewritten;
+            }
+            self.arena.inner.compus.replace_existing(id, CallProc { procedure, stack }.into());
+            return id;
+        }
+        self.arena.inner.compus.replace_existing(id, compu);
+        id
+    }
+
+    fn try_contify_call(&mut self, cand: &TailRecProc, stack: StackId) -> Option<CompuId> {
+        let (entry_dtor, args, cur) = match_prefix_stack(&self.arena.inner, stack, &cand.prefix)?;
+        let Stack::Ext(StackExt::Kont(Kont { binder: kont_pat, body: kont_body })) =
+            self.arena.inner.stacks[&cur]
+        else {
+            return None;
+        };
+        if cand.external_calls > 1 {
+            if self.clones_remaining == 0 {
+                return None;
+            }
+            self.clones_remaining -= 1;
+        }
+
+        let base_name = self.arena.admin.def_name(&cand.procedure);
+        let p_local =
+            self.arena.admin.alloc_def(VarName::new(format!("{}_local", base_name.as_str())));
+
+        // Try Case-of-Join when every return in `cand` is a matching constructor.
+        if let Some(wrapped) =
+            self.try_contify_case_of_join(cand, p_local, &entry_dtor, &args, kont_pat, kont_body)
+        {
+            return Some(wrapped);
+        }
+
+        // General Transform B: hoist `join` procedure around `p_local`.
+        let mut subst = HashMap::new();
+        subst.insert(cand.procedure, p_local);
+        let cloned_body = self.arena.freshen_compu(cand.body, &subst);
+        let returns =
+            collect_pure_ambient_returns_ignoring_self(&self.arena.inner, cloned_body, p_local);
+        let zero_arg = kont_pat.vars(&self.arena.inner).0.is_empty() && cand.all_discardable;
+        let join_proc = self.arena.admin.alloc_def(VarName::new("join"));
+        let join_proto = if zero_arg {
+            None
+        } else {
+            self.arena
+                .inner
+                .pattern_protocols
+                .get(kont_pat)
+                .cloned()
+                .map(|p| StackProtocol::Argument(Box::new(p), Box::new(StackProtocol::Unknown)))
+        };
+        let join_body = if zero_arg {
+            kont_body
+        } else {
+            let s = StackVar.build(self.arena, None);
+            Let { binder: Cons(kont_pat, StackVar), bindee: s, tail: kont_body }
+                .build(self.arena, None)
+        };
+        for (ret_id, val) in returns {
+            let s = StackVar.build(self.arena, None);
+            let call_stack = if zero_arg { s } else { Cons(val, s).build(self.arena, None) };
+            self.arena.inner.compus.replace_existing(
+                ret_id,
+                CallProc { procedure: join_proc, stack: call_stack }.into(),
+            );
+        }
+        let mut call_stack = StackVar.build(self.arena, None);
+        for &arg in args.iter().rev() {
+            call_stack = Cons(arg, call_stack).build(self.arena, None);
+        }
+        if let Some(dtor) = entry_dtor {
+            call_stack = Cons(dtor, call_stack).build(self.arena, None);
+        }
+        let entry_call = CallProc { procedure: p_local, stack: call_stack }.build(self.arena, None);
+        let local_lp = LetProc {
+            procedure: p_local,
+            recursive: true,
+            stack: StackVar,
+            body: cloned_body,
+            tail: entry_call,
+        }
+        .build(self.arena, None);
+        let wrapped = LetProc {
+            procedure: join_proc,
+            recursive: false,
+            stack: StackVar,
+            body: join_body,
+            tail: local_lp,
+        }
+        .build(self.arena, None);
+        if let Some(proto) = join_proto {
+            self.arena.inner.compu_protocols.insert_new(wrapped, proto);
+        }
+        Some(wrapped)
+    }
+
+    fn try_contify_case_of_join(
+        &mut self, cand: &TailRecProc, p_local: DefId, entry_dtor: &Option<DtorIdx>,
+        args: &[ValueId], kont_pat: VPatId, kont_body: CompuId,
+    ) -> Option<CompuId> {
+        let tags = cand.all_ctor_tags.as_ref()?;
+        let coj = match_case_of_join(&self.arena.inner, kont_pat, kont_body)?;
+        let leading_procs = coj.leading_procs;
+        let kont_arms: Vec<(CtorIdx, VPatId, CompuId, bool)> = coj
+            .arms
+            .iter()
+            .map(|arm| {
+                let ValuePattern::Ctor(Ctor(ctor, pay_pat)) =
+                    self.arena.inner.vpats[&arm.binder].clone()
+                else {
+                    unreachable!()
+                };
+                let zero_arg = pay_pat.vars(&self.arena.inner).0.is_empty();
+                (ctor, pay_pat, arm.tail, zero_arg)
+            })
+            .collect();
+        if !tags.iter().all(|&tag| kont_arms.iter().any(|(c, _, _, _)| c.idx == tag)) {
+            return None;
+        }
+        let mut subst = HashMap::new();
+        subst.insert(cand.procedure, p_local);
+        let cloned_body = self.arena.freshen_compu(cand.body, &subst);
+        let returns =
+            collect_pure_ambient_returns_ignoring_self(&self.arena.inner, cloned_body, p_local);
+        let payload_ok = returns.iter().all(|&(_, val)| {
+            let Value::Ctor(Ctor(c, pay)) = &self.arena.inner.values[&val] else {
+                return false;
+            };
+            let Some(idx) = kont_arms.iter().position(|(kc, _, _, _)| kc.idx == c.idx) else {
+                return false;
+            };
+            !kont_arms[idx].3 || is_discardable(&self.arena.inner, *pay)
+        });
+        if !payload_ok {
+            return None;
+        }
+        let mut arm_procs = Vec::with_capacity(kont_arms.len());
+        for (_, pay_pat, arm_tail, zero_arg) in &kont_arms {
+            let proc_def = self.arena.admin.alloc_def(VarName::new("join_arm"));
+            let body = if *zero_arg {
+                *arm_tail
+            } else {
+                let s = StackVar.build(self.arena, None);
+                Let { binder: Cons(*pay_pat, StackVar), bindee: s, tail: *arm_tail }
+                    .build(self.arena, None)
+            };
+            let proto =
+                if *zero_arg {
+                    None
+                } else {
+                    self.arena.inner.pattern_protocols.get(*pay_pat).cloned().map(|p| {
+                        StackProtocol::Argument(Box::new(p), Box::new(StackProtocol::Unknown))
+                    })
+                };
+            arm_procs.push((proc_def, body, *zero_arg, proto));
+        }
+        for (ret_id, val) in returns {
+            let Value::Ctor(Ctor(c, pay)) = self.arena.inner.values[&val].clone() else {
+                unreachable!()
+            };
+            let idx = kont_arms.iter().position(|(kc, _, _, _)| kc.idx == c.idx).unwrap();
+            let (proc_def, _, zero_arg, _) = &arm_procs[idx];
+            let s = StackVar.build(self.arena, None);
+            let call_stack = if *zero_arg { s } else { Cons(pay, s).build(self.arena, None) };
+            self.arena.inner.compus.replace_existing(
+                ret_id,
+                CallProc { procedure: *proc_def, stack: call_stack }.into(),
+            );
+        }
+        let mut call_stack = StackVar.build(self.arena, None);
+        for &arg in args.iter().rev() {
+            call_stack = Cons(arg, call_stack).build(self.arena, None);
+        }
+        if let Some(dtor) = entry_dtor.clone() {
+            call_stack = Cons(dtor, call_stack).build(self.arena, None);
+        }
+        let entry_call = CallProc { procedure: p_local, stack: call_stack }.build(self.arena, None);
+        let mut wrapped = LetProc {
+            procedure: p_local,
+            recursive: true,
+            stack: StackVar,
+            body: cloned_body,
+            tail: entry_call,
+        }
+        .build(self.arena, None);
+        for (proc_def, body, _, proto) in arm_procs.into_iter().rev() {
+            wrapped = LetProc {
+                procedure: proc_def,
+                recursive: false,
+                stack: StackVar,
+                body,
+                tail: wrapped,
+            }
+            .build(self.arena, None);
+            if let Some(proto) = proto {
+                self.arena.inner.compu_protocols.insert_new(wrapped, proto);
+            }
+        }
+        for lp_id in leading_procs.into_iter().rev() {
+            let Computation::Ext(CompuExt::LetProc(mut lp)) =
+                self.arena.inner.compus[&lp_id].clone()
+            else {
+                unreachable!()
+            };
+            lp.tail = wrapped;
+            self.arena.inner.compus.replace_existing(lp_id, lp.into());
+            wrapped = lp_id;
+        }
+        Some(wrapped)
+    }
+}
+
+fn collect_pure_ambient_returns_ignoring_self(
+    arena: &SpsInnerArena, core: CompuId, self_proc: DefId,
+) -> Vec<(CompuId, ValueId)> {
+    let mut returns = Vec::new();
+    let mut work = vec![core];
+    while let Some(id) = work.pop() {
+        match &arena.compus[&id] {
+            | Computation::Ext(CompuExt::Ret(SReturn { stack, value }))
+                if matches!(arena.stacks[stack], Stack::Var(StackVar)) =>
+            {
+                returns.push((id, *value));
+            }
+            | Computation::Ext(CompuExt::CallProc(CallProc { procedure, .. }))
+                if *procedure == self_proc => {}
+            | Computation::LetValue(Let { tail, .. })
+            | Computation::ProductMatch(SProductMatch { body: tail, .. })
+            | Computation::Memory(
+                MemoryStep::Load { next: tail, .. } | MemoryStep::Store { next: tail, .. },
+            ) => work.push(*tail),
+            | Computation::LetArg(Let { bindee, tail, .. })
+            | Computation::LetStack(Let { bindee, tail, .. })
+                if matches!(arena.stacks[bindee], Stack::Var(StackVar)) =>
+            {
+                work.push(*tail);
+            }
+            | Computation::Compare(CompareBranch { when_true, when_false, .. }) => {
+                work.push(*when_false);
+                work.push(*when_true);
+            }
+            | Computation::CoprodMatch(SCoprodMatch { arms, .. }) => {
+                work.extend(arms.iter().map(|arm| arm.tail));
+            }
+            | Computation::CoCase(SCoMatch { scrut, arms })
+                if matches!(arena.stacks[scrut], Stack::Var(StackVar)) =>
+            {
+                work.extend(arms.iter().map(|arm| arm.tail));
+            }
+            | Computation::Ext(CompuExt::LetProc(LetProc { body, tail, .. })) => {
+                work.push(*tail);
+                work.push(*body);
+            }
+            | _ => {}
+        }
+    }
+    returns
+}
+
+fn rec_child(node: &RecNode, position: usize) -> Option<EntityId> {
+    match node {
+        | RecNode::Value(_, val) => match val {
+            | Value::Ext(ValueExt::Closure(Closure { body, .. })) => {
+                (position == 0).then_some((*body).into())
+            }
+            | Value::Ctor(Ctor(_, body)) => (position == 0).then_some((*body).into()),
+            | Value::VCons(VCons { items, .. }) => items.get(position).map(|&id| id.into()),
+            | Value::Primitive(Primitive { operands, .. }) => {
+                operands.get(position).map(|&id| id.into())
+            }
+            | Value::AddrOffset(AddrOffset { base, displacement }) => {
+                [(*base).into(), (*displacement).into()].get(position).copied()
+            }
+            | Value::Hole(_) | Value::Var(_) | Value::Triv(_) | Value::Literal(_) => None,
+        },
+        | RecNode::Stack(_, st) => match st {
+            | Stack::Var(_) => None,
+            | Stack::Arg(Cons(v, r)) => [(*v).into(), (*r).into()].get(position).copied(),
+            | Stack::Tag(Cons(_, r)) => (position == 0).then_some((*r).into()),
+            | Stack::Ext(StackExt::Kont(Kont { body, .. })) => {
+                (position == 0).then_some((*body).into())
+            }
+        },
+        | RecNode::Computation(_, c) => match c {
+            | Computation::Hole(SHole(s))
+            | Computation::ExternCall(ExternCall { stack: s, .. })
+            | Computation::Ext(CompuExt::CallProc(CallProc { stack: s, .. })) => {
+                (position == 0).then_some((*s).into())
+            }
+            | Computation::Ext(CompuExt::Force(SForce { thunk, stack })) => {
+                [(*thunk).into(), (*stack).into()].get(position).copied()
+            }
+            | Computation::Ext(CompuExt::Ret(SReturn { stack, value })) => {
+                [(*stack).into(), (*value).into()].get(position).copied()
+            }
+            | Computation::Ext(CompuExt::Fix(SFix { stack, body, .. })) => {
+                [(*stack).into(), (*body).into()].get(position).copied()
+            }
+            | Computation::Ext(CompuExt::LetProc(LetProc { body, tail, .. })) => {
+                [(*body).into(), (*tail).into()].get(position).copied()
+            }
+            | Computation::ProductMatch(SProductMatch { scrut, body, .. }) => {
+                [(*scrut).into(), (*body).into()].get(position).copied()
+            }
+            | Computation::Compare(CompareBranch { operands, when_true, when_false, .. }) => {
+                [operands[0].into(), operands[1].into(), (*when_true).into(), (*when_false).into()]
+                    .get(position)
+                    .copied()
+            }
+            | Computation::CoprodMatch(SCoprodMatch { scrut, arms }) => {
+                if position == 0 {
+                    Some((*scrut).into())
+                } else {
+                    arms.get(position - 1).map(|arm| arm.tail.into())
+                }
+            }
+            | Computation::LetValue(Let { bindee, tail, .. }) => {
+                [(*bindee).into(), (*tail).into()].get(position).copied()
+            }
+            | Computation::LetArg(Let { bindee, tail, .. })
+            | Computation::LetStack(Let { bindee, tail, .. }) => {
+                [(*bindee).into(), (*tail).into()].get(position).copied()
+            }
+            | Computation::CoCase(SCoMatch { scrut, arms }) => {
+                if position == 0 {
+                    Some((*scrut).into())
+                } else {
+                    arms.get(position - 1).map(|arm| arm.tail.into())
+                }
+            }
+            | Computation::Memory(MemoryStep::Load { address, next, .. }) => {
+                [(*address).into(), (*next).into()].get(position).copied()
+            }
+            | Computation::Memory(MemoryStep::Store { address, value, next, .. }) => {
+                [(*address).into(), (*value).into(), (*next).into()].get(position).copied()
+            }
+        },
+    }
+}
+
+fn rec_set_child(node: &mut RecNode, position: usize, child: EntityId) {
+    match node {
+        | RecNode::Value(_, val) => match (val, child) {
+            | (Value::Ext(ValueExt::Closure(Closure { body, .. })), EntityId::Computation(c)) => {
+                *body = c
+            }
+            | (Value::Ctor(Ctor(_, body)), EntityId::Value(v)) => *body = v,
+            | (Value::VCons(VCons { items, .. }), EntityId::Value(v)) => items[position] = v,
+            | (Value::Primitive(Primitive { operands, .. }), EntityId::Value(v)) => {
+                operands[position] = v
+            }
+            | (Value::AddrOffset(AddrOffset { base, displacement }), EntityId::Value(v)) => {
+                if position == 0 {
+                    *base = v;
+                } else {
+                    *displacement = v;
+                }
+            }
+            | _ => unreachable!("mismatched rec value child"),
+        },
+        | RecNode::Stack(_, st) => match (st, child) {
+            | (Stack::Arg(Cons(v, _)), EntityId::Value(id)) if position == 0 => *v = id,
+            | (Stack::Arg(Cons(_, r)) | Stack::Tag(Cons(_, r)), EntityId::Stack(id)) => *r = id,
+            | (Stack::Ext(StackExt::Kont(Kont { body, .. })), EntityId::Computation(c)) => {
+                *body = c
+            }
+            | _ => unreachable!("mismatched rec stack child"),
+        },
+        | RecNode::Computation(_, c) => rec_set_compu_child(c, position, child),
+    }
+}
+
+fn rec_set_compu_child(c: &mut Computation, position: usize, child: EntityId) {
+    match (c, child) {
+        | (
+            Computation::Hole(SHole(s))
+            | Computation::ExternCall(ExternCall { stack: s, .. })
+            | Computation::Ext(CompuExt::CallProc(CallProc { stack: s, .. })),
+            EntityId::Stack(id),
+        ) => *s = id,
+        | (Computation::Ext(CompuExt::Force(SForce { thunk, .. })), EntityId::Value(v))
+            if position == 0 =>
+        {
+            *thunk = v
+        }
+        | (Computation::Ext(CompuExt::Force(SForce { stack, .. })), EntityId::Stack(s))
+            if position == 1 =>
+        {
+            *stack = s
+        }
+        | (Computation::Ext(CompuExt::Ret(SReturn { stack, .. })), EntityId::Stack(s))
+            if position == 0 =>
+        {
+            *stack = s
+        }
+        | (Computation::Ext(CompuExt::Ret(SReturn { value, .. })), EntityId::Value(v))
+            if position == 1 =>
+        {
+            *value = v
+        }
+        | (Computation::Ext(CompuExt::Fix(SFix { stack, .. })), EntityId::Stack(s))
+            if position == 0 =>
+        {
+            *stack = s
+        }
+        | (Computation::Ext(CompuExt::Fix(SFix { body, .. })), EntityId::Computation(id))
+            if position == 1 =>
+        {
+            *body = id
+        }
+        | (
+            Computation::Ext(CompuExt::LetProc(LetProc { body, tail, .. })),
+            EntityId::Computation(id),
+        ) => {
+            if position == 0 {
+                *body = id;
+            } else {
+                *tail = id;
+            }
+        }
+        | (Computation::ProductMatch(SProductMatch { scrut, .. }), EntityId::Value(v))
+            if position == 0 =>
+        {
+            *scrut = v
+        }
+        | (Computation::ProductMatch(SProductMatch { body, .. }), EntityId::Computation(id))
+            if position == 1 =>
+        {
+            *body = id
+        }
+        | (Computation::Compare(CompareBranch { operands, .. }), EntityId::Value(v))
+            if position < 2 =>
+        {
+            operands[position] = v
+        }
+        | (
+            Computation::Compare(CompareBranch { when_true, when_false, .. }),
+            EntityId::Computation(id),
+        ) => {
+            if position == 2 {
+                *when_true = id;
+            } else {
+                *when_false = id;
+            }
+        }
+        | (Computation::CoprodMatch(SCoprodMatch { scrut, .. }), EntityId::Value(v))
+            if position == 0 =>
+        {
+            *scrut = v
+        }
+        | (Computation::CoprodMatch(SCoprodMatch { arms, .. }), EntityId::Computation(id)) => {
+            arms[position - 1].tail = id
+        }
+        | (Computation::LetValue(Let { bindee, .. }), EntityId::Value(v)) if position == 0 => {
+            *bindee = v
+        }
+        | (Computation::LetValue(Let { tail, .. }), EntityId::Computation(id)) if position == 1 => {
+            *tail = id
+        }
+        | (
+            Computation::LetArg(Let { bindee, .. }) | Computation::LetStack(Let { bindee, .. }),
+            EntityId::Stack(s),
+        ) if position == 0 => *bindee = s,
+        | (
+            Computation::LetArg(Let { tail, .. }) | Computation::LetStack(Let { tail, .. }),
+            EntityId::Computation(id),
+        ) if position == 1 => *tail = id,
+        | (Computation::CoCase(SCoMatch { scrut, .. }), EntityId::Stack(s)) if position == 0 => {
+            *scrut = s
+        }
+        | (Computation::CoCase(SCoMatch { arms, .. }), EntityId::Computation(id)) => {
+            arms[position - 1].tail = id
+        }
+        | (Computation::Memory(MemoryStep::Load { address, .. }), EntityId::Value(v))
+            if position == 0 =>
+        {
+            *address = v
+        }
+        | (Computation::Memory(MemoryStep::Load { next, .. }), EntityId::Computation(id))
+            if position == 1 =>
+        {
+            *next = id
+        }
+        | (Computation::Memory(MemoryStep::Store { address, value, .. }), EntityId::Value(v)) => {
+            if position == 0 {
+                *address = v;
+            } else {
+                *value = v;
+            }
+        }
+        | (Computation::Memory(MemoryStep::Store { next, .. }), EntityId::Computation(id))
+            if position == 2 =>
+        {
+            *next = id
+        }
+        | _ => unreachable!("mismatched bj compu child"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{high::normalize::Normalizer, scheme::SpsScheme};
+
+    #[test]
+    fn tail_rec_with_nested_helper_and_cocase_prefix_contify_their_trailing_kont() {
+        // Case 1: Plain tail-rec proc containing a nested helper LetProc that calls back to it.
+        {
+            let mut arena = SpsArena::default();
+            let step = arena.admin.alloc_def(VarName::new("step"));
+            let helper = arena.admin.alloc_def(VarName::new("helper"));
+            let x = arena.admin.alloc_def(VarName::new("x"));
+            let hx = arena.admin.alloc_def(VarName::new("hx"));
+            let res = arena.admin.alloc_def(VarName::new("res"));
+
+            // helper(hx) = call step ! arg(hx) :: •
+            let h_s0 = StackVar.build(&mut arena, None);
+            let h_arg: ValueId = hx.build(&mut arena, None);
+            let h_call_s = Cons(h_arg, h_s0).build(&mut arena, None);
+            let h_call = CallProc { procedure: step, stack: h_call_s }.build(&mut arena, None);
+            let hx_pat: VPatId = hx.build(&mut arena, None);
+            let h_s1 = StackVar.build(&mut arena, None);
+            let h_body = Let { binder: Cons(hx_pat, StackVar), bindee: h_s1, tail: h_call }
+                .build(&mut arena, None);
+
+            // step(x) = letproc helper = ... in compare int/eq(x, 0) | true -> ret x | false -> call helper ! arg(x) :: •
+            let r_s = StackVar.build(&mut arena, None);
+            let x_ret: ValueId = x.build(&mut arena, None);
+            let when_true = SReturn { stack: r_s, value: x_ret }.build(&mut arena, None);
+            let c_s = StackVar.build(&mut arena, None);
+            let x_arg: ValueId = x.build(&mut arena, None);
+            let c_st = Cons(x_arg, c_s).build(&mut arena, None);
+            let when_false = CallProc { procedure: helper, stack: c_st }.build(&mut arena, None);
+            let x_cmp: ValueId = x.build(&mut arena, None);
+            let zero: ValueId = Literal::Integer(IntegerLiteral::Int(0)).build(&mut arena, None);
+            let cmp = CompareBranch {
+                operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+                operands: [x_cmp, zero],
+                when_true,
+                when_false,
+            }
+            .build(&mut arena, None);
+            let cmp_s = StackVar.build(&mut arena, None);
+            let cmp_guarded =
+                Let { binder: StackVar, bindee: cmp_s, tail: cmp }.build(&mut arena, None);
+            let with_helper = LetProc {
+                procedure: helper,
+                recursive: false,
+                stack: StackVar,
+                body: h_body,
+                tail: cmp_guarded,
+            }
+            .build(&mut arena, None);
+            let x_pat: VPatId = x.build(&mut arena, None);
+            let s_in = StackVar.build(&mut arena, None);
+            let step_body = Let { binder: Cons(x_pat, StackVar), bindee: s_in, tail: with_helper }
+                .build(&mut arena, None);
+
+            // call step ! arg(5) :: kont res -> ret res
+            let k_s = StackVar.build(&mut arena, None);
+            let res_u: ValueId = res.build(&mut arena, None);
+            let k_body = SReturn { stack: k_s, value: res_u }.build(&mut arena, None);
+            let res_pat: VPatId = res.build(&mut arena, None);
+            let kont = Kont { binder: res_pat, body: k_body }.build(&mut arena, None);
+            let five: ValueId = Literal::Integer(IntegerLiteral::Int(5)).build(&mut arena, None);
+            let call_s = Cons(five, kont).build(&mut arena, None);
+            let call = CallProc { procedure: step, stack: call_s }.build(&mut arena, None);
+            let root = LetProc {
+                procedure: step,
+                recursive: true,
+                stack: StackVar,
+                body: step_body,
+                tail: call,
+            }
+            .build(&mut arena, None);
+
+            let program =
+                FragmentProgram::try_new(SpsProgram::new(arena, root), SpsScheme::BranchJoin)
+                    .unwrap();
+            let out = Normalizer.run_infallible(Contifier.run_infallible(program));
+            let inner = &out.as_program().arena().inner;
+            assert!(
+                !inner.stacks.iter().any(|(_, s)| matches!(s, Stack::Ext(StackExt::Kont(_)))),
+                "tail-rec proc with nested helper LetProc must eliminate trailing Kont"
+            );
+        }
+
+        // Case 2: CoCase-headed tail-rec proc called with `tag(.go) :: arg(5) :: kont`.
+        {
+            let mut arena = SpsArena::default();
+            let stepper = arena.admin.alloc_def(VarName::new("stepper"));
+            let x = arena.admin.alloc_def(VarName::new("x"));
+            let res = arena.admin.alloc_def(VarName::new("res"));
+            let dtor = DtorIdx { idx: 0, name: DtorName::new(".go") };
+
+            let r_s = StackVar.build(&mut arena, None);
+            let x_ret: ValueId = x.build(&mut arena, None);
+            let when_true = SReturn { stack: r_s, value: x_ret }.build(&mut arena, None);
+            let rec_s0 = StackVar.build(&mut arena, None);
+            let x_arg: ValueId = x.build(&mut arena, None);
+            let rec_s1 = Cons(x_arg, rec_s0).build(&mut arena, None);
+            let rec_s2 = Cons(dtor.clone(), rec_s1).build(&mut arena, None);
+            let when_false = CallProc { procedure: stepper, stack: rec_s2 }.build(&mut arena, None);
+            let x_cmp: ValueId = x.build(&mut arena, None);
+            let zero: ValueId = Literal::Integer(IntegerLiteral::Int(0)).build(&mut arena, None);
+            let cmp = CompareBranch {
+                operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+                operands: [x_cmp, zero],
+                when_true,
+                when_false,
+            }
+            .build(&mut arena, None);
+            let cmp_s = StackVar.build(&mut arena, None);
+            let cmp_guarded =
+                Let { binder: StackVar, bindee: cmp_s, tail: cmp }.build(&mut arena, None);
+            let x_pat: VPatId = x.build(&mut arena, None);
+            let arm_s = StackVar.build(&mut arena, None);
+            let arm_body = Let { binder: Cons(x_pat, StackVar), bindee: arm_s, tail: cmp_guarded }
+                .build(&mut arena, None);
+            let scrut = StackVar.build(&mut arena, None);
+            let cocase = SCoMatch {
+                scrut,
+                arms: vec![CoMatcher { dtor: Cons(dtor.clone(), StackVar), tail: arm_body }],
+            }
+            .build(&mut arena, None);
+
+            let k_s = StackVar.build(&mut arena, None);
+            let res_u: ValueId = res.build(&mut arena, None);
+            let k_body = SReturn { stack: k_s, value: res_u }.build(&mut arena, None);
+            let res_pat: VPatId = res.build(&mut arena, None);
+            let kont = Kont { binder: res_pat, body: k_body }.build(&mut arena, None);
+            let five: ValueId = Literal::Integer(IntegerLiteral::Int(5)).build(&mut arena, None);
+            let s1 = Cons(five, kont).build(&mut arena, None);
+            let s2 = Cons(dtor, s1).build(&mut arena, None);
+            let call = CallProc { procedure: stepper, stack: s2 }.build(&mut arena, None);
+            let root = LetProc {
+                procedure: stepper,
+                recursive: true,
+                stack: StackVar,
+                body: cocase,
+                tail: call,
+            }
+            .build(&mut arena, None);
+
+            let program =
+                FragmentProgram::try_new(SpsProgram::new(arena, root), SpsScheme::BranchJoin)
+                    .unwrap();
+            let out = Normalizer.run_infallible(Contifier.run_infallible(program));
+            let inner = &out.as_program().arena().inner;
+            assert!(
+                !inner.stacks.iter().any(|(_, s)| matches!(s, Stack::Ext(StackExt::Kont(_)))),
+                "CoCase-headed tail-rec proc must eliminate trailing Kont"
+            );
+        }
+    }
+}

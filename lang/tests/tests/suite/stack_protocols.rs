@@ -91,7 +91,7 @@ impl Fixture {
     }
 
     /// Result value protocols surviving either on residual continuation blocks or on localized
-    /// branch-join labels (`Argument(result, Unknown)`).
+    /// or contified local join labels (`Argument(result, Unknown)`).
     fn continuation_protocols(arena: &SpsLowInnerArena) -> impl Iterator<Item = &ValueProtocol> {
         arena
             .entry_protocols

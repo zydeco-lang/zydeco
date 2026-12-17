@@ -1,14 +1,17 @@
-//! Branch-guarded continuation localization and Case-of-Join factoring.
+//! Branch-guarded continuation localization and Case-of-Join contraction.
 //!
 //! Turns a local continuation guarding a `Compare` or `CoprodMatch` (`let • = (kont p -> M) in B`)
-//! into second-class `LetProc` join points so closure conversion lowers them to local labels rather
-//! than heap-allocated continuation packages.
+//! into direct control flow or second-class `LetProc` join points so closure conversion lowers them
+//! to local labels rather than heap-allocated continuation packages.
 //!
 //! Two rewrites apply in post-order (inner branches first) under `BranchJoin` and `Full`:
-//! - **Case-of-Join**: when `M` immediately matches constructors on `p` and at least one arm of `B`
-//!   returns a known constructor directly, each directly hit arm is factored into a `LetProc`
-//!   (0-arg when the payload binder binds no variables), letting direct arms jump straight to their
-//!   target without allocating the constructor or running the intermediate `CoprodMatch`.
+//! - **Case-of-Join**: when `M` (after any leading `LetProc`s that do not mention `p`) matches
+//!   constructors on `p` and at least one arm of `B` returns a known constructor directly, arms
+//!   reached by a single direct leaf with no residual dispatch consumer inline directly (binding
+//!   non-empty payloads with `LetValue`), while arms reached multiple times or alongside a residual
+//!   dispatch consumer factor into a shared `LetProc` (0-arg when the payload binder binds no
+//!   variables). Any dead let-bound nullary constructors eliminated by the rewrite are dropped on
+//!   the way back out.
 //! - **Plain branch join**: when every ambient `•` use in `B` is a pure `Ret(•, v)` leaf, `M`
 //!   becomes one local `LetProc` receiving `p` (or 0-arg when `p` binds nothing and every `v` is
 //!   discardable), and each return becomes a direct `CallProc`.
@@ -34,7 +37,12 @@ pub(super) fn localize_branch_joins(
         return root;
     }
     let EntityId::Computation(new_root) = Explicit::run(
-        &mut BranchJoinFolder { arena, scheme, nullary_ctors: FxHashMap::default() },
+        &mut BranchJoinFolder {
+            arena,
+            scheme,
+            nullary_ctors: FxHashMap::default(),
+            eliminated_nullary_ctors: FxHashSet::default(),
+        },
         root.into(),
     ) else {
         unreachable!("root remains a computation")
@@ -46,6 +54,7 @@ struct BranchJoinFolder<'a> {
     arena: &'a mut SpsArena,
     scheme: SpsScheme,
     nullary_ctors: FxHashMap<DefId, CtorIdx>,
+    eliminated_nullary_ctors: FxHashSet<DefId>,
 }
 
 enum BjNode {
@@ -133,19 +142,52 @@ impl BranchJoinFolder<'_> {
     }
 
     fn finish_compu(&mut self, id: CompuId, compu: Computation) -> CompuId {
+        if let Computation::LetValue(Let { binder, bindee, tail }) = compu {
+            if let ValuePattern::Var(def) = self.arena.inner.vpats[&binder]
+                && self.eliminated_nullary_ctors.remove(&def)
+                && !mentions_def(&self.arena.inner, tail.into(), def)
+            {
+                return tail;
+            }
+            self.arena.inner.compus.replace_existing(id, Let { binder, bindee, tail }.into());
+            return id;
+        }
         if let Computation::LetStack(Let { binder: StackVar, bindee, tail }) = compu {
             if let Stack::Ext(StackExt::Kont(Kont { binder: kont_pat, body: kont_body })) =
                 self.arena.inner.stacks[&bindee]
-                && matches!(
-                    self.arena.inner.compus[&tail],
-                    Computation::Compare(_) | Computation::CoprodMatch(_)
-                )
             {
-                if let Some(rewritten) = self.try_case_of_join(id, kont_pat, kont_body, tail) {
-                    return rewritten;
+                let mut leading_tail_procs = Vec::new();
+                let mut inner_tail = tail;
+                if self.scheme == SpsScheme::Full {
+                    while let Computation::Ext(CompuExt::LetProc(LetProc { tail: next, .. })) =
+                        self.arena.inner.compus[&inner_tail]
+                    {
+                        leading_tail_procs.push(inner_tail);
+                        inner_tail = next;
+                    }
                 }
-                if let Some(rewritten) = self.try_plain_join(id, kont_pat, kont_body, tail) {
-                    return rewritten;
+                if matches!(
+                    self.arena.inner.compus[&inner_tail],
+                    Computation::Compare(_) | Computation::CoprodMatch(_)
+                ) {
+                    if let Some(rewritten) =
+                        self.try_case_of_join(id, kont_pat, kont_body, inner_tail)
+                    {
+                        return wrap_let_procs(
+                            &mut self.arena.inner,
+                            leading_tail_procs,
+                            rewritten,
+                        );
+                    }
+                    if let Some(rewritten) =
+                        self.try_plain_join(id, kont_pat, kont_body, inner_tail)
+                    {
+                        return wrap_let_procs(
+                            &mut self.arena.inner,
+                            leading_tail_procs,
+                            rewritten,
+                        );
+                    }
                 }
             }
             self.arena
@@ -161,12 +203,13 @@ impl BranchJoinFolder<'_> {
     fn try_case_of_join(
         &mut self, let_stack_id: CompuId, kont_pat: VPatId, kont_body: CompuId, branch: CompuId,
     ) -> Option<CompuId> {
-        let kont_arms = match_case_of_join(&self.arena.inner, kont_pat, kont_body)?;
+        let CaseOfJoin { leading_procs, arms: kont_arms } =
+            match_case_of_join(&self.arena.inner, kont_pat, kont_body)?;
         let branch_arms = branch_arm_tails(&self.arena.inner, branch)?;
 
-        let mut direct_leaves: Vec<Option<(DirectCtorLeaf, usize)>> =
+        let mut direct_leaves: Vec<Option<(usize, DirectCtorLeaf, usize)>> =
             Vec::with_capacity(branch_arms.len());
-        let mut hit_arm = vec![false; kont_arms.len()];
+        let mut direct_hits = vec![0usize; kont_arms.len()];
         let mut direct_count = 0usize;
         let mut non_direct_arms = Vec::new();
 
@@ -176,8 +219,8 @@ impl BranchJoinFolder<'_> {
                 && let Some(idx) = kont_arms.iter().position(|arm| arm.ctor.idx == leaf.ctor_idx)
                 && kont_arms[idx].accepts_leaf(&self.arena.inner, &leaf)
             {
-                hit_arm[idx] = true;
-                direct_leaves.push(Some((leaf, idx)));
+                direct_hits[idx] += 1;
+                direct_leaves.push(Some((arm_index, leaf, idx)));
                 direct_count += 1;
             } else {
                 direct_leaves.push(None);
@@ -193,11 +236,14 @@ impl BranchJoinFolder<'_> {
         // If a non-direct arm remains, verify we can install the dispatch continuation exclusively
         // inside that arm without altering the ambient stack seen by direct arms, and ensure any
         // factored arm called across that continuation barrier stays within the capture budget.
-        let non_direct_placement = if let Some(&(arm_index, arm_tail)) = non_direct_arms.first() {
+        let non_direct = if let Some(&(arm_index, arm_tail)) = non_direct_arms.first() {
             let placement = classify_non_direct_arm(&self.arena.inner, self.scheme, arm_tail)?;
             if !matches!(placement, NonDirectPlacement::SingleDirectReturn(_, _)) {
+                if !leading_procs.is_empty() {
+                    return None;
+                }
                 for (idx, kont_arm) in kont_arms.iter().enumerate() {
-                    if hit_arm[idx]
+                    if direct_hits[idx] > 0
                         && free_capture_count(&self.arena.inner, kont_arm)
                             > MAX_CROSS_CLOSURE_CAPTURES
                     {
@@ -205,20 +251,24 @@ impl BranchJoinFolder<'_> {
                     }
                 }
             }
-            Some((arm_index, arm_tail, placement))
+            Some(NonDirectArm { arm_index, arm_tail, placement })
         } else {
             None
         };
 
+        let has_non_direct = non_direct.is_some();
         let site = self.arena.admin.term_site(let_stack_id);
-        let mut arm_procs: Vec<Option<(DefId, CompuId, bool, Option<StackProtocol>)>> =
-            Vec::with_capacity(kont_arms.len());
+        let mut arm_procs: Vec<Option<FactoredArm>> = Vec::with_capacity(kont_arms.len());
         for (idx, kont_arm) in kont_arms.iter().enumerate() {
-            if !hit_arm[idx] {
+            // Arms hit by two or more direct leaves, or by both a direct leaf and a residual
+            // dispatch consumer, factor into a shared `LetProc`. Arms hit by exactly one direct
+            // leaf with no dispatch consumer inline directly at that leaf.
+            let needs_proc = direct_hits[idx] >= 2 || (has_non_direct && direct_hits[idx] >= 1);
+            if !needs_proc {
                 arm_procs.push(None);
                 continue;
             }
-            let proc_def = self.arena.admin.alloc_def(VarName::new("join_arm"));
+            let procedure = self.arena.admin.alloc_def(VarName::new("join_arm"));
             let body = if kont_arm.zero_arg {
                 kont_arm.tail
             } else {
@@ -226,7 +276,7 @@ impl BranchJoinFolder<'_> {
                 Let { binder: Cons(kont_arm.pay_pat, StackVar), bindee: s, tail: kont_arm.tail }
                     .build(self.arena, site)
             };
-            let proto =
+            let protocol =
                 if kont_arm.zero_arg {
                     None
                 } else {
@@ -234,75 +284,112 @@ impl BranchJoinFolder<'_> {
                         StackProtocol::Argument(Box::new(p), Box::new(StackProtocol::Unknown))
                     })
                 };
-            arm_procs.push(Some((proc_def, body, kont_arm.zero_arg, proto)));
+            arm_procs.push(Some(FactoredArm {
+                procedure,
+                body,
+                zero_arg: kont_arm.zero_arg,
+                protocol,
+            }));
         }
 
-        for direct in direct_leaves.into_iter().flatten() {
-            let (leaf, idx) = direct;
-            let (proc_def, _, zero_arg, _) = arm_procs[idx].as_ref().expect("hit arm factored");
-            let arg = if *zero_arg { None } else { Some(leaf.payload.expect("payload checked")) };
-            let call = build_call_proc(self.arena, self.scheme, *proc_def, arg, site);
-            self.arena.inner.compus.replace_existing(leaf.ret_compu, call);
-        }
-
-        if let Some((arm_index, arm_tail, placement)) = non_direct_placement {
-            match placement {
-                | NonDirectPlacement::SingleDirectReturn(ret_compu, scrut) => {
-                    let dispatch = build_dispatch_match(
-                        self.arena,
-                        self.scheme,
-                        scrut,
-                        &kont_arms,
-                        &arm_procs,
-                        site,
+        for (arm_index, leaf, idx) in direct_leaves.into_iter().flatten() {
+            if let Some(def) = leaf.nullary_source {
+                self.eliminated_nullary_ctors.insert(def);
+            }
+            if let Some(factored) = &arm_procs[idx] {
+                let arg = if factored.zero_arg {
+                    None
+                } else {
+                    Some(leaf.payload.expect("payload checked"))
+                };
+                let call = build_call_proc(self.arena, self.scheme, factored.procedure, arg, site);
+                self.arena.inner.compus.replace_existing(leaf.ret_compu, call);
+            } else {
+                let kont_arm = &kont_arms[idx];
+                if kont_arm.zero_arg {
+                    replace_direct_leaf_tail(
+                        &mut self.arena.inner,
+                        branch,
+                        arm_index,
+                        leaf.parent_compu,
+                        kont_arm.tail,
                     );
-                    self.arena.inner.compus.replace_existing(ret_compu, dispatch);
-                }
-                | NonDirectPlacement::SingleBareConsumer => {
-                    let dispatch_kont =
-                        build_dispatch_kont(self.arena, self.scheme, &kont_arms, &arm_procs, site);
-                    replace_single_bare_ambient(self.arena, arm_tail, dispatch_kont);
-                }
-                | NonDirectPlacement::LeadingAmbientGuard => {
-                    let dispatch_kont =
-                        build_dispatch_kont(self.arena, self.scheme, &kont_arms, &arm_procs, site);
-                    let Computation::LetStack(Let { tail: inner, .. }) =
-                        self.arena.inner.compus[&arm_tail]
-                    else {
-                        unreachable!("classified as leading ambient guard")
-                    };
-                    self.arena.inner.compus.replace_existing(
-                        arm_tail,
-                        Let { binder: StackVar, bindee: dispatch_kont, tail: inner }.into(),
-                    );
-                }
-                | NonDirectPlacement::FullWrap => {
-                    let dispatch_kont =
-                        build_dispatch_kont(self.arena, self.scheme, &kont_arms, &arm_procs, site);
-                    let wrapped = Let { binder: StackVar, bindee: dispatch_kont, tail: arm_tail }
-                        .build(self.arena, site);
-                    set_branch_arm_tail(&mut self.arena.inner, branch, arm_index, wrapped);
+                } else {
+                    let payload = leaf.payload.expect("payload checked");
+                    let bind =
+                        Let { binder: kont_arm.pay_pat, bindee: payload, tail: kont_arm.tail }
+                            .into();
+                    self.arena.inner.compus.replace_existing(leaf.ret_compu, bind);
                 }
             }
+        }
+
+        if let Some(non_direct) = non_direct {
+            self.install_non_direct_dispatch(branch, non_direct, &kont_arms, &arm_procs, site);
         }
 
         let mut wrapped = guard_branch(self.arena, self.scheme, branch, site);
-        for entry in arm_procs.into_iter().rev().flatten() {
-            let (proc_def, body, _, proto) = entry;
+        for factored in arm_procs.into_iter().rev().flatten() {
             let let_proc = LetProc {
-                procedure: proc_def,
+                procedure: factored.procedure,
                 recursive: false,
                 stack: StackVar,
-                body,
+                body: factored.body,
                 tail: wrapped,
             }
             .build(self.arena, site);
-            if let Some(protocol) = proto {
+            if let Some(protocol) = factored.protocol {
                 self.arena.inner.compu_protocols.insert_new(let_proc, protocol);
             }
             wrapped = let_proc;
         }
+        wrapped = wrap_let_procs(&mut self.arena.inner, leading_procs, wrapped);
         Some(wrapped)
+    }
+
+    fn install_non_direct_dispatch(
+        &mut self, branch: CompuId, non_direct: NonDirectArm, kont_arms: &[KontCtorArm],
+        arm_procs: &[Option<FactoredArm>], site: Option<crate::ir::TermId>,
+    ) {
+        let NonDirectArm { arm_index, arm_tail, placement } = non_direct;
+        match placement {
+            | NonDirectPlacement::SingleDirectReturn(ret_compu, scrut) => {
+                let dispatch = build_dispatch_match(
+                    self.arena,
+                    self.scheme,
+                    scrut,
+                    kont_arms,
+                    arm_procs,
+                    site,
+                );
+                self.arena.inner.compus.replace_existing(ret_compu, dispatch);
+            }
+            | NonDirectPlacement::SingleBareConsumer => {
+                let dispatch_kont =
+                    build_dispatch_kont(self.arena, self.scheme, kont_arms, arm_procs, site);
+                replace_single_bare_ambient(self.arena, arm_tail, dispatch_kont);
+            }
+            | NonDirectPlacement::LeadingAmbientGuard => {
+                let dispatch_kont =
+                    build_dispatch_kont(self.arena, self.scheme, kont_arms, arm_procs, site);
+                let Computation::LetStack(Let { tail: inner, .. }) =
+                    self.arena.inner.compus[&arm_tail]
+                else {
+                    unreachable!("classified as leading ambient guard")
+                };
+                self.arena.inner.compus.replace_existing(
+                    arm_tail,
+                    Let { binder: StackVar, bindee: dispatch_kont, tail: inner }.into(),
+                );
+            }
+            | NonDirectPlacement::FullWrap => {
+                let dispatch_kont =
+                    build_dispatch_kont(self.arena, self.scheme, kont_arms, arm_procs, site);
+                let wrapped = Let { binder: StackVar, bindee: dispatch_kont, tail: arm_tail }
+                    .build(self.arena, site);
+                set_branch_arm_tail(&mut self.arena.inner, branch, arm_index, wrapped);
+            }
+        }
     }
 
     fn try_plain_join(
@@ -357,6 +444,13 @@ impl BranchJoinFolder<'_> {
     }
 }
 
+struct FactoredArm {
+    procedure: DefId,
+    body: CompuId,
+    zero_arg: bool,
+    protocol: Option<StackProtocol>,
+}
+
 struct KontCtorArm {
     ctor: CtorIdx,
     pay_pat: VPatId,
@@ -374,10 +468,23 @@ impl KontCtorArm {
     }
 }
 
+struct CaseOfJoin {
+    leading_procs: Vec<CompuId>,
+    arms: Vec<KontCtorArm>,
+}
+
 struct DirectCtorLeaf {
+    parent_compu: Option<CompuId>,
     ret_compu: CompuId,
     ctor_idx: usize,
     payload: Option<ValueId>,
+    nullary_source: Option<DefId>,
+}
+
+struct NonDirectArm {
+    arm_index: usize,
+    arm_tail: CompuId,
+    placement: NonDirectPlacement,
 }
 
 enum NonDirectPlacement {
@@ -394,10 +501,20 @@ enum NonDirectPlacement {
 
 fn match_case_of_join(
     arena: &SpsInnerArena, binder: VPatId, mut cursor: CompuId,
-) -> Option<Vec<KontCtorArm>> {
+) -> Option<CaseOfJoin> {
     let ValuePattern::Var(z) = arena.vpats[&binder] else {
         return None;
     };
+    let mut leading_procs = Vec::new();
+    while let Computation::Ext(CompuExt::LetProc(LetProc { body, tail, .. })) =
+        arena.compus[&cursor]
+    {
+        if mentions_def(arena, body.into(), z) {
+            return None;
+        }
+        leading_procs.push(cursor);
+        cursor = tail;
+    }
     while let Computation::LetStack(Let { bindee, tail, .. }) = arena.compus[&cursor] {
         if !matches!(arena.stacks[&bindee], Stack::Var(StackVar)) {
             return None;
@@ -427,13 +544,14 @@ fn match_case_of_join(
             zero_arg,
         });
     }
-    Some(parsed)
+    Some(CaseOfJoin { leading_procs, arms: parsed })
 }
 
 fn match_direct_ctor_return(
     arena: &SpsInnerArena, nullary_ctors: &FxHashMap<DefId, CtorIdx>, mut compu: CompuId,
 ) -> Option<DirectCtorLeaf> {
     let mut local_nullary: Vec<(DefId, usize)> = Vec::new();
+    let mut parent_compu = None;
     for _ in 0..MAX_PREFIX_STEPS {
         match arena.compus[&compu] {
             | Computation::LetValue(Let { binder, bindee, tail }) => {
@@ -443,30 +561,51 @@ fn match_direct_ctor_return(
                 {
                     local_nullary.push((def, ctor.idx));
                 }
+                parent_compu = Some(compu);
                 compu = tail;
             }
             | Computation::ProductMatch(SProductMatch { body: tail, .. })
             | Computation::Memory(
                 MemoryStep::Load { next: tail, .. } | MemoryStep::Store { next: tail, .. },
-            ) => compu = tail,
+            ) => {
+                parent_compu = Some(compu);
+                compu = tail;
+            }
             | Computation::Ext(CompuExt::Ret(SReturn { stack, value }))
                 if matches!(arena.stacks[&stack], Stack::Var(StackVar)) =>
             {
                 match &arena.values[&value] {
                     | Value::Ctor(Ctor(ctor, payload)) => {
                         return Some(DirectCtorLeaf {
+                            parent_compu,
                             ret_compu: compu,
                             ctor_idx: ctor.idx,
                             payload: Some(*payload),
+                            nullary_source: None,
                         });
                     }
                     | Value::Var(def) => {
-                        let ctor_idx = local_nullary
+                        if let Some(ctor_idx) = local_nullary
                             .iter()
                             .rev()
                             .find_map(|&(d, idx)| (d == *def).then_some(idx))
-                            .or_else(|| nullary_ctors.get(def).map(|ctor| ctor.idx))?;
-                        return Some(DirectCtorLeaf { ret_compu: compu, ctor_idx, payload: None });
+                        {
+                            return Some(DirectCtorLeaf {
+                                parent_compu,
+                                ret_compu: compu,
+                                ctor_idx,
+                                payload: None,
+                                nullary_source: None,
+                            });
+                        }
+                        let ctor = nullary_ctors.get(def)?;
+                        return Some(DirectCtorLeaf {
+                            parent_compu,
+                            ret_compu: compu,
+                            ctor_idx: ctor.idx,
+                            payload: None,
+                            nullary_source: Some(*def),
+                        });
                     }
                     | _ => return None,
                 }
@@ -475,6 +614,40 @@ fn match_direct_ctor_return(
         }
     }
     None
+}
+
+fn replace_direct_leaf_tail(
+    arena: &mut SpsInnerArena, branch: CompuId, arm_index: usize, parent_compu: Option<CompuId>,
+    new_tail: CompuId,
+) {
+    let Some(parent) = parent_compu else {
+        set_branch_arm_tail(arena, branch, arm_index, new_tail);
+        return;
+    };
+    let mut compu = arena.compus[&parent].clone();
+    match &mut compu {
+        | Computation::LetValue(Let { tail, .. })
+        | Computation::ProductMatch(SProductMatch { body: tail, .. })
+        | Computation::Memory(
+            MemoryStep::Load { next: tail, .. } | MemoryStep::Store { next: tail, .. },
+        ) => *tail = new_tail,
+        | _ => unreachable!("direct leaf parent is straight-line step"),
+    }
+    arena.compus.replace_existing(parent, compu);
+}
+
+fn wrap_let_procs(
+    arena: &mut SpsInnerArena, leading_procs: Vec<CompuId>, mut tail: CompuId,
+) -> CompuId {
+    for lp_id in leading_procs.into_iter().rev() {
+        let Computation::Ext(CompuExt::LetProc(mut lp)) = arena.compus[&lp_id].clone() else {
+            unreachable!("leading proc must be LetProc")
+        };
+        lp.tail = tail;
+        arena.compus.replace_existing(lp_id, lp.into());
+        tail = lp_id;
+    }
+    tail
 }
 
 fn branch_arm_tails(arena: &SpsInnerArena, branch: CompuId) -> Option<Vec<CompuId>> {
@@ -787,18 +960,17 @@ fn free_capture_count(arena: &SpsInnerArena, arm: &KontCtorArm) -> usize {
 
 fn build_dispatch_match(
     arena: &mut SpsArena, scheme: SpsScheme, scrut: ValueId, kont_arms: &[KontCtorArm],
-    arm_procs: &[Option<(DefId, CompuId, bool, Option<StackProtocol>)>],
-    site: Option<crate::ir::TermId>,
+    arm_procs: &[Option<FactoredArm>], site: Option<crate::ir::TermId>,
 ) -> Computation {
     let mut arms = Vec::with_capacity(kont_arms.len());
     for (kont_arm, proc_entry) in kont_arms.iter().zip(arm_procs) {
         let (arm_binder, arm_tail) = match proc_entry {
-            | Some((proc_def, _, zero_arg, _)) => {
-                if *zero_arg {
+            | Some(factored) => {
+                if factored.zero_arg {
                     let hole: VPatId = Hole.build(arena, None);
                     let pat: VPatId = Ctor(kont_arm.ctor.clone(), hole).build(arena, None);
-                    let call =
-                        build_call_proc(arena, scheme, *proc_def, None, site).build(arena, site);
+                    let call = build_call_proc(arena, scheme, factored.procedure, None, site)
+                        .build(arena, site);
                     (pat, call)
                 } else {
                     let pay_def = arena.admin.alloc_def(VarName::new("payload"));
@@ -810,8 +982,9 @@ fn build_dispatch_match(
                     }
                     let pat: VPatId = Ctor(kont_arm.ctor.clone(), pay_pat).build(arena, None);
                     let pay_val: ValueId = pay_def.build(arena, site);
-                    let call = build_call_proc(arena, scheme, *proc_def, Some(pay_val), site)
-                        .build(arena, site);
+                    let call =
+                        build_call_proc(arena, scheme, factored.procedure, Some(pay_val), site)
+                            .build(arena, site);
                     (pat, call)
                 }
             }
@@ -834,8 +1007,7 @@ fn build_dispatch_match(
 
 fn build_dispatch_kont(
     arena: &mut SpsArena, scheme: SpsScheme, kont_arms: &[KontCtorArm],
-    arm_procs: &[Option<(DefId, CompuId, bool, Option<StackProtocol>)>],
-    site: Option<crate::ir::TermId>,
+    arm_procs: &[Option<FactoredArm>], site: Option<crate::ir::TermId>,
 ) -> StackId {
     let scrut_def = arena.admin.alloc_def(VarName::new("dispatch"));
     let binder: VPatId = scrut_def.build(arena, None);

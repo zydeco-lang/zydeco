@@ -2,7 +2,10 @@
 
 use crate::{
     FragmentError, FragmentProgram, SpsScheme,
-    high::{fmt::Pretty, localize::Localizer, normalize::Normalizer, syntax::DefId},
+    high::{
+        contify::Contifier, fmt::Pretty, localize::Localizer, normalize::Normalizer,
+        specialize::Specializer, syntax::DefId,
+    },
 };
 use std::{
     cell::RefCell,
@@ -22,22 +25,31 @@ use zydeco_foundation::pass::{
 pub enum SpsPass {
     Normalize,
     Localize,
+    Specialize,
+    Contify,
 }
 
 impl SpsPass {
-    pub const ALL: &'static [Self] = &[Self::Normalize, Self::Localize];
+    pub const ALL: &'static [Self] =
+        &[Self::Normalize, Self::Localize, Self::Specialize, Self::Contify];
 
     pub fn name(self) -> &'static str {
         match self {
             | Self::Normalize => "normalize",
             | Self::Localize => "localize",
+            | Self::Specialize => "specialize",
+            | Self::Contify => "contify",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
             | Self::Normalize => "sharing-preserving local reductions and demand-driven rebuilding",
-            | Self::Localize => "turn closures that are only called into second-class procedures",
+            | Self::Localize => {
+                "localize closures, fixed points, and branch-guarded continuations into procedures"
+            }
+            | Self::Specialize => "specialize recursive stream and call-pattern wrappers",
+            | Self::Contify => "contify trailing continuations on tail-recursive procedures",
         }
     }
 
@@ -68,7 +80,7 @@ pub enum SpsPlanError {
     #[error("empty SPS pass at position {position}")]
     EmptyPass { position: usize },
     #[error(
-        "unknown SPS pass `{name}` at position {position}; available passes: normalize, localize"
+        "unknown SPS pass `{name}` at position {position}; available passes: normalize, localize, specialize, contify"
     )]
     UnknownPass { position: usize, name: String },
     #[error(
@@ -93,6 +105,8 @@ impl FromStr for SpsPlan {
                     match token.trim() {
                         | "normalize" => Ok(SpsPass::Normalize),
                         | "localize" => Ok(SpsPass::Localize),
+                        | "specialize" => Ok(SpsPass::Specialize),
+                        | "contify" => Ok(SpsPass::Contify),
                         | "" => Err(SpsPlanError::EmptyPass { position }),
                         | name @ ("default" | "none") => {
                             Err(SpsPlanError::NestedPreset { position, name: name.into() })
@@ -152,7 +166,14 @@ impl SpsSelection {
 impl SpsPlan {
     pub fn passes(&self) -> &[SpsPass] {
         match self {
-            | Self::Default => &[SpsPass::Normalize, SpsPass::Localize],
+            | Self::Default => &[
+                SpsPass::Normalize,
+                SpsPass::Localize,
+                SpsPass::Specialize,
+                SpsPass::Contify,
+                SpsPass::Normalize,
+                SpsPass::Localize,
+            ],
             | Self::None => &[],
             | Self::Custom(passes) => passes,
         }
@@ -163,6 +184,8 @@ impl SpsPlan {
         self.passes().iter().fold(PassSequence::new(), |passes, pass| match pass {
             | SpsPass::Normalize => passes.with_pass(Normalizer),
             | SpsPass::Localize => passes.with_pass(Localizer),
+            | SpsPass::Specialize => passes.with_pass(Specializer),
+            | SpsPass::Contify => passes.with_pass(Contifier),
         })
     }
 
@@ -180,6 +203,10 @@ impl SpsPlan {
                     .with_pass(Normalizer.with_observer(pass.location(index), observer.clone())),
                 | SpsPass::Localize => passes
                     .with_pass(Localizer.with_observer(pass.location(index), observer.clone())),
+                | SpsPass::Specialize => passes
+                    .with_pass(Specializer.with_observer(pass.location(index), observer.clone())),
+                | SpsPass::Contify => passes
+                    .with_pass(Contifier.with_observer(pass.location(index), observer.clone())),
             }
         })
     }
