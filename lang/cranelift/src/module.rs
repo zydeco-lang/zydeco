@@ -2,6 +2,7 @@ use crate::externs;
 use crate::liveness::CaseLiveness;
 use crate::lower;
 use crate::plan::ModulePlan;
+use crate::raw_scalars::RawScalarPlan;
 use crate::target::create_object_module;
 use crate::{CExportEntry, EmitError, NativeArtifact, NativeEntry, NativeTarget};
 use cranelift_codegen::Context;
@@ -77,6 +78,7 @@ impl<'a> ModuleEmitter<'a> {
 
         for &case in &self.plan.cases {
             let liveness = CaseLiveness::analyze(arena, &self.plan, case);
+            let raw_scalars = RawScalarPlan::analyze(arena, &self.plan, case);
             ctx.clear();
             ctx.func.signature = self.symbols.tail_sig.clone();
             lower::emit_case(
@@ -88,6 +90,7 @@ impl<'a> ModuleEmitter<'a> {
                 &mut fb_ctx,
                 case,
                 liveness,
+                raw_scalars,
             )?;
             self.module.define_function(self.symbols.cases[case.index], &mut ctx)?;
         }

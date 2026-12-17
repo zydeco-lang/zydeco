@@ -632,4 +632,66 @@ mod tests {
             assert_eq!(kinds, vec![expected]);
         }
     }
+
+    #[test]
+    fn tail_recursive_procedure_with_exit_kont_to_other_procedure_stays_local() {
+        let mut fixture = Fixture::new();
+        let y = fixture.def("y");
+        let outer_loop = fixture.def("outer_loop");
+        let next_proc = fixture.def("next_proc");
+
+        // next_proc body: return y
+        let next_read: high::ValueId = fixture.build(y);
+        let next_s = fixture.build(high::StackVar);
+        let next_body = fixture.build(high::SReturn { stack: next_s, value: next_read });
+
+        // exit branch of outer_loop: letproc next_proc = ... in next_proc ! (kont _ -> • @ y)
+        let after_read: high::ValueId = fixture.build(y);
+        let after_s = fixture.build(high::StackVar);
+        let after_done = fixture.build(high::SReturn { stack: after_s, value: after_read });
+        let kont_binder = fixture.build(high::Hole);
+        let kont = fixture.build(high::Kont { binder: kont_binder, body: after_done });
+        let next_call = fixture.call(next_proc, kont);
+        let exit_branch = fixture.build(high::LetProc {
+            procedure: next_proc,
+            recursive: false,
+            stack: high::StackVar,
+            body: next_body,
+            tail: next_call,
+        });
+
+        // recursive branch of outer_loop: outer_loop ! •
+        let rec_s = fixture.build(high::StackVar);
+        let self_call = fixture.call(outer_loop, rec_s);
+        let operands =
+            [0, 1].map(|v| fixture.build(high::Literal::Integer(high::IntegerLiteral::Int(v))));
+        let branch = fixture.build(high::CompareBranch {
+            operation: high::ComparisonOp::Integer(
+                high::IntegerType::Int,
+                high::ComparisonPredicate::Lt,
+            ),
+            operands,
+            when_true: exit_branch,
+            when_false: self_call,
+        });
+        let ambient = fixture.build(high::StackVar);
+        let loop_body =
+            fixture.build(high::Let { binder: high::StackVar, bindee: ambient, tail: branch });
+
+        let tail_s = fixture.build(high::StackVar);
+        let loop_tail = fixture.call(outer_loop, tail_s);
+        let bound = fixture.build(high::LetProc {
+            procedure: outer_loop,
+            recursive: true,
+            stack: high::StackVar,
+            body: loop_body,
+            tail: loop_tail,
+        });
+        let binder: high::VPatId = fixture.build(y);
+        let bindee = fixture.build(high::Triv);
+        let root = fixture.build(high::Let { binder, bindee, tail: bound });
+        let program = fixture.convert(root);
+        let (kinds, _) = labels(&program);
+        assert_eq!(kinds, vec![low::LabelKind::Local, low::LabelKind::Local]);
+    }
 }

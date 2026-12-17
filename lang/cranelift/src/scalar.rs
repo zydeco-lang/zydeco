@@ -2,60 +2,217 @@ use crate::EmitError;
 use crate::lower::{CaseEmitter, EvalValue};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{BlockArg, InstBuilder, MemFlagsData, Value as ClifValue, types};
+use cranelift_frontend::Variable;
 use zydeco_abi::RuntimeFailure;
 use zydeco_machine::clif::ALLOC_KIND_OPAQUE;
 use zydeco_machine::word::ScalarRepresentation;
 use zydeco_stackir::low::scalar::MemoryCall;
-use zydeco_stackir::low::syntax::{self as sps, CompuId, ValueId};
+use zydeco_stackir::low::syntax::{self as sps, CompuId, Value, ValueId, ValuePattern};
 use zydeco_syntax::memory::{AccessWidth, MemoryScalar};
 use zydeco_syntax::primitive::{
     ComparisonOp, ComparisonPredicate, FloatArithmetic, IntegerArithmetic, PrimitiveOp,
 };
-use zydeco_syntax::scalar::{KernelStep, ScalarStep, ScalarType};
+use zydeco_syntax::scalar::{KernelStep, ScalarId, ScalarStep, ScalarType};
 use zydeco_syntax::{FloatLiteral, FloatType, IntegerLiteral, IntegerType, Literal};
+
+fn literal_const_i64(lit: &Literal) -> Option<i64> {
+    let Literal::Integer(int) = *lit else { return None };
+    match int {
+        | IntegerLiteral::Int8(v) => Some(i64::from(v)),
+        | IntegerLiteral::Int16(v) => Some(i64::from(v)),
+        | IntegerLiteral::Int32(v) => Some(i64::from(v)),
+        | IntegerLiteral::Int64(v) | IntegerLiteral::Int(v) => Some(v),
+        | IntegerLiteral::UInt8(v) => Some(i64::from(v)),
+        | IntegerLiteral::UInt16(v) => Some(i64::from(v)),
+        | IntegerLiteral::UInt32(v) => Some(i64::from(v)),
+        | IntegerLiteral::UInt64(v) | IntegerLiteral::UInt(v) => Some(v as i64),
+        | IntegerLiteral::Unresolved(_) => None,
+    }
+}
+
+fn validated_raw_literal(
+    em: &mut CaseEmitter<'_, '_>, lit: &Literal,
+) -> Result<(ClifValue, Option<i64>), EmitError> {
+    if let Literal::Integer(int) = *lit {
+        int.encode_runtime()?;
+    }
+    Ok((raw_literal(em, lit), literal_const_i64(lit)))
+}
+
+fn can_emit_raw_direct(em: &CaseEmitter<'_, '_>, id: ValueId, ty: ScalarType) -> bool {
+    match &em.arena.inner.values[&id] {
+        | Value::Literal(lit) => {
+            ScalarType::of_literal(lit) == Some(ty)
+                && (ty.representation() == ScalarRepresentation::Immediate
+                    || em.plan.raw_scalars_enabled())
+        }
+        | Value::Var(def) => em.raw_scalars.get(*def) == Some(ty),
+        | Value::Primitive(_) => {
+            em.plan.raw_scalars_enabled() && em.plan.scalars.call(id).program.region().output == ty
+        }
+        | _ => false,
+    }
+}
+
+/// Emit `id` directly in its raw Cranelift representation (`I64`, `F32`, or `F64`)
+/// along with its integer constant value if statically known.
+pub(crate) fn emit_raw_scalar(
+    em: &mut CaseEmitter<'_, '_>, id: ValueId, ty: ScalarType,
+) -> Result<(ClifValue, Option<i64>), EmitError> {
+    match em.arena.inner.values[&id].clone() {
+        | Value::Literal(lit) if ScalarType::of_literal(&lit) == Some(ty) => {
+            validated_raw_literal(em, &lit)
+        }
+        | Value::Var(def) if em.raw_scalars.get(def) == Some(ty) => {
+            Ok((em.use_raw_var(def)?, None))
+        }
+        | Value::Primitive(_)
+            if em.plan.raw_scalars_enabled()
+                && em.plan.scalars.call(id).program.region().output == ty =>
+        {
+            emit_scalar_call_inner(em, id, true)
+        }
+        | _ => {
+            let word = em.emit_word(id)?;
+            Ok((decode_scalar(em, ty, word), None))
+        }
+    }
+}
 
 pub(crate) fn emit_scalar_call(
     em: &mut CaseEmitter<'_, '_>, id: ValueId,
 ) -> Result<ClifValue, EmitError> {
+    emit_scalar_call_inner(em, id, false).map(|(val, _)| val)
+}
+
+fn emit_scalar_call_inner(
+    em: &mut CaseEmitter<'_, '_>, id: ValueId, want_raw: bool,
+) -> Result<(ClifValue, Option<i64>), EmitError> {
+    enum EvalInput {
+        Raw(ClifValue, Option<i64>),
+        Boxed(Variable, Option<i64>),
+    }
+
     let call = em.plan.scalars.call(id).clone();
     let region = call.program.region();
     let temp_base = em.temp_vars.len();
-    let mut rev_vars = Vec::with_capacity(call.inputs.len());
-    for &input in call.inputs.iter().rev() {
-        let word = em.emit_word(input)?;
-        rev_vars.push(em.push_temp(word));
+    let mut rev_inputs = Vec::with_capacity(call.inputs.len());
+    for (idx, &input) in call.inputs.iter().enumerate().rev() {
+        let ty = region.inputs[idx];
+        match em.arena.inner.values[&input].clone() {
+            | Value::Literal(lit) if ScalarType::of_literal(&lit) == Some(ty) => {
+                if ty.representation() == ScalarRepresentation::Immediate
+                    || em.plan.raw_scalars_enabled()
+                {
+                    let (raw, c) = validated_raw_literal(em, &lit)?;
+                    rev_inputs.push(EvalInput::Raw(raw, c));
+                } else {
+                    let word = em.emit_word(input)?;
+                    rev_inputs.push(EvalInput::Boxed(em.push_temp(word), literal_const_i64(&lit)));
+                }
+            }
+            | Value::Var(def) if em.raw_scalars.get(def) == Some(ty) => {
+                rev_inputs.push(EvalInput::Raw(em.use_raw_var(def)?, None));
+            }
+            | _ => {
+                let word = em.emit_word(input)?;
+                rev_inputs.push(EvalInput::Boxed(em.push_temp(word), None));
+            }
+        }
     }
-    let mut vals: Vec<ClifValue> =
-        rev_vars.into_iter().rev().map(|var| em.builder.use_var(var)).collect();
+
+    let inputs_len = call.inputs.len();
+    let mut vals = Vec::with_capacity(inputs_len + region.steps.len());
+    let mut already_raw = Vec::with_capacity(inputs_len + region.steps.len());
+    let mut consts = Vec::with_capacity(inputs_len + region.steps.len());
+    for item in rev_inputs.into_iter().rev() {
+        match item {
+            | EvalInput::Raw(v, c) => {
+                vals.push(v);
+                already_raw.push(true);
+                consts.push(c);
+            }
+            | EvalInput::Boxed(var, c) => {
+                vals.push(em.builder.use_var(var));
+                already_raw.push(false);
+                consts.push(c);
+            }
+        }
+    }
     em.temp_vars.truncate(temp_base);
 
-    for step in &region.steps {
-        let out = match *step {
-            | ScalarStep::Decode { ty, value } => decode_scalar(em, ty, vals[value.0]),
-            | ScalarStep::Encode { ty, raw } => encode_scalar(em, ty, vals[raw.0]),
+    for (step_idx, step) in region.steps.iter().enumerate() {
+        let step_id = ScalarId(inputs_len + step_idx);
+        let (out, is_raw, c) = match *step {
+            | ScalarStep::Decode { ty, value } => {
+                if already_raw[value.0] {
+                    (vals[value.0], true, consts[value.0])
+                } else {
+                    (decode_scalar(em, ty, vals[value.0]), true, consts[value.0])
+                }
+            }
+            | ScalarStep::Encode { ty, raw } => {
+                if want_raw && step_id == region.result {
+                    (vals[raw.0], true, consts[raw.0])
+                } else {
+                    (encode_scalar(em, ty, vals[raw.0]), false, None)
+                }
+            }
             | ScalarStep::Arithmetic { operation, operands } => {
-                emit_primitive_op(em, operation, vals[operands[0].0], vals[operands[1].0])
+                let res = emit_primitive_op(
+                    em,
+                    operation,
+                    vals[operands[0].0],
+                    vals[operands[1].0],
+                    consts[operands[1].0],
+                );
+                (res, true, None)
             }
         };
         vals.push(out);
+        already_raw.push(is_raw);
+        consts.push(c);
     }
-    Ok(vals[region.result.0])
+    Ok((vals[region.result.0], consts[region.result.0]))
 }
 
 pub(crate) fn emit_compare_branch(
     em: &mut CaseEmitter<'_, '_>, cmp: sps::CompareBranch,
 ) -> Result<(), EmitError> {
+    let cmp_ty = match cmp.operation {
+        | ComparisonOp::Integer(ty, _) => ScalarType::Integer(ty),
+        | ComparisonOp::Float(ty, _) => ScalarType::Float(ty),
+    };
     let temp_base = em.temp_vars.len();
-    let rhs_w = em.emit_word(cmp.operands[1])?;
-    let rhs_var = em.push_temp(rhs_w);
-    let lhs_w = em.emit_word(cmp.operands[0])?;
-    let reloaded_rhs = em.builder.use_var(rhs_var);
+    let rhs_raw = if can_emit_raw_direct(em, cmp.operands[1], cmp_ty) {
+        Some(emit_raw_scalar(em, cmp.operands[1], cmp_ty)?.0)
+    } else {
+        None
+    };
+    let rhs_var = if rhs_raw.is_none() {
+        let rhs_w = em.emit_word(cmp.operands[1])?;
+        Some(em.push_temp(rhs_w))
+    } else {
+        None
+    };
+    let lhs = if can_emit_raw_direct(em, cmp.operands[0], cmp_ty) {
+        emit_raw_scalar(em, cmp.operands[0], cmp_ty)?.0
+    } else {
+        let lhs_w = em.emit_word(cmp.operands[0])?;
+        decode_scalar(em, cmp_ty, lhs_w)
+    };
+    let rhs = match (rhs_raw, rhs_var) {
+        | (Some(raw), _) => raw,
+        | (None, Some(var)) => {
+            let reloaded = em.builder.use_var(var);
+            decode_scalar(em, cmp_ty, reloaded)
+        }
+        | (None, None) => unreachable!(),
+    };
     em.temp_vars.truncate(temp_base);
 
     let cond = match cmp.operation {
         | ComparisonOp::Integer(ty, pred) => {
-            let lhs = decode_scalar(em, ScalarType::Integer(ty), lhs_w);
-            let rhs = decode_scalar(em, ScalarType::Integer(ty), reloaded_rhs);
             let cc = match (ty.is_signed(), pred) {
                 | (_, ComparisonPredicate::Eq) => IntCC::Equal,
                 | (true, ComparisonPredicate::Lt) => IntCC::SignedLessThan,
@@ -65,9 +222,7 @@ pub(crate) fn emit_compare_branch(
             };
             em.builder.ins().icmp(cc, lhs, rhs)
         }
-        | ComparisonOp::Float(ty, pred) => {
-            let lhs = decode_scalar(em, ScalarType::Float(ty), lhs_w);
-            let rhs = decode_scalar(em, ScalarType::Float(ty), reloaded_rhs);
+        | ComparisonOp::Float(_, pred) => {
             let cc = match pred {
                 | ComparisonPredicate::Eq => FloatCC::Equal,
                 | ComparisonPredicate::Lt => FloatCC::LessThan,
@@ -98,11 +253,25 @@ pub(crate) fn emit_memory_step(
             let addr = em.emit_word(address)?;
             let raw = raw_load(em, scalar, addr);
             validate_memory_carrier(em, scalar, raw);
-            let encoded = encode_memory_value(em, scalar, raw);
-            em.bind_pattern(result, EvalValue::Word(encoded))?;
+            if let ValuePattern::Var(def) = em.arena.inner.vpats[&result]
+                && let Some(ty) = em.raw_scalars.get(def)
+            {
+                em.bind_raw_var(def, ty, raw);
+            } else {
+                let encoded = encode_memory_value(em, scalar, raw);
+                em.bind_pattern(result, EvalValue::Word(encoded))?;
+            }
             Ok(next)
         }
         | sps::MemoryStep::Store { scalar, address, value, next } => {
+            if let Some(ty) = scalar.value_type()
+                && can_emit_raw_direct(em, value, ty)
+            {
+                let (raw, _) = emit_raw_scalar(em, value, ty)?;
+                let addr = em.emit_word(address)?;
+                raw_store(em, scalar, addr, raw);
+                return Ok(next);
+            }
             let temp_base = em.temp_vars.len();
             let val_w = em.emit_word(value)?;
             let val_var = em.push_temp(val_w);
@@ -119,44 +288,78 @@ pub(crate) fn emit_memory_step(
 pub(crate) fn emit_memory_call(
     em: &mut CaseEmitter<'_, '_>, call: &MemoryCall,
 ) -> Result<(), EmitError> {
+    enum KernelInput {
+        Raw(ClifValue),
+        Boxed(Variable),
+    }
+
     for binding in &call.address_bindings {
         let value = em.emit_value(binding.value)?;
         em.bind_pattern(binding.binder, value)?;
     }
 
+    let scalar = call.kernel.scalar();
+    let region = call.kernel.region();
+    let load_count = call.load_addresses.len();
+
     let temp_base = em.temp_vars.len();
     let mut rev_inputs = Vec::with_capacity(call.inputs.len());
-    for &input in call.inputs.iter().rev() {
-        let w = em.emit_word(input)?;
-        rev_inputs.push(em.push_temp(w));
+    for (idx, &input) in call.inputs.iter().enumerate().rev() {
+        let input_ty = region.inputs[load_count + idx];
+        if let Value::Var(def) = em.arena.inner.values[&input]
+            && em.raw_scalars.get(def) == Some(input_ty)
+        {
+            rev_inputs.push(KernelInput::Raw(em.use_raw_var(def)?));
+        } else {
+            let w = em.emit_word(input)?;
+            rev_inputs.push(KernelInput::Boxed(em.push_temp(w)));
+        }
     }
     let store_w = em.emit_word(call.store_address)?;
     let store_var = em.push_temp(store_w);
-    let load_w = em.emit_word(call.load_address)?;
-    let load_var = em.push_temp(load_w);
-
-    let input_words: Vec<ClifValue> =
-        rev_inputs.into_iter().rev().map(|v| em.builder.use_var(v)).collect();
-    let load_addr = em.builder.use_var(load_var);
-    let store_addr = em.builder.use_var(store_var);
-    em.temp_vars.truncate(temp_base);
-
-    let scalar = call.kernel.scalar();
-    let region = call.kernel.region();
-    let loaded_raw = raw_load(em, scalar, load_addr);
-    let mut vals = Vec::with_capacity(1 + input_words.len() + region.steps.len());
-    vals.push(loaded_raw);
-    for (idx, word) in input_words.into_iter().enumerate() {
-        vals.push(decode_scalar(em, region.inputs[idx + 1], word));
+    let mut load_vars = Vec::with_capacity(load_count);
+    for &load_address in &call.load_addresses {
+        let load_w = em.emit_word(load_address)?;
+        load_vars.push(em.push_temp(load_w));
     }
-    for step in &region.steps {
-        let out = match step {
-            | KernelStep::Literal(lit) => raw_literal(em, lit),
-            | KernelStep::Arithmetic { operation, operands } => {
-                emit_primitive_op(em, *operation, vals[operands[0].0], vals[operands[1].0])
+
+    let load_addrs: Vec<ClifValue> = load_vars.into_iter().map(|v| em.builder.use_var(v)).collect();
+    let store_addr = em.builder.use_var(store_var);
+    let mut vals = Vec::with_capacity(load_count + call.inputs.len() + region.steps.len());
+    let mut consts = Vec::with_capacity(load_count + call.inputs.len() + region.steps.len());
+    for load_addr in load_addrs {
+        vals.push(raw_load(em, scalar, load_addr));
+        consts.push(None);
+    }
+    for (idx, input) in rev_inputs.into_iter().rev().enumerate() {
+        let raw = match input {
+            | KernelInput::Raw(v) => v,
+            | KernelInput::Boxed(var) => {
+                let word = em.builder.use_var(var);
+                decode_scalar(em, region.inputs[load_count + idx], word)
             }
         };
+        vals.push(raw);
+        consts.push(None);
+    }
+    em.temp_vars.truncate(temp_base);
+
+    for step in &region.steps {
+        let (out, c) = match step {
+            | KernelStep::Literal(lit) => (raw_literal(em, lit), literal_const_i64(lit)),
+            | KernelStep::Arithmetic { operation, operands } => (
+                emit_primitive_op(
+                    em,
+                    *operation,
+                    vals[operands[0].0],
+                    vals[operands[1].0],
+                    consts[operands[1].0],
+                ),
+                None,
+            ),
+        };
         vals.push(out);
+        consts.push(c);
     }
     raw_store(em, scalar, store_addr, vals[region.result.0]);
     Ok(())
@@ -217,7 +420,11 @@ pub(crate) fn decode_integer(
             } else {
                 em.builder.ins().ushr_imm_u(word, 1)
             };
-            narrow_integer(em, ty, shifted)
+            if matches!(ty, IntegerType::Int | IntegerType::UInt) {
+                shifted
+            } else {
+                narrow_integer(em, ty, shifted)
+            }
         }
         | ScalarRepresentation::OpaqueBox => {
             em.builder.ins().load(types::I64, MemFlagsData::trusted(), word, 0)
@@ -300,6 +507,7 @@ fn narrow_integer(em: &mut CaseEmitter<'_, '_>, ty: IntegerType, val: ClifValue)
 
 fn emit_primitive_op(
     em: &mut CaseEmitter<'_, '_>, op: PrimitiveOp, lhs: ClifValue, rhs: ClifValue,
+    rhs_const: Option<i64>,
 ) -> ClifValue {
     match op {
         | PrimitiveOp::Float(_, arith) => match arith {
@@ -321,15 +529,133 @@ fn emit_primitive_op(
                 let raw = em.builder.ins().imul(lhs, rhs);
                 narrow_integer(em, ty, raw)
             }
-            | IntegerArithmetic::Div => emit_div_rem(em, ty, lhs, rhs, false),
-            | IntegerArithmetic::Mod => emit_div_rem(em, ty, lhs, rhs, true),
+            | IntegerArithmetic::Div => emit_div_rem(em, ty, lhs, rhs, rhs_const, false),
+            | IntegerArithmetic::Mod => emit_div_rem(em, ty, lhs, rhs, rhs_const, true),
         },
     }
 }
 
-fn emit_div_rem(
-    em: &mut CaseEmitter<'_, '_>, ty: IntegerType, lhs: ClifValue, rhs: ClifValue, is_rem: bool,
+/// Hacker's Delight (2nd ed.) Figure 10-1: compute `(magic, shift, add_dividend)` for signed
+/// 64-bit integer division by a positive constant `d >= 3` truncating toward zero.
+fn signed_magic_64(d: i64) -> (i64, u32, bool) {
+    debug_assert!(d >= 3);
+    let two_63: u128 = 1_u128 << 63;
+    let ad = d as u128;
+    let anc = two_63 - 1 - (two_63 % ad);
+    let mut p: u32 = 63;
+    let mut q1 = two_63 / anc;
+    let mut r1 = two_63 - q1 * anc;
+    let mut q2 = two_63 / ad;
+    let mut r2 = two_63 - q2 * ad;
+    loop {
+        p += 1;
+        q1 <<= 1;
+        r1 <<= 1;
+        if r1 >= anc {
+            q1 += 1;
+            r1 -= anc;
+        }
+        q2 <<= 1;
+        r2 <<= 1;
+        if r2 >= ad {
+            q2 += 1;
+            r2 -= ad;
+        }
+        let delta = ad - r2;
+        if !(q1 < delta || (q1 == delta && r1 == 0)) {
+            break;
+        }
+    }
+    let m = q2 + 1;
+    let shift = p - 64;
+    let add_dividend = m >= two_63;
+    ((m as u64) as i64, shift, add_dividend)
+}
+
+fn emit_const_div_rem(
+    em: &mut CaseEmitter<'_, '_>, ty: IntegerType, lhs: ClifValue, rhs: ClifValue, c: i64,
+    is_rem: bool,
 ) -> ClifValue {
+    if c == 1 {
+        return if is_rem { em.builder.ins().iconst(types::I64, 0) } else { lhs };
+    }
+    if ty.is_signed() && c == -1 {
+        return if is_rem {
+            em.builder.ins().iconst(types::I64, 0)
+        } else {
+            let raw = em.builder.ins().ineg(lhs);
+            narrow_integer(em, ty, raw)
+        };
+    }
+    if !ty.is_signed() {
+        let d = c as u64;
+        return if d.is_power_of_two() {
+            if is_rem {
+                em.builder.ins().band_imm_s(lhs, (d - 1) as i64)
+            } else {
+                em.builder.ins().ushr_imm_u(lhs, i64::from(d.trailing_zeros()))
+            }
+        } else if is_rem {
+            em.builder.ins().urem(lhs, rhs)
+        } else {
+            em.builder.ins().udiv(lhs, rhs)
+        };
+    }
+    if c >= 2 {
+        let d = c as u64;
+        if d.is_power_of_two() {
+            let k = i64::from(d.trailing_zeros());
+            let biased = if k == 1 {
+                let sign = em.builder.ins().ushr_imm_u(lhs, 63);
+                em.builder.ins().iadd(lhs, sign)
+            } else {
+                let sign_mask = em.builder.ins().sshr_imm_u(lhs, 63);
+                let bias = em.builder.ins().ushr_imm_u(sign_mask, 64 - k);
+                em.builder.ins().iadd(lhs, bias)
+            };
+            return if is_rem {
+                let masked = em.builder.ins().band_imm_s(biased, -c);
+                em.builder.ins().isub(lhs, masked)
+            } else {
+                em.builder.ins().sshr_imm_u(biased, k)
+            };
+        }
+        let (magic, shift, add_dividend) = signed_magic_64(c);
+        let magic_val = em.builder.ins().iconst(types::I64, magic);
+        let mut q = em.builder.ins().smulhi(lhs, magic_val);
+        if add_dividend {
+            q = em.builder.ins().iadd(q, lhs);
+        }
+        if shift > 0 {
+            q = em.builder.ins().sshr_imm_u(q, i64::from(shift));
+        }
+        let sign = em.builder.ins().ushr_imm_u(lhs, 63);
+        let quot = em.builder.ins().iadd(q, sign);
+        return if is_rem {
+            let prod = em.builder.ins().imul(quot, rhs);
+            em.builder.ins().isub(lhs, prod)
+        } else {
+            quot
+        };
+    }
+    // Negative constant divisor other than -1: nonzero and non-overflowing.
+    if is_rem {
+        em.builder.ins().srem(lhs, rhs)
+    } else {
+        let raw = em.builder.ins().sdiv(lhs, rhs);
+        narrow_integer(em, ty, raw)
+    }
+}
+
+fn emit_div_rem(
+    em: &mut CaseEmitter<'_, '_>, ty: IntegerType, lhs: ClifValue, rhs: ClifValue,
+    rhs_const: Option<i64>, is_rem: bool,
+) -> ClifValue {
+    if let Some(c) = rhs_const
+        && c != 0
+    {
+        return emit_const_div_rem(em, ty, lhs, rhs, c, is_rem);
+    }
     let is_zero = em.builder.ins().icmp_imm_s(IntCC::Equal, rhs, 0);
     let ok_block = em.builder.create_block();
     let fail_block = em.builder.create_block();
@@ -375,7 +701,7 @@ fn emit_div_rem(
     } else {
         em.builder.ins().udiv(lhs, rhs)
     };
-    narrow_integer(em, ty, raw)
+    if is_rem || !ty.is_signed() { raw } else { narrow_integer(em, ty, raw) }
 }
 
 fn raw_load(em: &mut CaseEmitter<'_, '_>, scalar: MemoryScalar, addr: ClifValue) -> ClifValue {
@@ -460,5 +786,108 @@ fn decode_memory_value(
     match scalar.value_type() {
         | Some(ty) => decode_scalar(em, ty, word),
         | None => word,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::signed_magic_64;
+
+    fn eval_magic(n: i64, d: i64) -> (i64, i64) {
+        let (magic, shift, add_dividend) = signed_magic_64(d);
+        let mut q = ((i128::from(n) * i128::from(magic)) >> 64) as i64;
+        if add_dividend {
+            q = q.wrapping_add(n);
+        }
+        if shift > 0 {
+            q >>= shift;
+        }
+        let quot = q.wrapping_add(((n as u64) >> 63) as i64);
+        let rem = n.wrapping_sub(quot.wrapping_mul(d));
+        (quot, rem)
+    }
+
+    #[test]
+    fn signed_magic_64_matches_exact_division_and_remainder_across_boundaries() {
+        let divisors = [
+            3_i64,
+            5,
+            6,
+            7,
+            9,
+            10,
+            11,
+            13,
+            15,
+            17,
+            63,
+            100,
+            255,
+            997,
+            1000,
+            16_383,
+            16_385,
+            65_537,
+            262_143,
+            1_000_000_007,
+            (1_i64 << 62) - 1,
+            (1_i64 << 62) + 1,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
+        let mut dividends = vec![
+            i64::MIN,
+            i64::MIN + 1,
+            i64::MIN + 2,
+            i64::MIN / 2,
+            -1_000_000_008,
+            -1_000_000_007,
+            -1_000_000_006,
+            -262_145,
+            -262_144,
+            -262_143,
+            -998,
+            -997,
+            -996,
+            996,
+            997,
+            998,
+            262_143,
+            262_144,
+            262_145,
+            1_000_000_006,
+            1_000_000_007,
+            1_000_000_008,
+            i64::MAX / 2,
+            i64::MAX - 2,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
+        dividends.extend(-64_i64..=64_i64);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..256 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            dividends.push(state as i64);
+        }
+
+        for &d in &divisors {
+            for &n in &dividends {
+                assert_eq!(
+                    eval_magic(n, d),
+                    (n.wrapping_div(d), n.wrapping_rem(d)),
+                    "n={n}, d={d}"
+                );
+            }
+            for delta in -2_i64..=2_i64 {
+                for base in [d, -d, d.saturating_mul(2), (-d).saturating_mul(2)] {
+                    let n = base.saturating_add(delta);
+                    assert_eq!(
+                        eval_magic(n, d),
+                        (n.wrapping_div(d), n.wrapping_rem(d)),
+                        "n={n}, d={d}"
+                    );
+                }
+            }
+        }
     }
 }

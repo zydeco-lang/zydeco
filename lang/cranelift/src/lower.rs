@@ -3,6 +3,9 @@ use crate::externs;
 use crate::liveness::CaseLiveness;
 use crate::module::DeclaredSymbols;
 use crate::plan::{Case, ModulePlan};
+use crate::raw_scalars::{
+    RawScalarPlan, peel_leading_let_args, peel_local_cocase_arms, raw_clif_type,
+};
 use crate::scalar;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -24,9 +27,8 @@ use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, SpsLowArena, Stack, StackId, VPatId, Value, ValueExt,
     ValueId, ValuePattern,
 };
-use zydeco_syntax::Literal;
-
-const MAX_PEELED_LABEL_ARGS: usize = 8;
+use zydeco_syntax::scalar::ScalarType;
+use zydeco_syntax::{IntegerType, Literal};
 
 #[derive(Clone, Debug)]
 pub(crate) enum EvalValue {
@@ -35,10 +37,26 @@ pub(crate) enum EvalValue {
 }
 
 #[derive(Clone)]
+struct LocalArmTarget {
+    block: ClifBlock,
+    peeled: Vec<Option<ScalarType>>,
+    reached: bool,
+}
+
+#[derive(Clone)]
 struct LocalLabelTarget {
     block: ClifBlock,
-    peeled: usize,
+    peeled: Vec<Option<ScalarType>>,
     reached: bool,
+    cocase_arms: HashMap<usize, LocalArmTarget>,
+}
+
+struct CoCaseArmSpec {
+    dtor_idx: usize,
+    block: ClifBlock,
+    pats: Vec<VPatId>,
+    peeled_tys: Vec<Option<ScalarType>>,
+    inner_body: CompuId,
 }
 
 enum StackFrame {
@@ -53,6 +71,7 @@ pub(crate) struct CaseEmitter<'a, 'b> {
     pub(crate) module: &'a mut ObjectModule,
     pub(crate) builder: FunctionBuilder<'b>,
     liveness: CaseLiveness,
+    pub(crate) raw_scalars: RawScalarPlan,
     pub(crate) vmctx: ClifValue,
     sps_sp: Variable,
     current_compu: CompuId,
@@ -70,6 +89,7 @@ pub(crate) struct CaseEmitter<'a, 'b> {
 pub(crate) fn emit_case(
     arena: &SpsLowArena, plan: &ModulePlan, symbols: &DeclaredSymbols, module: &mut ObjectModule,
     func: &mut Function, fb_ctx: &mut FunctionBuilderContext, case: Case, liveness: CaseLiveness,
+    raw_scalars: RawScalarPlan,
 ) -> Result<(), EmitError> {
     let mut builder = FunctionBuilder::new(func, fb_ctx);
     let entry_block = builder.create_block();
@@ -88,6 +108,7 @@ pub(crate) fn emit_case(
         module,
         builder,
         liveness,
+        raw_scalars,
         vmctx,
         sps_sp,
         current_compu: case.body,
@@ -103,8 +124,21 @@ pub(crate) fn emit_case(
 
     if let Some(entry) = case.entry {
         for (_, pat) in entry.words() {
-            let word = emitter.pop_sps_word();
-            emitter.bind_pattern(pat, EvalValue::Word(word))?;
+            if emitter.plan.unboxing.continuation_patterns.contains(pat) {
+                match emitter.arena.inner.vpats[&pat].clone() {
+                    | ValuePattern::Triv(_) => {}
+                    | ValuePattern::VCons(sps::VCons { items, .. }) => {
+                        for item in items {
+                            let word = emitter.pop_sps_word();
+                            emitter.bind_pattern(item, EvalValue::Word(word))?;
+                        }
+                    }
+                    | _ => unreachable!("unexpected flattened continuation entry pattern"),
+                }
+            } else {
+                let word = emitter.pop_sps_word();
+                emitter.bind_pattern(pat, EvalValue::Word(word))?;
+            }
         }
     }
     emitter.emit_compu(case.body)?;
@@ -227,12 +261,29 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         self.builder.ins().load(types::I64, MemFlagsData::trusted(), next_sp, 0)
     }
 
+    pub(crate) fn bind_raw_var(&mut self, def: DefId, ty: ScalarType, raw: ClifValue) {
+        let clif_ty = raw_clif_type(ty);
+        let var = *self
+            .def_vars
+            .entry(def)
+            .or_insert_with(|| vec![self.builder.declare_var(clif_ty)])
+            .first()
+            .unwrap();
+        self.builder.def_var(var, raw);
+        self.defined_defs.insert(def);
+    }
+
+    pub(crate) fn use_raw_var(&mut self, def: DefId) -> Result<ClifValue, EmitError> {
+        let vars = self.def_vars.get(&def).ok_or(EmitError::MissingVariable(def))?;
+        Ok(self.builder.use_var(vars[0]))
+    }
+
     fn live_root_variables(&self) -> Vec<Variable> {
         let mut vars = Vec::new();
         let mut live_defs: Vec<DefId> = self
             .liveness
             .live_defs(self.current_compu)
-            .filter(|def| self.defined_defs.contains(def))
+            .filter(|def| self.defined_defs.contains(def) && !self.raw_scalars.contains(*def))
             .collect();
         live_defs.sort_unstable();
         for def in live_defs {
@@ -416,8 +467,15 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 }
                 | Computation::LetValue(sps::LetValue { binder, bindee, tail }) => {
                     if !self.plan.scalars.elided(id) {
-                        let value = self.emit_value(bindee)?;
-                        self.bind_pattern(binder, value)?;
+                        if let ValuePattern::Var(def) = self.arena.inner.vpats[&binder]
+                            && let Some(ty) = self.raw_scalars.get(def)
+                        {
+                            let (raw, _) = scalar::emit_raw_scalar(self, bindee, ty)?;
+                            self.bind_raw_var(def, ty, raw);
+                        } else {
+                            let value = self.emit_value(bindee)?;
+                            self.bind_pattern(binder, value)?;
+                        }
                     }
                     id = tail;
                 }
@@ -590,32 +648,59 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         Ok(())
     }
 
+    fn peeled_param_types(&self, patterns: &[VPatId]) -> Vec<Option<ScalarType>> {
+        patterns
+            .iter()
+            .map(|&pat| match self.arena.inner.vpats[&pat] {
+                | ValuePattern::Var(def) => self.raw_scalars.get(def),
+                | _ => None,
+            })
+            .collect()
+    }
+
+    fn bind_peeled_params(
+        &mut self, patterns: &[VPatId], peeled_tys: &[Option<ScalarType>], values: &[ClifValue],
+    ) -> Result<(), EmitError> {
+        for ((&pat, &ty_opt), &arg_val) in patterns.iter().zip(peeled_tys).zip(values) {
+            if let Some(ty) = ty_opt {
+                let ValuePattern::Var(def) = self.arena.inner.vpats[&pat] else {
+                    unreachable!("raw scalar peeled slot must be a Var pattern");
+                };
+                self.bind_raw_var(def, ty, arg_val);
+            } else {
+                self.bind_pattern(pat, EvalValue::Word(arg_val))?;
+            }
+        }
+        Ok(())
+    }
+
     fn emit_let_label(&mut self, let_label: sps::LetLabel) -> Result<(), EmitError> {
         if let_label.kind == sps::LabelKind::Closed {
             return self.emit_compu(let_label.tail);
         }
-        let mut peeled = Vec::new();
-        let mut inner_body = let_label.body;
-        while peeled.len() < MAX_PEELED_LABEL_ARGS
-            && let Computation::LetArg(sps::LetArg { binder: sps::Cons(pat, _), bindee, tail }) =
-                self.arena.inner.compus[&inner_body].clone()
-            && matches!(self.arena.inner.stacks[&bindee], Stack::Var(_))
-            && !self.plan.unboxing.patterns.contains(pat)
+        let (peeled, inner_body) = peel_leading_let_args(self.arena, self.plan, let_label.body);
+        if peeled.is_empty()
+            && let Some(arms) = peel_local_cocase_arms(self.arena, self.plan, inner_body)
         {
-            peeled.push(pat);
-            inner_body = tail;
+            return self.emit_cocase_let_label(let_label, arms);
         }
 
+        let peeled_tys = self.peeled_param_types(&peeled);
         let label_block = self.builder.create_block();
         self.builder.append_block_param(label_block, types::I64);
-        for _ in &peeled {
-            self.builder.append_block_param(label_block, types::I64);
+        for &ty_opt in &peeled_tys {
+            self.builder.append_block_param(label_block, ty_opt.map_or(types::I64, raw_clif_type));
         }
 
         let saved_defined = self.save_defined_defs();
         self.local_labels.insert(
             let_label.label,
-            LocalLabelTarget { block: label_block, peeled: peeled.len(), reached: false },
+            LocalLabelTarget {
+                block: label_block,
+                peeled: peeled_tys.clone(),
+                reached: false,
+                cocase_arms: HashMap::new(),
+            },
         );
         self.emit_compu(let_label.tail)?;
 
@@ -634,9 +719,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
 
         let params: Vec<ClifValue> = self.builder.block_params(label_block).to_vec();
         self.set_sp(params[0]);
-        for (pat, &arg_val) in peeled.into_iter().zip(&params[1..]) {
-            self.bind_pattern(pat, EvalValue::Word(arg_val))?;
-        }
+        self.bind_peeled_params(&peeled, &peeled_tys, &params[1..])?;
         if let_label.recursive {
             self.local_labels.insert(let_label.label, target);
         }
@@ -647,42 +730,230 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         Ok(())
     }
 
-    fn emit_jump_label(&mut self, jump: sps::JumpLabel) -> Result<(), EmitError> {
-        if let Some(target) = self.local_labels.get(&jump.label).cloned() {
-            self.local_labels.get_mut(&jump.label).expect("checked above").reached = true;
-            let mut cursor = jump.stack;
-            let mut syntactic = Vec::new();
-            while syntactic.len() < target.peeled
-                && let Stack::Arg(sps::Cons(val, rest)) = self.arena.inner.stacks[&cursor]
-            {
-                syntactic.push(val);
-                cursor = rest;
-            }
+    fn emit_cocase_let_label(
+        &mut self, let_label: sps::LetLabel, arms: Vec<(usize, Vec<VPatId>, CompuId)>,
+    ) -> Result<(), EmitError> {
+        let label_block = self.builder.create_block();
+        self.builder.append_block_param(label_block, types::I64);
 
-            let temp_base = self.temp_vars.len();
-            let mut syn_vars = Vec::with_capacity(syntactic.len());
-            for val in syntactic {
-                let w = self.emit_word(val)?;
-                syn_vars.push(self.push_temp(w));
+        let mut cocase_arms = HashMap::with_capacity(arms.len());
+        let mut arm_specs = Vec::with_capacity(arms.len());
+        for (dtor_idx, pats, inner_body) in arms {
+            let peeled_tys = self.peeled_param_types(&pats);
+            let arm_block = self.builder.create_block();
+            self.builder.append_block_param(arm_block, types::I64);
+            for &ty_opt in &peeled_tys {
+                self.builder
+                    .append_block_param(arm_block, ty_opt.map_or(types::I64, raw_clif_type));
             }
-            self.emit_stack(cursor)?;
+            cocase_arms.insert(
+                dtor_idx,
+                LocalArmTarget { block: arm_block, peeled: peeled_tys.clone(), reached: false },
+            );
+            arm_specs.push(CoCaseArmSpec {
+                dtor_idx,
+                block: arm_block,
+                pats,
+                peeled_tys,
+                inner_body,
+            });
+        }
 
-            let mut args = Vec::with_capacity(1 + target.peeled);
-            let shortfall = target.peeled - syn_vars.len();
-            let mut popped = Vec::with_capacity(shortfall);
-            for _ in 0..shortfall {
+        let saved_defined = self.save_defined_defs();
+        self.local_labels.insert(
+            let_label.label,
+            LocalLabelTarget {
+                block: label_block,
+                peeled: Vec::new(),
+                reached: false,
+                cocase_arms,
+            },
+        );
+        self.emit_compu(let_label.tail)?;
+
+        let mut nonrec_target =
+            if let_label.recursive { None } else { self.local_labels.remove(&let_label.label) };
+
+        let mut fallback_emitted = false;
+        let mut arm_emitted = vec![false; arm_specs.len()];
+        loop {
+            let mut progress = false;
+            let fallback_reached = match &nonrec_target {
+                | Some(t) => t.reached,
+                | None => self.local_labels[&let_label.label].reached,
+            };
+            if fallback_reached && !fallback_emitted {
+                fallback_emitted = true;
+                self.emit_cocase_fallback(label_block, &arm_specs);
+                if let Some(t) = &mut nonrec_target {
+                    for arm in t.cocase_arms.values_mut() {
+                        arm.reached = true;
+                    }
+                } else if let Some(t) = self.local_labels.get_mut(&let_label.label) {
+                    for arm in t.cocase_arms.values_mut() {
+                        arm.reached = true;
+                    }
+                }
+                progress = true;
+            }
+            for (idx, spec) in arm_specs.iter().enumerate() {
+                if arm_emitted[idx] {
+                    continue;
+                }
+                let reached = match &nonrec_target {
+                    | Some(t) => t.cocase_arms[&spec.dtor_idx].reached,
+                    | None => {
+                        self.local_labels[&let_label.label].cocase_arms[&spec.dtor_idx].reached
+                    }
+                };
+                if reached {
+                    arm_emitted[idx] = true;
+                    self.restore_defined_defs(saved_defined.clone());
+                    self.builder.switch_to_block(spec.block);
+                    let params: Vec<ClifValue> = self.builder.block_params(spec.block).to_vec();
+                    self.set_sp(params[0]);
+                    self.bind_peeled_params(&spec.pats, &spec.peeled_tys, &params[1..])?;
+                    self.emit_compu(spec.inner_body)?;
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        if let_label.recursive {
+            self.local_labels.remove(&let_label.label);
+        }
+
+        let trap = TrapCode::user(1).expect("user trap code 1 is valid");
+        if !fallback_emitted {
+            self.builder.switch_to_block(label_block);
+            self.builder.ins().trap(trap);
+        }
+        for (idx, spec) in arm_specs.iter().enumerate() {
+            if !arm_emitted[idx] {
+                self.builder.switch_to_block(spec.block);
+                self.builder.ins().trap(trap);
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_cocase_fallback(&mut self, label_block: ClifBlock, arm_specs: &[CoCaseArmSpec]) {
+        self.builder.switch_to_block(label_block);
+        let entry_sp = self.builder.block_params(label_block)[0];
+        self.set_sp(entry_sp);
+        let dtor_tag = self.pop_sps_word();
+        let sp_after_tag = self.current_sp();
+        let raw_idx = self.builder.ins().ushr_imm_u(dtor_tag, 1);
+        let fail_block = self.builder.create_block();
+        self.builder.set_cold_block(fail_block);
+
+        let mut switch = Switch::new();
+        let mut pop_blocks = Vec::with_capacity(arm_specs.len());
+        for spec in arm_specs {
+            let pop_block = self.builder.create_block();
+            switch.set_entry(spec.dtor_idx as u128, pop_block);
+            pop_blocks.push(pop_block);
+        }
+        switch.emit(&mut self.builder, raw_idx, fail_block);
+
+        self.builder.switch_to_block(fail_block);
+        self.emit_fail(RuntimeFailure::PatternMatch);
+
+        for (spec, pop_block) in arm_specs.iter().zip(pop_blocks) {
+            self.builder.switch_to_block(pop_block);
+            self.set_sp(sp_after_tag);
+            let mut popped = Vec::with_capacity(spec.peeled_tys.len());
+            for &ty_opt in &spec.peeled_tys {
+                debug_assert!(ty_opt.is_none(), "reachable fallback disqualifies raw arm params");
                 popped.push(self.pop_sps_word());
             }
+            let mut args = Vec::with_capacity(1 + popped.len());
             args.push(BlockArg::Value(self.current_sp()));
-            for var in syn_vars {
-                args.push(BlockArg::Value(self.builder.use_var(var)));
+            for word in popped {
+                args.push(BlockArg::Value(word));
             }
-            for w in popped {
-                args.push(BlockArg::Value(w));
+            self.builder.ins().jump(spec.block, &args);
+        }
+    }
+
+    fn emit_jump_to_block(
+        &mut self, target_block: ClifBlock, peeled: &[Option<ScalarType>], mut cursor: StackId,
+    ) -> Result<(), EmitError> {
+        enum JumpArg {
+            Raw(ClifValue),
+            Boxed(Variable),
+        }
+
+        let mut syntactic = Vec::new();
+        while syntactic.len() < peeled.len()
+            && let Stack::Arg(sps::Cons(val, rest)) = self.arena.inner.stacks[&cursor]
+            && !self.plan.unboxing.continuation_values.contains(val)
+        {
+            syntactic.push(val);
+            cursor = rest;
+        }
+
+        let temp_base = self.temp_vars.len();
+        let mut syn_args = Vec::with_capacity(syntactic.len());
+        for (slot, val) in syntactic.into_iter().enumerate() {
+            if let Some(ty) = peeled[slot] {
+                let (raw, _) = scalar::emit_raw_scalar(self, val, ty)?;
+                syn_args.push(JumpArg::Raw(raw));
+            } else {
+                let w = self.emit_word(val)?;
+                syn_args.push(JumpArg::Boxed(self.push_temp(w)));
             }
-            self.temp_vars.truncate(temp_base);
-            self.builder.ins().jump(target.block, &args);
-            return Ok(());
+        }
+        self.emit_stack(cursor)?;
+
+        let shortfall = peeled.len() - syn_args.len();
+        let mut popped = Vec::with_capacity(shortfall);
+        for &ty_opt in peeled.iter().skip(syn_args.len()) {
+            debug_assert!(ty_opt.is_none(), "shortfall slot cannot be a raw scalar");
+            popped.push(self.pop_sps_word());
+        }
+
+        let mut args = Vec::with_capacity(1 + peeled.len());
+        args.push(BlockArg::Value(self.current_sp()));
+        for arg in syn_args {
+            match arg {
+                | JumpArg::Raw(v) => args.push(BlockArg::Value(v)),
+                | JumpArg::Boxed(var) => args.push(BlockArg::Value(self.builder.use_var(var))),
+            }
+        }
+        for w in popped {
+            args.push(BlockArg::Value(w));
+        }
+        self.temp_vars.truncate(temp_base);
+        self.builder.ins().jump(target_block, &args);
+        Ok(())
+    }
+
+    fn emit_jump_label(&mut self, jump: sps::JumpLabel) -> Result<(), EmitError> {
+        if let Some(target) = self.local_labels.get(&jump.label).cloned() {
+            if !target.cocase_arms.is_empty() {
+                if let Stack::Tag(sps::Cons(dtor, after_tag)) =
+                    &self.arena.inner.stacks[&jump.stack]
+                    && let Some(arm) = target.cocase_arms.get(&dtor.idx)
+                {
+                    let dtor_idx = dtor.idx;
+                    let after_tag = *after_tag;
+                    self.local_labels
+                        .get_mut(&jump.label)
+                        .expect("checked above")
+                        .cocase_arms
+                        .get_mut(&dtor_idx)
+                        .expect("checked above")
+                        .reached = true;
+                    return self.emit_jump_to_block(arm.block, &arm.peeled, after_tag);
+                }
+                self.local_labels.get_mut(&jump.label).expect("checked above").reached = true;
+                return self.emit_jump_to_block(target.block, &[], jump.stack);
+            }
+            self.local_labels.get_mut(&jump.label).expect("checked above").reached = true;
+            return self.emit_jump_to_block(target.block, &target.peeled, jump.stack);
         }
 
         let &case_index =
@@ -709,8 +980,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             return self.emit_compu(*tail);
         }
 
-        let (tag_val, payload_val) = self.split_ctor_word(scrut_val)?;
-        let raw_idx = self.builder.ins().ushr_imm_u(tag_val, 1);
+        let (raw_idx, payload_val) = self.split_ctor_word(scrut_val)?;
         let fail_block = self.builder.create_block();
         self.builder.set_cold_block(fail_block);
         let saved_defined = self.save_defined_defs();
@@ -757,12 +1027,19 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
 
         self.builder.switch_to_block(heap_block);
         let h_tag = self.builder.ins().load(types::I64, MemFlagsData::trusted(), scrut, 0);
-        let h_pay = self.builder.ins().load(types::I64, MemFlagsData::trusted(), scrut, 8);
-        self.builder.ins().jump(merge_block, &[BlockArg::Value(h_tag), BlockArg::Value(h_pay)]);
+        let h_idx = self.builder.ins().ushr_imm_u(h_tag, 2);
+        let h_slot1 = self.builder.ins().load(types::I64, MemFlagsData::trusted(), scrut, 8);
+        let h_inline_ptr = self.builder.ins().iadd_imm_s(scrut, 8);
+        let inline_bit =
+            self.builder.ins().band_imm_s(h_tag, RuntimeWord::HEAP_CTOR_INLINE_BIT as i64);
+        let is_inline = self.builder.ins().icmp_imm_s(IntCC::NotEqual, inline_bit, 0);
+        let h_pay = self.builder.ins().select(is_inline, h_inline_ptr, h_slot1);
+        self.builder.ins().jump(merge_block, &[BlockArg::Value(h_idx), BlockArg::Value(h_pay)]);
 
         self.builder.switch_to_block(imm_block);
+        let imm_idx = self.builder.ins().ushr_imm_u(scrut, 1);
         let unit = self.builder.ins().iconst(types::I64, RuntimeWord::index(0)? as i64);
-        self.builder.ins().jump(merge_block, &[BlockArg::Value(scrut), BlockArg::Value(unit)]);
+        self.builder.ins().jump(merge_block, &[BlockArg::Value(imm_idx), BlockArg::Value(unit)]);
 
         self.builder.switch_to_block(merge_block);
         let params = self.builder.block_params(merge_block);
@@ -809,7 +1086,17 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             match &self.arena.inner.stacks[&id] {
                 | Stack::Var(_) => break,
                 | Stack::Arg(sps::Cons(val, rest)) => {
-                    frames.push(StackFrame::Value(*val));
+                    if self.plan.unboxing.continuation_values.contains(*val) {
+                        match &self.arena.inner.values[val] {
+                            | Value::Triv(_) => {}
+                            | Value::VCons(sps::VCons { items, .. }) => {
+                                frames.extend(items.iter().copied().map(StackFrame::Value));
+                            }
+                            | _ => unreachable!("unexpected flattened continuation env value"),
+                        }
+                    } else {
+                        frames.push(StackFrame::Value(*val));
+                    }
                     id = *rest;
                 }
                 | Stack::Tag(sps::Cons(dtor, rest)) => {
@@ -883,6 +1170,10 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                     let fref = self.func_ref(self.symbols.cases[case_index]);
                     return Ok(EvalValue::Word(self.builder.ins().func_addr(types::I64, fref)));
                 }
+                if let Some(ty) = self.raw_scalars.get(def) {
+                    let raw = self.use_raw_var(def)?;
+                    return Ok(EvalValue::Word(scalar::encode_scalar(self, ty, raw)));
+                }
                 let vars = self.def_vars.get(&def).ok_or(EmitError::MissingVariable(def))?.clone();
                 if self.plan.unboxing.unboxed_vars.contains_key(def) {
                     let words = vars.into_iter().map(|v| self.builder.use_var(v)).collect();
@@ -935,14 +1226,22 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                     let imm = RuntimeWord::index(tag)? as i64;
                     return Ok(EvalValue::Word(self.builder.ins().iconst(types::I64, imm)));
                 }
+                if self.plan.unboxing.inline_ctor_payloads.contains(body)
+                    && let Value::VCons(sps::VCons { items, layout }) =
+                        self.arena.inner.values[&body].clone()
+                {
+                    return self.emit_inline_ctor(ctor.idx, items, layout.arity);
+                }
                 let temp_base = self.temp_vars.len();
                 let body_w = self.emit_word(body)?;
                 let body_var = self.push_temp(body_w);
                 let ptr = self.emit_alloc(ALLOC_KIND_SCANNED, 2);
                 let reloaded = self.builder.use_var(body_var);
                 self.temp_vars.truncate(temp_base);
-                let tag_imm =
-                    self.builder.ins().iconst(types::I64, RuntimeWord::index(ctor.idx)? as i64);
+                let tag_imm = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, RuntimeWord::heap_ctor_tag(ctor.idx, false)? as i64);
                 self.builder.ins().store(MemFlagsData::trusted(), tag_imm, ptr, 0);
                 self.builder.ins().store(MemFlagsData::trusted(), reloaded, ptr, 8);
                 Ok(EvalValue::Word(ptr))
@@ -953,16 +1252,61 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             | Value::Literal(lit) => self.emit_literal(id, lit).map(EvalValue::Word),
             | Value::Primitive(_) => scalar::emit_scalar_call(self, id).map(EvalValue::Word),
             | Value::AddrOffset(sps::AddrOffset { base, displacement }) => {
-                let temp_base = self.temp_vars.len();
-                let disp_w = self.emit_word(displacement)?;
-                let disp_var = self.push_temp(disp_w);
+                let (raw_off, _) = scalar::emit_raw_scalar(
+                    self,
+                    displacement,
+                    ScalarType::Integer(IntegerType::Int),
+                )?;
                 let base_w = self.emit_word(base)?;
-                let reloaded_disp = self.builder.use_var(disp_var);
-                self.temp_vars.truncate(temp_base);
-                let raw_off = self.builder.ins().sshr_imm_u(reloaded_disp, 1);
                 Ok(EvalValue::Word(self.builder.ins().iadd(base_w, raw_off)))
             }
         }
+    }
+
+    fn emit_inline_ctor(
+        &mut self, ctor_idx: usize, items: Vec<ValueId>, arity: usize,
+    ) -> Result<EvalValue, EmitError> {
+        let temp_base = self.temp_vars.len();
+        let explicit = items.len();
+        let mut vars = Vec::with_capacity(explicit);
+        for item in items {
+            let w = self.emit_word(item)?;
+            vars.push(self.push_temp(w));
+        }
+        let ptr = self.emit_alloc(ALLOC_KIND_SCANNED, 1 + arity);
+        let tag_imm = self
+            .builder
+            .ins()
+            .iconst(types::I64, RuntimeWord::heap_ctor_tag(ctor_idx, true)? as i64);
+        self.builder.ins().store(MemFlagsData::trusted(), tag_imm, ptr, 0);
+        for (index, var) in vars.into_iter().enumerate() {
+            let word = self.builder.use_var(var);
+            if index + 1 == explicit && explicit < arity {
+                for dest in index..arity {
+                    let elem = self.builder.ins().load(
+                        types::I64,
+                        MemFlagsData::trusted(),
+                        word,
+                        ((dest - index) * 8) as i32,
+                    );
+                    self.builder.ins().store(
+                        MemFlagsData::trusted(),
+                        elem,
+                        ptr,
+                        ((dest + 1) * 8) as i32,
+                    );
+                }
+            } else {
+                self.builder.ins().store(
+                    MemFlagsData::trusted(),
+                    word,
+                    ptr,
+                    ((index + 1) * 8) as i32,
+                );
+            }
+        }
+        self.temp_vars.truncate(temp_base);
+        Ok(EvalValue::Word(ptr))
     }
 
     fn emit_vcons(
@@ -1046,6 +1390,10 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         match (self.arena.inner.vpats[&pat_id].clone(), value) {
             | (ValuePattern::Hole(_) | ValuePattern::Triv(_), _) => Ok(()),
             | (ValuePattern::Var(def), EvalValue::Word(w)) => {
+                debug_assert!(
+                    !self.raw_scalars.contains(def),
+                    "raw scalar def bound as boxed word"
+                );
                 let var = *self
                     .def_vars
                     .entry(def)
@@ -1110,9 +1458,9 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 Ok(())
             }
             | (ValuePattern::Ctor(sps::Ctor(ctor, body)), EvalValue::Word(w)) => {
-                let expected = RuntimeWord::index(ctor.idx)? as i64;
-                let (tag, payload) = self.split_ctor_word(w)?;
-                let ok = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, expected);
+                let expected = ctor.idx as i64;
+                let (raw_idx, payload) = self.split_ctor_word(w)?;
+                let ok = self.builder.ins().icmp_imm_s(IntCC::Equal, raw_idx, expected);
                 let ok_block = self.builder.create_block();
                 let fail_block = self.builder.create_block();
                 self.builder.set_cold_block(fail_block);

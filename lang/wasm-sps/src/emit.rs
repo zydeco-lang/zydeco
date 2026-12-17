@@ -232,7 +232,9 @@ impl CaseNodeCollector<'_> {
                     self.visit_value(input);
                 }
                 self.visit_value(call.store_address);
-                self.visit_value(call.load_address);
+                for &load_address in &call.load_addresses {
+                    self.visit_value(load_address);
+                }
                 work.push(call.next);
                 continue;
             }
@@ -1356,15 +1358,23 @@ impl<'a> CaseEncoder<'a> {
         }
         self.emit_value(call.store_address)?;
         self.function.instruction(&WasmInstruction::Drop);
-        self.emit_value(call.load_address)?;
-        WordEmitter::new(&mut self.function, self.plan.alloc_function()).raw_load(scalar);
-        self.function.instruction(&WasmInstruction::LocalSet(self.locals.scalar_base));
+        for &load_address in &call.load_addresses {
+            self.emit_value(load_address)?;
+            self.function.instruction(&WasmInstruction::Drop);
+        }
+        for (index, &load_address) in call.load_addresses.iter().enumerate() {
+            self.function.instruction(&WasmInstruction::LocalGet(self.locals.value(load_address)?));
+            WordEmitter::new(&mut self.function, self.plan.alloc_function()).raw_load(scalar);
+            self.function
+                .instruction(&WasmInstruction::LocalSet(self.locals.scalar_base + index as u32));
+        }
+        let load_count = call.load_addresses.len();
         for (index, &input) in call.inputs.iter().enumerate() {
-            let local = self.locals.scalar_base + index as u32 + 1;
+            let local = self.locals.scalar_base + (load_count + index) as u32;
             self.function.instruction(&WasmInstruction::LocalGet(self.locals.value(input)?));
             self.function.instruction(&WasmInstruction::LocalSet(local));
             WordEmitter::new(&mut self.function, self.plan.alloc_function())
-                .memory_decode(call.kernel.region().inputs[index + 1].into(), local);
+                .memory_decode(call.kernel.region().inputs[load_count + index].into(), local);
         }
         self.function
             .instruction(&WasmInstruction::LocalGet(self.locals.value(call.store_address)?));

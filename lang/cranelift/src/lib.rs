@@ -5,6 +5,7 @@ mod liveness;
 mod lower;
 mod module;
 mod plan;
+mod raw_scalars;
 mod scalar;
 mod target;
 

@@ -11,10 +11,13 @@ use crate::high::traverse::{EntityId, Node, Visitor};
 use zydeco_foundation::{context::CoContext, dense::SecondaryMap};
 
 /// The calls a subtree makes to procedures bound outside it, split by whether they stay in the
-/// subtree's frame, plus whether the subtree introduces any continuation (`Kont`).
+/// subtree's frame on the ambient stack (`local`), push a continuation onto the stack before
+/// calling (`non_tail`), or run from inside a separate frame (`crossing`), plus whether a stack
+/// expression itself introduces a continuation (`has_kont`).
 #[derive(Default)]
 struct Calls {
     local: CoContext<high::DefId>,
+    non_tail: CoContext<high::DefId>,
     crossing: CoContext<high::DefId>,
     has_kont: bool,
 }
@@ -23,6 +26,7 @@ impl Calls {
     fn join(self, other: Self) -> Self {
         Self {
             local: self.local + other.local,
+            non_tail: self.non_tail + other.non_tail,
             crossing: self.crossing + other.crossing,
             has_kont: self.has_kont || other.has_kont,
         }
@@ -30,20 +34,26 @@ impl Calls {
 
     /// The calls of a subtree that runs in a frame of its own all cross into it.
     fn enclosed(self) -> Self {
-        Self { local: CoContext::new(), crossing: self.local + self.crossing, has_kont: false }
+        Self {
+            local: CoContext::new(),
+            non_tail: CoContext::new(),
+            crossing: self.local + self.non_tail + self.crossing,
+            has_kont: false,
+        }
     }
 
     fn without(self, procedure: &high::DefId) -> Self {
         Self {
             local: self.local - procedure,
+            non_tail: self.non_tail - procedure,
             crossing: self.crossing - procedure,
             has_kont: self.has_kont,
         }
     }
 
-    fn reach(&self, procedure: &high::DefId) -> (bool, bool) {
+    fn reach(&self, procedure: &high::DefId) -> (bool, bool, bool) {
         let contains = |calls: &CoContext<high::DefId>| calls.iter().any(|call| call == procedure);
-        (contains(&self.local), contains(&self.crossing))
+        (contains(&self.local), contains(&self.non_tail), contains(&self.crossing))
     }
 }
 
@@ -91,12 +101,25 @@ impl Visitor<high::Sps> for Placement {
                 _,
                 Compu::Ext(high::CompuExt::Fix(high::SFix { stack, body, .. })),
             ) => self.take(*stack).join(self.take(*body).enclosed()),
+            | Node::Computation(_, Compu::LetStack(high::Let { bindee, tail, .. })) => {
+                let mut bindee = self.take(*bindee);
+                let mut tail = self.take(*tail);
+                if std::mem::replace(&mut bindee.has_kont, false) {
+                    tail.non_tail = tail.non_tail + std::mem::take(&mut tail.local);
+                }
+                bindee.join(tail)
+            }
             | Node::Computation(
                 _,
                 Compu::Ext(high::CompuExt::CallProc(high::CallProc { procedure, stack })),
             ) => {
-                let call = Calls { local: CoContext::singleton(*procedure), ..Calls::default() };
-                self.take(*stack).join(call)
+                let mut stack = self.take(*stack);
+                let call = if std::mem::replace(&mut stack.has_kont, false) {
+                    Calls { non_tail: CoContext::singleton(*procedure), ..Calls::default() }
+                } else {
+                    Calls { local: CoContext::singleton(*procedure), ..Calls::default() }
+                };
+                stack.join(call)
             }
             | Node::Computation(
                 id,
@@ -110,24 +133,29 @@ impl Visitor<high::Sps> for Placement {
             ) => {
                 let tail = self.take(*tail);
                 let body = self.take(*body);
-                let (tail_local, tail_crossing) = tail.reach(procedure);
-                let (_, body_crossing) = body.reach(procedure);
-                // Keep non-tail-recursive loops (whose body pushes a `Kont`) on `Closed` so
-                // native frame lowering starts a fresh frame per activation instead of aliasing.
-                let kind = if !tail_local && !tail_crossing {
+                let (tail_local, tail_non_tail, tail_crossing) = tail.reach(procedure);
+                let (_, body_non_tail, body_crossing) = body.reach(procedure);
+                // Keep non-tail-recursive loops (whose own recursive activations push a `Kont`)
+                // on `Closed` so native frame lowering starts a fresh frame per activation.
+                let kind = if !tail_local && !tail_non_tail && !tail_crossing {
                     None
-                } else if tail_crossing || (*recursive && (body_crossing || body.has_kont)) {
+                } else if tail_crossing || (*recursive && (body_crossing || body_non_tail)) {
                     Some(low::LabelKind::Closed)
                 } else {
                     Some(low::LabelKind::Local)
                 };
                 self.kinds.insert_new(id, kind);
                 let tail = tail.without(procedure);
-                let body = if *recursive { body.without(procedure) } else { body };
+                let mut body = if *recursive { body.without(procedure) } else { body };
                 match kind {
                     | None => tail,
                     | Some(low::LabelKind::Closed) => tail.join(body.enclosed()),
-                    | Some(low::LabelKind::Local) => tail.join(body),
+                    | Some(low::LabelKind::Local) => {
+                        if tail_non_tail || (*recursive && body_non_tail) {
+                            body.non_tail = body.non_tail + std::mem::take(&mut body.local);
+                        }
+                        tail.join(body)
+                    }
                 }
             }
             | _ => self.children(node),

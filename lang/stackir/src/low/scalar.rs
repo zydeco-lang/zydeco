@@ -5,6 +5,7 @@
 
 use super::SpsLowProgram;
 use super::syntax::*;
+use super::traverse::{Edge, Node, Occurrence, Traversal, Visitor};
 use zydeco_syntax::scalar::{
     ScalarBoxing, ScalarId, ScalarProgram, ScalarRegion, ScalarStep, ScalarType,
 };
@@ -78,11 +79,13 @@ impl ScalarPlans {
                 uses.upsert(capture.binding, b_count);
             }
         }
-        for (id, _) in arena.compus.iter() {
-            if let Some(call) = memory::MemoryCall::at(arena, id, &uses) {
-                plans.memories.insert_new(id, call);
-            }
-        }
+        let mut collector = MemoryKernelCollector {
+            arena,
+            uses: &uses,
+            absorbed: IdBitSet::new(),
+            memories: &mut plans.memories,
+        };
+        Traversal { arena }.run(program.root().into(), &mut collector);
         let mut tails = IdBitSet::<CompuId>::new();
         for (_, compu) in arena.compus.iter() {
             if let Computation::LetValue(LetValue { tail, .. }) = compu {
@@ -171,9 +174,29 @@ impl ScalarPlans {
     }
 }
 
+struct MemoryKernelCollector<'a> {
+    arena: &'a SpsLowInnerArena,
+    uses: &'a SecondaryMap<DefId, usize>,
+    absorbed: IdBitSet<CompuId>,
+    memories: &'a mut SecondaryMap<CompuId, MemoryCall>,
+}
+
+impl Visitor<SpsLow> for MemoryKernelCollector<'_> {
+    fn enter(&mut self, node: Node<'_>, _edge: Edge, _occurrence: Occurrence) {
+        let Node::Computation(id, _) = node else { return };
+        if self.absorbed.contains(id) {
+            return;
+        }
+        if let Some((call, absorbed_nodes)) = memory::MemoryCall::at(self.arena, id, self.uses) {
+            self.absorbed.extend(absorbed_nodes);
+            self.memories.insert_new(id, call);
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Expression {
-    Loaded,
+    Loaded(usize),
     Input(ValueId, ScalarType),
     Arithmetic(PrimitiveOp, [usize; 2]),
 }
@@ -253,7 +276,7 @@ impl Expressions {
         let mut definitions = Vec::<ScalarId>::new();
         for node in self.nodes {
             let definition = match node {
-                | Expression::Loaded => {
+                | Expression::Loaded(_) => {
                     unreachable!("ordinary scalar regions have no memory input")
                 }
                 | Expression::Input(_, _) => {

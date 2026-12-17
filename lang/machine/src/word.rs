@@ -44,6 +44,9 @@ pub struct RuntimeWord;
 
 impl RuntimeWord {
     pub const TAG: u64 = 1;
+    /// Bit 1 in a heap constructor's stored tag word marks an inline flat product payload at
+    /// `ptr + 8` rather than an indirect single-word payload loaded from `[ptr + 8]`.
+    pub const HEAP_CTOR_INLINE_BIT: u64 = 0b10;
     pub const INTEGER_BITS: u8 = 63;
     pub const UNSIGNED_MAX: u64 = 0x7fff_ffff_ffff_ffff;
     pub const SIGNED_MIN: i64 = -0x4000_0000_0000_0000;
@@ -78,6 +81,20 @@ impl RuntimeWord {
 
     pub fn index(value: usize) -> Result<u64, WordError> {
         u64::try_from(value).ok().and_then(Self::unsigned).ok_or(WordError::TagIndex(value))
+    }
+
+    /// Encode the tag word stored at offset 0 of a heap-allocated constructor block.
+    ///
+    /// Bit 0 is always `1` (`TAG`) so the collector treats the tag word as an immediate;
+    /// bit 1 records whether payload fields sit inline starting at `ptr + 8` (`true`) or
+    /// as a single ordinary word at `[ptr + 8]` (`false`).
+    pub fn heap_ctor_tag(index: usize, inline_product: bool) -> Result<u64, WordError> {
+        let idx = u64::try_from(index)
+            .ok()
+            .filter(|&value| value <= (Self::UNSIGNED_MAX >> 1))
+            .ok_or(WordError::TagIndex(index))?;
+        let inline = if inline_product { Self::HEAP_CTOR_INLINE_BIT } else { 0 };
+        Ok((idx << 2) | inline | Self::TAG)
     }
 
     pub fn code(index: u32) -> u64 {
@@ -116,8 +133,16 @@ mod tests {
     #[test]
     fn indices_report_unrepresentable_payloads() {
         assert_eq!(RuntimeWord::index(0), Ok(1));
+        assert_eq!(RuntimeWord::heap_ctor_tag(0, false), Ok(0b001));
+        assert_eq!(RuntimeWord::heap_ctor_tag(0, true), Ok(0b011));
+        assert_eq!(RuntimeWord::heap_ctor_tag(5, false), Ok((5 << 2) | 0b001));
+        assert_eq!(RuntimeWord::heap_ctor_tag(5, true), Ok((5 << 2) | 0b011));
         if usize::BITS == 64 {
             assert_eq!(RuntimeWord::index(usize::MAX), Err(WordError::TagIndex(usize::MAX)));
+            assert_eq!(
+                RuntimeWord::heap_ctor_tag(usize::MAX, true),
+                Err(WordError::TagIndex(usize::MAX))
+            );
         }
     }
 }

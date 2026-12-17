@@ -24,6 +24,14 @@ pub struct LocalUnboxing {
     pub values: IdBitSet<sk::ValueId>,
     pub patterns: IdBitSet<sk::VPatId>,
     pub unboxed_vars: SecondaryMap<sk::DefId, usize>,
+    /// Continuation environment values flattened onto the control stack (0-capture `Triv` or
+    /// multi-capture `VCons`) rather than boxed as a single heap word.
+    pub continuation_values: IdBitSet<sk::ValueId>,
+    /// Matching continuation entry environment patterns popped word-by-word off the control stack.
+    pub continuation_patterns: IdBitSet<sk::VPatId>,
+    /// Constructor `VCons` payloads fused inline directly after the constructor tag word in one
+    /// scanned heap block (`[heap_tag, f_0, ..., f_{k-1}]`).
+    pub inline_ctor_payloads: IdBitSet<sk::ValueId>,
 }
 
 impl LocalUnboxing {
@@ -76,6 +84,18 @@ impl<P: RepresentationPolicy + ?Sized> Visitor<sk::SpsLow> for Collector<'_, P> 
             ) => {
                 self.mark_closure(*package, *environment);
             }
+            | Node::Stack(
+                _,
+                sk::Stack::Ext(sk::StackExt::ContinuationPackage(sk::ContinuationPackage {
+                    code,
+                    residual,
+                })),
+            ) => {
+                self.mark_continuation(*code, *residual);
+            }
+            | Node::Value(ctor_id, sk::Value::Ctor(sk::Ctor(_, body))) => {
+                self.mark_inline_ctor(ctor_id, *body);
+            }
             | _ => {}
         }
     }
@@ -123,6 +143,59 @@ impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
         {
             self.unboxing.values.insert(*env_value);
             self.unboxing.patterns.insert(environment);
+        }
+    }
+
+    fn mark_continuation(&mut self, code: sk::ValueId, residual: sk::StackId) {
+        let sk::Value::Ext(sk::ValueExt::Block(sk::Block {
+            entry: sk::EntryParameters::Continuation { environment: env_pat, .. },
+            ..
+        })) = self.arena.inner.values[&code]
+        else {
+            return;
+        };
+        let sk::Stack::Arg(sk::Cons(env_val, _)) = self.arena.inner.stacks[&residual] else {
+            return;
+        };
+        match (&self.arena.inner.values[&env_val], &self.arena.inner.vpats[&env_pat]) {
+            | (sk::Value::Triv(_), sk::ValuePattern::Triv(_)) => {
+                if self
+                    .policy
+                    .unbox(UnboxingOpportunity { reason: UnboxingReason::DirectProduct, fields: 0 })
+                {
+                    self.unboxing.continuation_values.insert(env_val);
+                    self.unboxing.continuation_patterns.insert(env_pat);
+                }
+            }
+            | _ => {
+                let Some((v_items, v_arity)) = self.vcons_shape(env_val) else { return };
+                let Some((p_items, p_arity)) = self.vpat_shape(env_pat) else { return };
+                if v_items == v_arity
+                    && p_items == p_arity
+                    && v_items == p_items
+                    && v_items >= 2
+                    && self.policy.unbox(UnboxingOpportunity {
+                        reason: UnboxingReason::DirectProduct,
+                        fields: v_items,
+                    })
+                {
+                    self.unboxing.continuation_values.insert(env_val);
+                    self.unboxing.continuation_patterns.insert(env_pat);
+                }
+            }
+        }
+    }
+
+    fn mark_inline_ctor(&mut self, ctor_id: sk::ValueId, body: sk::ValueId) {
+        if self.arena.inner.nullary_ctor_tag(ctor_id).is_some() {
+            return;
+        }
+        let Some((_, arity)) = self.vcons_shape(body) else { return };
+        if self
+            .policy
+            .unbox(UnboxingOpportunity { reason: UnboxingReason::DirectProduct, fields: arity })
+        {
+            self.unboxing.inline_ctor_payloads.insert(body);
         }
     }
 

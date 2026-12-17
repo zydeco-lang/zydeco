@@ -35,6 +35,7 @@ pub(crate) struct ModulePlan {
     pub(crate) foreign_imports: Vec<ForeignImport>,
     pub(crate) foreign_libraries: Vec<ForeignLibraryName>,
     pub(crate) unit_imports: Vec<UnitImport>,
+    pub(crate) strategy: RepresentationStrategy,
     pub(crate) unboxing: LocalUnboxing,
     pub(crate) scalars: ScalarPlans,
 }
@@ -59,6 +60,7 @@ impl ModulePlan {
             foreign_imports,
             foreign_libraries,
             unit_imports,
+            strategy,
             unboxing,
             scalars,
         })
@@ -66,6 +68,10 @@ impl ModulePlan {
 
     pub(crate) fn is_code_label(&self, def: DefId) -> bool {
         self.case_labels.contains_key(&def)
+    }
+
+    pub(crate) fn raw_scalars_enabled(&self) -> bool {
+        self.strategy != RepresentationStrategy::Boxed
     }
 }
 

@@ -312,3 +312,94 @@ fn multi_use_memory_kernel_fuses_load_square_store_without_boxing() {
     let plans = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
     assert!(plans.memory(load).is_some());
 }
+
+#[test]
+fn multi_load_memory_kernel_fuses_two_loads_and_rejects_trapping_div_before_second_load() {
+    for trapping_between in [false, true] {
+        let mut fixture = Fixture::default();
+        let addr0 = fixture.definition("addr0");
+        let addr1 = fixture.definition("addr1");
+        let x0 = fixture.definition("x0");
+        let mid = fixture.definition("mid");
+        let x1 = fixture.definition("x1");
+        let load_addr0 = addr0.build(&mut fixture.arena, None);
+        let load_addr1 = addr1.build(&mut fixture.arena, None);
+        let store_addr = addr0.build(&mut fixture.arena, None);
+        let x0_use = x0.build(&mut fixture.arena, None);
+        let two = fixture.literal(2);
+        let mid_expr = Primitive {
+            operation: PrimitiveOp::Integer(
+                IntegerType::Int64,
+                if trapping_between { IntegerArithmetic::Div } else { IntegerArithmetic::Mul },
+            ),
+            operands: [x0_use, two],
+        }
+        .build(&mut fixture.arena, None);
+        let mid_use = mid.build(&mut fixture.arena, None);
+        let x1_use = x1.build(&mut fixture.arena, None);
+        let sum = Primitive {
+            operation: PrimitiveOp::Integer(IntegerType::Int64, IntegerArithmetic::Add),
+            operands: [mid_use, x1_use],
+        }
+        .build(&mut fixture.arena, None);
+        let ambient = StackVar.build(&mut fixture.arena, None);
+        let done = SHole(ambient).build(&mut fixture.arena, None);
+        let store = MemoryStep::Store {
+            scalar: crate::syntax::memory::MemoryScalar::Integer(IntegerType::Int64),
+            address: store_addr,
+            value: sum,
+            next: done,
+        }
+        .build(&mut fixture.arena, None);
+        let x1_pat = x1.build(&mut fixture.arena, None);
+        let load1 = MemoryStep::Load {
+            scalar: crate::syntax::memory::MemoryScalar::Integer(IntegerType::Int64),
+            address: load_addr1,
+            result: x1_pat,
+            next: store,
+        }
+        .build(&mut fixture.arena, None);
+        let mid_pat = mid.build(&mut fixture.arena, None);
+        let let_mid = LetValue { binder: mid_pat, bindee: mid_expr, tail: load1 }
+            .build(&mut fixture.arena, None);
+        let x0_pat = x0.build(&mut fixture.arena, None);
+        let load0 = MemoryStep::Load {
+            scalar: crate::syntax::memory::MemoryScalar::Integer(IntegerType::Int64),
+            address: load_addr0,
+            result: x0_pat,
+            next: let_mid,
+        }
+        .build(&mut fixture.arena, None);
+        let addr1_pat = addr1.build(&mut fixture.arena, None);
+        let stack1 = StackVar.build(&mut fixture.arena, None);
+        let arg1 = LetArg { binder: Cons(addr1_pat, StackVar), bindee: stack1, tail: load0 }
+            .build(&mut fixture.arena, None);
+        let addr0_pat = addr0.build(&mut fixture.arena, None);
+        let stack0 = StackVar.build(&mut fixture.arena, None);
+        let root = LetArg { binder: Cons(addr0_pat, StackVar), bindee: stack0, tail: arg1 }
+            .build(&mut fixture.arena, None);
+        let program = SpsLowProgram::try_new(fixture.arena, root, SpsScheme::BranchJoin).unwrap();
+        let plans = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
+        if trapping_between {
+            // Cannot hoist load1 across a potentially trapping Div; load1 alone still fuses.
+            assert!(plans.memory(load0).is_none());
+            let inner = plans.memory(load1).expect("inner load still forms single-load kernel");
+            assert_eq!(inner.load_addresses.len(), 1);
+        } else {
+            // Both loads fuse into one non-overlapping two-load kernel.
+            let fused = plans.memory(load0).expect("outer load absorbs inner load");
+            assert_eq!(fused.load_addresses.len(), 2);
+            assert!(plans.memory(load1).is_none(), "absorbed inner load must not register");
+            assert_eq!(
+                fused
+                    .kernel
+                    .evaluate(&[
+                        Literal::Integer(IntegerLiteral::Int64(10)),
+                        Literal::Integer(IntegerLiteral::Int64(7)),
+                    ])
+                    .unwrap(),
+                Literal::Integer(IntegerLiteral::Int64(27))
+            );
+        }
+    }
+}

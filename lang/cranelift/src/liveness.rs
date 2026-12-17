@@ -319,7 +319,9 @@ impl LivenessBuilder<'_> {
             self.collect_value_uses(input, &mut uses);
         }
         self.collect_value_uses(call.store_address, &mut uses);
-        self.collect_value_uses(call.load_address, &mut uses);
+        for &load_address in &call.load_addresses {
+            self.collect_value_uses(load_address, &mut uses);
+        }
         let kills =
             call.address_bindings.iter().flat_map(|b| self.intern_pattern(b.binder)).collect();
         self.nodes.insert(id, NodeInfo { uses, edges: vec![(call.next, kills)] });

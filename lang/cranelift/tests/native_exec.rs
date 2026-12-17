@@ -583,3 +583,143 @@ do sum <- ! numeric/int/add x y;
         assert_run_ok(&out);
     }
 }
+
+#[test]
+fn inline_ctor_payload_aliases_and_flattened_continuations_survive_gc() {
+    let builtin = builtin_path();
+    let primitive = primitive_path();
+    let source = format!(
+        r#"
+let (/numeric) = @(import({primitive:?})) in
+param (/VType; /OS; /Ret; /Thk; /Int; /Unit; /process; /system) : @(import({builtin:?})) in
+begin
+  def BoxedPair : VType =
+    data
+    | +Empty : Unit
+    | +Pair : Int * Int * Int
+    end
+  that
+  def OptPair : VType =
+    data
+    | +None : Unit
+    | +Some : Int * Int
+    end
+  that
+  def fix recurse_sum (n : Int) (a : Int) (b : Int) (c : Int) : Ret Int =
+    ! numeric/int/eq (Ret Int) n 0 {{
+      let item : BoxedPair = +Pair(a, b, c) in
+      match item
+      | +Empty() => ret 0
+      | +Pair(((x, y, z); whole)) =>
+        let (wx, wy, wz) = whole in
+        do s1 <- ! numeric/int/add x wy;
+        ! numeric/int/add s1 wz
+      end
+    }} {{
+      do next <- ! numeric/int/sub n 1;
+      do r <- ! recurse_sum next a b c;
+      let pair : Int * Int = (a, b) in
+      let wrapped : OptPair = +Some(pair) in
+      match wrapped
+      | +None() => ret r
+      | +Some((u, v)) =>
+        do s1 <- ! numeric/int/add r u;
+        ! numeric/int/add s1 v
+      end
+    }}
+  that
+  do ans <- ! recurse_sum 4000 1 2 3;
+  ! system/stdio/write_int ans {{ ! system/stdio/write_line "" {{ ! process/exit 0 }} }}
+end
+"#
+    );
+    for strategy in [RepresentationStrategy::Boxed, RepresentationStrategy::Local] {
+        let obj = compile_process_program(&source, strategy);
+        let out = link_and_run_process(&[&obj], &[]);
+        assert_run_ok(&out);
+        // Base case: 1 + 2 + 3 = 6; 4000 levels add (1 + 2) = 12000 => 12006.
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "12006\n", "{strategy:?}");
+    }
+}
+
+#[test]
+fn raw_wide_scalar_loop_cocase_peeling_and_const_div_rem_survive_gc() {
+    let builtin = builtin_path();
+    let primitive = primitive_path();
+    let source = format!(
+        r#"
+let (/numeric; /text) = @(import({primitive:?})) in
+param (/VType; /CType; /OS; /Ret; /Thk; /Int; /Int64; /Float64; /Unit; /process; /system) : @(import({builtin:?})) in
+begin
+  def Stepper : CType =
+    codata
+    | .even : Int -> Int64 -> Float64 -> Int * Int -> OS
+    | .odd  : Int -> Int64 -> Float64 -> Int * Int -> OS
+    end
+  that
+  def fix machine : Stepper =
+    comatch
+    | .even n acc64 accf pair =>
+      ! numeric/int/eq OS n 0 {{
+        let (a, b) = pair in
+        do q1 <- ! numeric/int/div a 7;
+        do r1 <- ! numeric/int/mod b 2;
+        do neg <- ! numeric/int/sub 0 1000000009;
+        do q2 <- ! numeric/int/div neg 1000000007;
+        do r2 <- ! numeric/int/mod neg 1000000007;
+        do f_ok <- ! numeric/float64/eq (Ret Int) accf (10000.0 : Float64) {{ ret 1 }} {{ ret 0 }};
+        do s64 <- ! numeric/int64/to_string acc64;
+        do sum <- ! numeric/int/add q1 r1;
+        do sum2 <- ! numeric/int/add sum q2;
+        do sum3 <- ! numeric/int/add sum2 r2;
+        do sum4 <- ! numeric/int/add sum3 f_ok;
+        ! system/stdio/write_line s64 {{
+          ! system/stdio/write_int sum4 {{
+            ! system/stdio/write_line "" {{ ! process/exit 0 }}
+          }}
+        }}
+      }} {{
+        do next <- ! numeric/int/sub n 1;
+        do acc64_next <- ! numeric/int64/add acc64 (3 : Int64);
+        do accf_next <- ! numeric/float64/add accf (1.0 : Float64);
+        let (a, b) = pair in
+        do a1 <- ! numeric/int/add a 1;
+        do b1 <- ! numeric/int/add b 3;
+        let next_pair : Int * Int = (a1, b1) in
+        ! machine .odd next acc64_next accf_next next_pair
+      }}
+    | .odd n acc64 accf pair =>
+      do next <- ! numeric/int/sub n 1;
+      do q <- ! numeric/int64/div acc64 (7 : Int64);
+      do r <- ! numeric/int64/mod acc64 (7 : Int64);
+      do acc64_next <- ! numeric/int64/add q r;
+      do acc64_next2 <- ! numeric/int64/add acc64_next (100 : Int64);
+      do accf_next <- ! numeric/float64/add accf (1.0 : Float64);
+      let (a, b) = pair in
+      do a1 <- ! numeric/int/add a 2;
+      do b1 <- ! numeric/int/add b 1;
+      let next_pair : Int * Int = (a1, b1) in
+      ! machine .even next acc64_next2 accf_next next_pair
+    end
+  that
+  ! machine .even 10000 (10 : Int64) (0.0 : Float64) (0, 0)
+end
+"#
+    );
+    let mut expected: Option<String> = None;
+    for strategy in [RepresentationStrategy::Boxed, RepresentationStrategy::Local] {
+        let obj = compile_process_program(&source, strategy);
+        let out = link_and_run_process(&[&obj], &[]);
+        assert_run_ok(&out);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        if let Some(prev) = &expected {
+            assert_eq!(&stdout, prev, "Boxed vs Local mismatch");
+        } else {
+            expected = Some(stdout);
+        }
+    }
+    let out = expected.unwrap();
+    // 5000 pairs of (#even, #odd): a = 5000 * 3 = 15000, b = 5000 * 4 = 20000.
+    // q1 = 15000 / 7 = 2142, r1 = 20000 % 2 = 0, q2 = -1, r2 = -2, f_ok = 1 => 2140.
+    assert!(out.ends_with("\n2140\n"), "unexpected stdout: {out}");
+}
