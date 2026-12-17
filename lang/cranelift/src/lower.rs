@@ -18,8 +18,8 @@ use cranelift_object::ObjectModule;
 use std::collections::{HashMap, HashSet};
 use zydeco_abi::RuntimeFailure;
 use zydeco_machine::clif::{
-    ALLOC_KIND_OPAQUE, ALLOC_KIND_SCANNED, BLOCK_HEADER_BYTES, BLOCK_HEADER_META_OFFSET,
-    BLOCK_HEADER_SIZE_OFFSET, VMCTX_ALLOC_LIMIT, VMCTX_ALLOC_PTR, VMCTX_SPS_LIMIT, VMCTX_SPS_SP,
+    ALLOC_KIND_OPAQUE, ALLOC_KIND_SCANNED, BLOCK_HEADER_BYTES, VMCTX_ALLOC_LIMIT, VMCTX_ALLOC_PTR,
+    VMCTX_SPS_LIMIT, VMCTX_SPS_SP, encode_block_header,
 };
 use zydeco_machine::closure::ClosureField;
 use zydeco_machine::word::RuntimeWord;
@@ -350,20 +350,9 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         size_words: usize, total_bytes: i64, live_vars: &[Variable],
     ) {
         self.builder.switch_to_block(fast_block);
-        let words_val = self.builder.ins().iconst(types::I64, size_words as i64);
-        let kind_val = self.builder.ins().iconst(types::I64, kind as i64);
-        self.builder.ins().store(
-            MemFlagsData::trusted(),
-            words_val,
-            bump_ptr,
-            BLOCK_HEADER_SIZE_OFFSET,
-        );
-        self.builder.ins().store(
-            MemFlagsData::trusted(),
-            kind_val,
-            bump_ptr,
-            BLOCK_HEADER_META_OFFSET,
-        );
+        let header_val =
+            self.builder.ins().iconst(types::I64, encode_block_header(size_words, kind) as i64);
+        self.builder.ins().store(MemFlagsData::trusted(), header_val, bump_ptr, 0);
         let next_ptr = self.builder.ins().iadd_imm_s(bump_ptr, total_bytes);
         self.builder.ins().store(MemFlagsData::trusted(), next_ptr, self.vmctx, VMCTX_ALLOC_PTR);
         let payload = self.builder.ins().iadd_imm_s(bump_ptr, BLOCK_HEADER_BYTES as i64);

@@ -16,7 +16,8 @@ impl gc::RootSource for CountedRoots<'_> {
 fn allocation_publishes_roots_only_when_collection_needs_them() {
     use gc::{CheneyHeap, RootRange, Roots};
     use zydeco_machine::native::{AllocationKind, Word};
-    let mut heap = CheneyHeap::with_limits(64, Some(64));
+    // Each 2-word cell takes 1 header word + 2 payload words = 24 bytes.
+    let mut heap = CheneyHeap::with_limits(48, Some(48));
     let calls = std::cell::Cell::new(0);
     let empty = RootRange::EMPTY;
     let roots =
@@ -54,14 +55,14 @@ fn allocation_publishes_roots_only_when_collection_needs_them() {
     assert_eq!(error.requested_words, usize::MAX);
     assert_eq!(calls.get(), 1);
 
-    // One live 32-byte cell leaves insufficient space for this 40-byte request.
+    // One live 24-byte cell leaves insufficient space for this 32-byte request.
     let roots = CountedRoots {
         calls: &calls,
         roots: Roots { stack: empty, frame: empty, slots: &mut slots },
     };
     let error = unsafe { heap.allocate(3, AllocationKind::Opaque, roots) }.unwrap_err();
     assert_eq!(error.requested_words, 3);
-    assert_eq!(error.live_bytes, 32);
+    assert_eq!(error.live_bytes, 24);
     assert_eq!(calls.get(), 2);
     assert_eq!(unsafe { (live as *const Word).read() }, 71);
 }

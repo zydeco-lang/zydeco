@@ -43,11 +43,18 @@ pub const VMCTX_TRANSFER_CLOSURE: i32 = 48;
 pub const VMCTX_TRANSFER_FIRST: i32 = 56;
 pub const VMCTX_TRANSFER_SECOND: i32 = 64;
 
-pub const BLOCK_HEADER_BYTES: usize = 16;
-pub const BLOCK_HEADER_SIZE_OFFSET: i32 = 0;
-pub const BLOCK_HEADER_META_OFFSET: i32 = 8;
+pub const BLOCK_HEADER_BYTES: usize = 8;
+pub const BLOCK_HEADER_SIZE_SHIFT: u32 = 8;
 pub const ALLOC_KIND_SCANNED: usize = AllocationKind::Scanned as usize;
 pub const ALLOC_KIND_OPAQUE: usize = AllocationKind::Opaque as usize;
+
+/// Encode a single-word unforwarded GC block header (`(size_words << 8) | kind`).
+///
+/// Bit 0 stays clear in unforwarded headers and becomes `1` when Cheney collection
+/// overwrites the header with a forwarding pointer.
+pub const fn encode_block_header(size_words: usize, kind: usize) -> u64 {
+    ((size_words as u64) << BLOCK_HEADER_SIZE_SHIFT) | (kind as u64)
+}
 
 pub const CLIF_HOST_PREFIX: &str = "zydeco_clif_";
 pub const CLIF_ALLOC_SLOW_SYMBOL: &str = "zydeco_clif_alloc_slow";
