@@ -723,3 +723,135 @@ end
     // q1 = 15000 / 7 = 2142, r1 = 20000 % 2 = 0, q2 = -1, r2 = -2, f_ok = 1 => 2140.
     assert!(out.ends_with("\n2140\n"), "unexpected stdout: {out}");
 }
+
+#[test]
+fn reified_inline_ctor_payloads_and_nullary_binders_survive_gc_churn() {
+    let builtin = builtin_path();
+    let primitive = primitive_path();
+    let source = format!(
+        r#"
+let (/numeric) = @(import({primitive:?})) in
+param (/VType; /OS; /Ret; /Thk; /Int; /Int64; /Unit; /process; /system) : @(import({builtin:?})) in
+begin
+  def Opt (A : VType) : VType =
+    data
+    | +None : Unit
+    | +Some : A
+    end
+  that
+  def Triple : VType =
+    data
+    | +Empty : Unit
+    | +Triple : Int64 * Int64 * Int64
+    end
+  that
+  def Nested : VType =
+    data
+    | +Wrap : Opt (Int * Int) * Int
+    end
+  that
+  def List : VType =
+    data
+    | +Nil : Unit
+    | +Cons : Int64 * Int64 * List
+    end
+  that
+  def fix churn (n : Int) (acc : List) : Ret Int =
+    ! numeric/int/eq (Ret Int) n 0 {{
+      match acc
+      | +Nil() => ret 0
+      | +Cons(_, _, _) => ret 1
+      end
+    }} {{
+      do next <- ! numeric/int/sub n 1;
+      do v <- ! numeric/int64/from_int n;
+      let node : List = +Cons(v, v, acc) in
+      ! churn next node
+    }}
+  that
+  def fix unwrap_opt (A : VType) (n : Int) (fallback : A) (opt : Opt A) : Ret A =
+    ! numeric/int/eq (Ret A) n 0 {{
+      match opt
+      | +None u =>
+        let () = u in
+        ret fallback
+      | +Some x => ret x
+      end
+    }} {{
+      do next <- ! numeric/int/sub n 1;
+      ! unwrap_opt A next fallback opt
+    }}
+  that
+  def fix make_inline_opt (a : Int64) (b : Int64) (c : Int64) : Ret (Opt (Int64 * Int64 * Int64)) =
+    ret +Some(a, b, c)
+  that
+  def fix make_indirect_opt (a : Int64) (b : Int64) : Ret (Opt (Int64 * Int64)) =
+    let pair : Int64 * Int64 = (a, b) in
+    ret +Some(pair)
+  that
+  def fix make_triple (a : Int64) (b : Int64) (c : Int64) : Ret Triple =
+    ret +Triple(a, b, c)
+  that
+  def fix make_nested (x : Int) (y : Int) (z : Int) : Ret Nested =
+    ret +Wrap(+Some(x, y), z)
+  that
+  do inline_opt <- ! make_inline_opt (10 : Int64) (20 : Int64) (30 : Int64);
+  do indirect_opt <- ! make_indirect_opt (40 : Int64) (50 : Int64);
+  do none_res <- ! unwrap_opt Int 1 7 (+None() : Opt Int);
+  do reified_triple <- ! unwrap_opt (Int64 * Int64 * Int64) 1 ((0 : Int64), (0 : Int64), (0 : Int64)) inline_opt;
+  do indirect_pair <- ! unwrap_opt (Int64 * Int64) 1 ((0 : Int64), (0 : Int64)) indirect_opt;
+  do tri <- ! make_triple (100 : Int64) (200 : Int64) (300 : Int64);
+  do aliased_whole <- (
+    match tri
+    | +Empty u =>
+      let () = u in
+      ret ((0 : Int64), (0 : Int64), (0 : Int64))
+    | +Triple(((a, _, _); whole)) =>
+      do _ <- ! numeric/int64/add a (1 : Int64);
+      ret whole
+    end
+  );
+  do nested <- ! make_nested 3 4 5;
+  do nested_sum <- (
+    match nested
+    | +Wrap(+None(), z) => ret z
+    | +Wrap(+Some(x, y), z) =>
+      do _ <- ! churn 4000 (+Nil() : List);
+      do xy <- ! numeric/int/add x y;
+      ! numeric/int/add xy z
+    end
+  );
+  do churn_flag <- ! churn 20000 (+Nil() : List);
+  let (r1, r2, r3) = reified_triple in
+  let (i1, i2) = indirect_pair in
+  let (a1, a2, a3) = aliased_whole in
+  do s1 <- ! numeric/int64/add r1 r2;
+  do s2 <- ! numeric/int64/add s1 r3;
+  do s3 <- ! numeric/int64/add s2 i1;
+  do s4 <- ! numeric/int64/add s3 i2;
+  do s5 <- ! numeric/int64/add s4 a1;
+  do s6 <- ! numeric/int64/add s5 a2;
+  do s7 <- ! numeric/int64/add s6 a3;
+  do n_sum64 <- ! numeric/int64/from_int nested_sum;
+  do none64 <- ! numeric/int64/from_int none_res;
+  do flag64 <- ! numeric/int64/from_int churn_flag;
+  do t1 <- ! numeric/int64/add s7 n_sum64;
+  do t2 <- ! numeric/int64/add t1 none64;
+  do total <- ! numeric/int64/add t2 flag64;
+  do text <- ! numeric/int64/to_string total;
+  ! system/stdio/write_line text {{ ! process/exit 0 }}
+end
+"#
+    );
+    for strategy in [
+        RepresentationStrategy::Boxed,
+        RepresentationStrategy::Local,
+        RepresentationStrategy::Shared,
+    ] {
+        let obj = compile_process_program(&source, strategy);
+        let out = link_and_run_process(&[&obj], &[]);
+        assert_run_ok(&out);
+        // (10+20+30) + (40+50) + (100+200+300) + (3+4+5) + 7 + 1 = 60 + 90 + 600 + 12 + 7 + 1 = 770.
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "770\n", "{strategy:?}");
+    }
+}
