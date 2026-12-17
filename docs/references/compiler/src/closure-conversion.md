@@ -59,8 +59,12 @@ when every call lies in the binding block.
 The paper's continuation packages save every variable in scope,
 so a procedure stays reachable from a continuation's body.
 Here a continuation becomes a block of its own that captures only what its body reads,
-so a procedure also called from inside a continuation, a closure or fixed-point block,
-or a closed label's body (or a recursive procedure whose body pushes a continuation) becomes a closed label.
+so a procedure becomes a closed label when called from inside a continuation, a closure or fixed-point block,
+or a closed label's body, or when a recursive procedure's own recursive activation pushes a continuation
+onto the stack (directly via a `Kont`-bearing call stack, via a `Kont`-binding `LetStack`,
+or transitively through a local helper procedure).
+An unrelated continuation pushed on a cold exit branch that calls a distinct downstream procedure
+without re-entering the loop leaves the enclosing tail-recursive procedure as a local label.
 Its body pops the procedure's free variables, ordered by definition identity,
 and each jump pushes them over its stack; under the full scheme a stack let names each pushed variable.
 A value-closed procedure has no free value variables, so its closed label pops no environment words

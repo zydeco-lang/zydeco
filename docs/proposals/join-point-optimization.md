@@ -1,5 +1,17 @@
 # Sharing-preserving join-point optimization
 
+## Status and remaining scope
+
+The first milestone—branch-guarded continuation contification, Case-of-Join arm factoring with zero-arg
+constructor-eliminating arm procedures, and tail-recursive procedure contification—is now implemented in
+[`contify.rs`](../../lang/stackir/src/high/contify.rs) and enabled in the default six-pass SPS plan; its settled
+contract lives in
+[continuation contification and Case-of-Join](../references/compiler/src/sps/normalization-and-demand.md#continuation-contification-and-case-of-join),
+and the original short-circuit milestone is verified in
+[`short_circuit.rs`](../../lang/tests/tests/suite/short_circuit.rs). What remains open in this proposal is general stack
+abstraction for arbitrary shared dispatchers, selective expansion of general non-stream procedures, common-stack
+folding, and mutually recursive procedure groups.
+
 ## Motivation and scope
 
 A shared continuation prevents code duplication, but can also hide a useful consumer from a known producer.

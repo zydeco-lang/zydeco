@@ -71,18 +71,20 @@ The [workflow](../../cli/README.md#representation-experiments) gives reproductio
 
 ## Further scalar unboxing
 
-Verified scalar regions, straight-line box elimination, and bounded load–arithmetic–store kernels are implemented;
-[scalar value boundaries](../references/compiler/src/native-runtime.md#scalar-value-boundaries)
-and [raw memory kernels](../references/compiler/src/native-runtime.md#raw-memory-kernels) own their rules
+Verified scalar regions, straight-line box elimination, multi-load bounded memory kernels,
+and intra-case raw scalar register promotion (`RawScalarPlan`, covering both `OpaqueBox` and `Immediate` scalars
+across local joins, peeled loop parameters, comparisons, and `AddrOffset` displacements in Cranelift) are implemented;
+[scalar value boundaries](../references/compiler/src/native-runtime.md#scalar-value-boundaries),
+[raw memory kernels](../references/compiler/src/native-runtime.md#raw-memory-kernels),
+and [native Cranelift emission](../references/compiler/src/native-emission.md#activation-lifetime) own their rules
 and validation.
-Local storage currently gives each definition a distinct home.
-Reusing homes or selecting registers needs liveness checks and measurements of spills and runtime cost.
-Extensions beyond a local arithmetic region require additional evidence:
+Extensions beyond intra-case raw promotion require additional cross-boundary evidence:
 
-- **Joins:** each predecessor supplies the same representation or an explicit conversion.
-- **Calls:** caller and callee agree on raw transport, and live values have valid storage at every safepoint.
+- **Cross-case calls:** caller and callee agree on raw transport across `CallConv::Tail` boundaries,
+  and live values have valid storage at every safepoint.
   Unknown and separately compiled entries retain the canonical word ABI until a distinct contract is specified.
-- **Captures and fields:** layouts distinguish traced references from raw payloads and establish their lifetimes.
+- **Captures and fields:** heap and closure layouts distinguish traced references from raw payloads
+  and establish their lifetimes.
 
 Add rejected verifier counterparts before enabling each extension, and compare execution,
 allocation counts, and collection behavior with the boxed policy.
@@ -99,12 +101,11 @@ Explicit CPS can therefore introduce callback allocations even when it avoids an
 The existing [local reductions](../references/compiler/src/sps/normalization-and-demand.md#local-reductions)
 remove some immediate cases.
 
-Contification turns eligible functions into local continuations, represented as control-flow blocks.
-The proposed extension would analyze uses in SPS before closure conversion, requiring known,
-fully applied, nonescaping uses with compatible ambient-stack and entry contracts.
-Preserve the proven local-continuation status through normalization and lower invocations to jumps;
-escaping or unknown uses keep an adequate first-class environment and lifetime.
-A callback passed to a host operation needs an explicit callee contract before analysis can assume it is not retained.
+Local branch-guarded and tail-recursive continuation contification is now implemented in
+[`Contifier`](../references/compiler/src/sps/normalization-and-demand.md#continuation-contification-and-case-of-join),
+and multi-use CPS combinators within `MAX_CPS_INLINE_COST` inline during normalization.
+What remains proposed here is general contification for arbitrary multi-call CPS callbacks with differing
+or host-supplied continuations, requiring explicit host-callee non-retention contracts.
 The [related work](#cps-compilation) supports this distinction between local control flow and general closures.
 It does not replace native frame validation or the separate ownership analysis for destination storage.
 

@@ -10,6 +10,7 @@ with the sorted foreign imports, foreign libraries, and unit imports collected f
 ```text
 SpsLowProgram ─▶ ModulePlan (cases, strings, externs, LocalUnboxing, ScalarPlans)
                    ├─▶ CaseLiveness (per-case DefId GC root maps)
+                   ├─▶ RawScalarPlan (intra-case raw I64/F32/F64 SSA promotion)
                    ├─▶ CaseEmitter + scalar / externs (Cranelift IR per case)
                    └─▶ cranelift-object ObjectModule ─▶ ELF / Mach-O .o bytes
 ```
@@ -47,18 +48,46 @@ Keeping the Zydeco control and argument stack in `sps_storage` separate from the
 and closed `JumpLabel` emit `return_call` / `return_call_indirect` with `CallConv::Tail`,
 executing unbounded tail recursion across `x86_64` and `aarch64` with zero native frame growth.
 Only non-closed local labels (`LabelKind::Local`) compile inside the enclosing case function
-as direct Cranelift `jump` edges passing up to `MAX_PEELED_LABEL_ARGS` peeled words as block parameters.
+as direct Cranelift `jump` edges passing up to `MAX_PEELED_LABEL_ARGS = 16` peeled arguments as block parameters.
+When a local label's body is a `CoCase` over the ambient stack `•`,
+[`lower.rs`](../../../../lang/cranelift/src/lower.rs) peels each destructor arm independently
+into its own Cranelift block with up to `MAX_PEELED_LABEL_ARGS = 16` arm parameters,
+emitting reached arms via a quiescence worklist so recursive cross-arm jumps target arm blocks directly
+and emitting a fallback stack-popping dispatcher only when an unpeeled jump reaches the label.
 
 Ordinary lexical bindings (`DefId`) live in Cranelift virtual SSA registers (`Variable`),
 including expanded field slots when `LocalUnboxing` unboxes a `VCons` or `ClosurePackage` variable.
-Continuation returns (`ContinuationPackage`) construct explicit continuation records
-with their code pointer and residual stack,
-while intra-case [`CaseLiveness`](../../../../lang/cranelift/src/liveness.rs) computes backward live `DefId` sets
+Under non-`Boxed` representation strategies,
+[`RawScalarPlan`](../../../../lang/cranelift/src/raw_scalars.rs) runs a two-phase intra-case fixed point
+over both `OpaqueBox` (`Int64`, `UInt64`, `Float64`) and `Immediate` (`Int`, `UInt`,
+`Int8..32`, `UInt8..32`, `Float32`) scalars: Phase 1 proves single-type scalar definitions
+across `LetValue`, `MemoryStep::Load`, and peeled local label
+or `CoCase` arm parameters—using `pattern_protocols` via [`RepType`](../../../../lang/stackir/src/rep.rs)
+so protocol-typed preheader inputs (such as case-entry `Int` bounds) decode once
+on loop entry rather than demoting the loop parameter—and Phase 2 retains definitions
+whose escapes are profitable (at most one same-or-outer-depth escape for `OpaqueBox`,
+or `escape_count <= 1 + raw_uses` at same-or-outer depth for zero-allocation `Immediate` scalars).
+Promoted definitions stay in raw `I64`, `F32`, or `F64` Cranelift `Variable`s across arithmetic,
+comparisons, `MemoryStep::{Load, Store}`, `MemoryCall`, `AddrOffset` byte displacements, and peeled jumps,
+boxing or tagging only at escaping uses and excluding all promoted `DefId`s from GC root spilling.
+
+In [`scalar.rs`](../../../../lang/cranelift/src/scalar.rs),
+decoding `Int`/`UInt` immediates returns the single-shift result (`sshr`/`ushr`
+by 1) without redundant 63-bit re-narrowing, integer remainders and unsigned
+or positive-constant divisions skip overflow-free width narrowing,
+and constant integer `div`/`mod` strength-reduces powers of two to shifts/masks and signed constants `c >= 3`
+to Hacker's Delight `smulhi` sequences while omitting dynamic zero-divisor checks.
+
+Flattened continuation frames (`continuation_values` / `continuation_patterns`) push zero-capture
+and multi-capture environments directly onto `sps_storage` without allocating a heap capture tuple,
+while `inline_ctor_payloads` packs multi-field constructors into a single `Scanned` block flagged
+with `RuntimeWord::HEAP_CTOR_INLINE_BIT` (read via a branchless pointer `select` in `split_ctor_word`).
+Intra-case [`CaseLiveness`](../../../../lang/cranelift/src/liveness.rs) computes backward live `DefId` sets
 at every `CompuId`.
 Before any heap allocation (`emit_alloc`),
-the cold slow-path helper (`zydeco_clif_alloc_slow`) writes all live `DefId` variables
+the cold slow-path helper (`zydeco_clif_alloc_slow`) writes all live non-raw `DefId` variables
 and live temporary `Variable`s into a reusable per-function `StackSlot` (`roots_slot`), updates `vmctx.sps_sp`,
-invokes the Cheney collector, and reloads every slot afterward so relocated pointers remain valid.
+invokes the generational collector, and reloads every slot afterward so relocated pointers remain valid.
 
 Process programs enter through [`CLIF_ENTRY_SYMBOL`](../../../../lang/machine/src/clif.rs)
 (`zydeco_clif_entry_<fingerprint>`), generated from the deterministic FNV-1a hash

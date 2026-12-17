@@ -1,5 +1,14 @@
 # Constructor-aware normalization through aliases
 
+## Status and remaining scope
+
+Variable payload recovery through `KnownValue::Constructor { alias_payload, .. }` is now implemented
+in [`normalize.rs`](../../lang/stackir/src/high/normalize.rs) and documented
+in [local reductions](../references/compiler/src/sps/normalization-and-demand.md#local-reductions);
+short-circuit dispatch elimination is verified in [`short_circuit.rs`](../../lang/tests/tests/suite/short_circuit.rs).
+The remaining unimplemented work in this proposal covers general unobserved-payload dispatch removal
+and splitting non-variable constructor producers to name their payload once before sharing.
+
 ## Motivation and scope
 
 A compiler can know which constructor a value contains without having the constructor expression at its use site.
@@ -92,11 +101,11 @@ in [`normalize.rs`](../../lang/stackir/src/high/normalize.rs).
 Pair it with unit-payload, unused-payload, and alias-chain cases, including nested patterns and multiple consumers.
 Validate observable effects, failure order, and payload sharing rather than only counting removed cases.
 
-As an integration target, compile the original short-circuit program with `--sps-scheme dup`
-and require its first false arm to jump directly to the shared false target, with no intervening known-Boolean dispatch.
-Keep its runtime truth table and skipped-invalid-input checks
-in [`short_circuit.rs`](../../lang/tests/tests/suite/short_circuit.rs).
-The branch-join scheme additionally needs the separate join-point transformation.
+As an integration target, the original short-circuit program already reaches the shared false target
+under both `--sps-scheme dup` and `--sps-scheme br` via
+[`Contifier`](../references/compiler/src/sps/normalization-and-demand.md#continuation-contification-and-case-of-join)
+and payload alias recovery; future producer-splitting work must preserve those truth-table
+and skipped-invalid-input checks in [`short_circuit.rs`](../../lang/tests/tests/suite/short_circuit.rs).
 
 ## Decisions before implementation
 

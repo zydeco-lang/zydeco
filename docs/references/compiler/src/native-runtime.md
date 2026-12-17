@@ -20,7 +20,11 @@ Odd words are immediate. Even words are pointer-shaped.
 `Int64`, `UInt64`, and `Float64` payloads use opaque scalar boxes.
 Integer arithmetic wraps at the source payload width via typed inline primitive instructions emitted directly
 by the compiler backends.
-Products and closures occupy scanned blocks.
+Products, closures, and non-nullary constructors occupy scanned blocks.
+Heap constructor tags pack the discriminant with `RuntimeWord::HEAP_CTOR_INLINE_BIT` (`0b10`)
+via `RuntimeWord::heap_ctor_tag(index, inline_product)`
+so single-block inline-tuple constructors carry their tuple fields directly after the tag word
+in the same `Scanned` block while general constructors carry a payload word at offset `+8`.
 Source numeric domains and immediate ranges are specified in [L13](../../language/src/primitives-and-capabilities.md);
 storage and C carriers are specified in [L14](../../language/src/foreign-interfaces.md#storage-and-foreign-transport).
 Aligned host-owned objects outside the managed spaces remain unchanged by tracing.
@@ -74,22 +78,26 @@ at joins, source calls, captures, and mixed raw/reference layouts.
 
 ## Raw Memory Kernels
 
-A [memory kernel](../../../../lang/syntax/src/scalar/kernel.rs) encloses raw scalar arithmetic between one load
-and one store.
+A [memory kernel](../../../../lang/syntax/src/scalar/kernel.rs) encloses raw scalar arithmetic between one
+or more loads and one store.
 The shared [SPSLow planner](../../../../lang/stackir/src/low/scalar/memory.rs) recognizes `Int64`, `UInt64`,
-and `Float64` loads followed by a primitive tree or adjacent single-use scalar bindings
-and a store of the same scalar type, with at most 32 arithmetic operations and 32 intervening bindings.
+and `Float64` loads followed by a primitive tree, additional independent loads of the same scalar type (up
+to `MAX_KERNEL_LOADS = 8`, stopping absorption before any potentially trapping `Div` or `Mod`
+that would precede a later load), or adjacent single-use scalar bindings and a store of the same scalar type,
+with at most 32 arithmetic operations and 32 intervening bindings.
+Collection runs in pre-order over `Traversal` and skips inner loads already absorbed into an enclosing kernel.
 Every eliminated scalar binding must be consumed inside the kernel.
 Calls, branches, shared or escaping scalar results, other effects, and incompatible scalar types end eligibility.
 An independent destination variable or bounded total wrapping address calculation may move to the entry.
 Intervening `AddrOffset` bindings may also move there when their bases and displacements are independent
-of the loaded value and scalar intermediates; their original order and bindings remain available to later uses.
+of the loaded values and scalar intermediates; their original order and bindings remain available to later uses.
 These address bindings count toward the same 32-binding limit and may be shared because they are retained.
 A possibly trapping displacement calculation retains ordinary lowering in its original order.
 The boxed policy disables kernel formation; other scalar-eliminating policies enable it.
 
-The immutable `ScalarKernel` has an explicit memory boundary: input zero is the loaded scalar,
-other inputs are decoded ordinary scalar variables, constants become raw literals, and the raw result feeds the store.
+The immutable `ScalarKernel` has an explicit memory boundary: inputs `0..load_count` are the loaded scalars
+in evaluation order, remaining inputs are decoded ordinary scalar variables,
+constants become raw literals, and the raw result feeds the store.
 Its verifier reuses the scalar arithmetic representation checker, requires matching load/store types,
 and rejects unavailable or mismatched operands.
 Its instruction set contains no source calls, managed values, scanned fields, or representation-changing steps.
@@ -97,9 +105,9 @@ Ordinary `ScalarProgram` inputs and results continue to require the value ABI.
 No raw entry convention is inferred for a source function or unknown callback.
 
 [`ScalarPlans`](../../../../lang/stackir/src/low/scalar.rs) keeps the complete kernel
-in one `MemoryCall` consuming two addresses and its ordinary scalar arguments.
+in one `MemoryCall` consuming its load addresses, store address, and ordinary scalar arguments.
 [`scalar::emit_memory_call`](../../../../lang/cranelift/src/scalar.rs) decodes ordinary arguments once,
-loads from the unaligned little-endian address, executes raw Cranelift arithmetic instructions,
+performs the unaligned little-endian loads in order, executes raw Cranelift arithmetic instructions,
 and performs one exact-width store, with no heap allocations or calls along the fast path.
 Raw SSA temporaries remain untraced, and fatal trapping division helpers call `zydeco_clif_fail`
 and abort before the store or later arithmetic.
@@ -119,10 +127,10 @@ in [memory compilation](../../../proposals/memory-compilation.md#44-carry-raw-co
 
 ## Runtime Instances
 
-[`ClifRuntimeInstance`](../../../../runtime/clif.rs) places `ClifVmCtxHeader` at offset 0
-and owns the [`CheneyHeap`](../../../../lang/host/src/gc.rs), growable SPS stack buffer (`sps_storage`),
-[`RetainedMemory`](../../../../lang/machine/src/memory.rs), `HostIoRuntime`,
-invocation arguments, and C reentrancy guard pointer.
+[`ClifRuntimeInstance`](../../../../runtime/clif.rs) places `ClifVmCtxHeader`
+at offset 0 and owns the [`GenerationalHeap`](../../../../lang/host/src/gc.rs),
+growable SPS stack buffer (`sps_storage`), [`RetainedMemory`](../../../../lang/machine/src/memory.rs),
+`HostIoRuntime`, invocation arguments, and C reentrancy guard pointer.
 A thread-local pointer tracks the active instance across C entry boundaries.
 `zydeco_clif_entry_begin` saves any predecessor or parked state and installs a fresh or reset instance,
 while normal completion restores that predecessor and releases the unit guard.
@@ -155,22 +163,28 @@ pushes the transfer words, and executes `return_call_indirect` to the closure co
 
 There is no separate Rust-managed activation frame stack (`frames::Environment` was retired
 with the ZASM/AMD64 backend).
-Continuation captures use ordinary heap-allocated `ContinuationPackage` records or explicit CPS closures tracked
-through `sps_storage` (`sps_base..sps_sp`) and per-case `roots_slot`.
+Continuation captures either flatten directly onto `sps_storage` (for zero-capture and multi-capture flattened frames)
+or use ordinary single-word/heap records tracked through `sps_storage` (`sps_base..sps_sp`) and per-case `roots_slot`.
 
 ## Managed Allocation
 
-[`ClifRuntimeInstance`](../../../../runtime/clif.rs) uses [`CheneyHeap`](../../../../lang/host/src/gc.rs)
-with two geometrically growing semispaces starting at `DEFAULT_INITIAL_SPACE_BYTES` (64 KiB) by default.
-When live objects and an allocation request outgrow the current semispace,
-collection doubles target semispace capacity (up to any configured ceiling in `CheneyHeap::with_limits`,
-or unbounded by default for normal execution) and preserves the relocated live graph before completing the allocation.
-Reusable instances shrink semispaces exceeding `REUSE_SHRINK_THRESHOLD_BYTES` (4 MiB) back
-to initial capacity on `CheneyHeap::reset`.
-Inline allocation checks `alloc_limit - alloc_ptr` directly in Cranelift IR,
+[`ClifRuntimeInstance`](../../../../runtime/clif.rs) uses [`GenerationalHeap`](../../../../lang/host/src/gc.rs),
+a two-generation copying collector pairing a fixed 256 KiB bump-allocated nursery
+with a geometrically growing tenured semispace pair (512 KiB initial capacity,
+4x growth headroom on major collection, and direct tenuring for single allocations of 64 KiB or larger).
+Because `Scanned` heap blocks (products, closures, and constructors) are immutable once initialized,
+tenured blocks never acquire pointers into the younger nursery; minor collections therefore need zero write barriers
+and zero remembered sets, identifying nursery pointers in O(1) via a single address-range check
+and promoting only reachable nursery survivors into tenured space without touching tenured graphs.
+Major collections run full two-space Cheney copying across both nursery and tenured spaces when tenured headroom fills.
+The single-generation [`CheneyHeap`](../../../../lang/host/src/gc.rs) remains in `zydeco-host`
+for standalone unit coverage and explicit semispace limit tests.
+Reusable instances shrink oversized tenured semispaces exceeding `REUSE_SHRINK_THRESHOLD_BYTES` (4 MiB) back
+to initial capacity on `GenerationalHeap::reset`.
+Inline allocation checks `alloc_limit - alloc_ptr` against the active nursery directly in Cranelift IR,
 advancing the cursor in a few instructions without touching Rust or enumerating roots on the fast path;
-only [`zydeco_clif_alloc_slow`](../../../../runtime/clif.rs) flushes roots and triggers collection
-over `[sps_base..sps_sp)`, the active function's `roots_slot` slice (`roots_ptr`,
+only [`zydeco_clif_alloc_slow`](../../../../runtime/clif.rs) flushes roots and triggers minor
+or major collection over `[sps_base..sps_sp)`, the active function's `roots_slot` slice (`roots_ptr`,
 `roots_len`), and registered host roots, updating them in place.
 An oversized request exceeding an explicit ceiling is rejected before enumeration;
 a collection that still leaves insufficient room preserves the relocated live graph cleanly.

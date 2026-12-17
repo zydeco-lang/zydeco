@@ -35,20 +35,15 @@ The [runtime evaluation](../evaluations/2026-09-08-cbpv-runtime/README.md) keeps
 | Scheme | Suspended caller state | Work at suspension and resumption | Main tradeoff |
 | --- | --- | --- | --- |
 | Previous reusable environment | Heap capture tuple referenced from control stack | Pack captures, then unpack into reused slots | Compact captures, allocation and copying |
-| Flattened continuation captures | Capture words directly on control stack | Push captures, then bind them into reused slots | Removes the tuple allocation, retains copying |
+| Flattened continuation captures (implemented) | Capture words directly on `sps_storage` | Push captures, then pop into Cranelift SSA registers | Removes the heap capture tuple allocation; settled in [C11](../references/compiler/src/native-emission.md#activation-lifetime) |
 | Retained environment frames | Existing slots in a suspended frame | Save and restore frame state | Avoids capture copying, needs lifetime and liveness management |
 | Heap activation frames | Heap frame referenced by continuations | Change active frame reference | Flexible lifetimes, collection and retention costs |
 
-Flattened captures are a smaller experiment that isolates allocation cost from copying cost.
-For example, `L_k :: pointer_to_tuple(x, y) :: S` becomes `L_k :: x :: y :: S`.
-The producer and continuation entry must agree on field count and order; this is a calling-convention change,
-not just omitting `PackProduct` locally.
-
-Retained frames are the current baseline for continuations with the required stack lifetime.
-The previous implementation and proposed flattened captures can isolate capture costs in comparisons;
-the experiment does not require keeping them as compatibility paths.
-Heap frames remain a distinct candidate when lifetime flexibility or closure sharing outweighs stack reclamation.
-The experiments should determine which combinations are worth keeping.
+Flattened continuation captures are now implemented for zero-capture and multi-capture frames
+in [`LocalUnboxing`](../references/compiler/src/representation-and-scalar-regions.md#product-layout-and-local-unboxing)
+and [`zydeco-cranelift`](../references/compiler/src/native-emission.md#activation-lifetime).
+Retained activation frames and heap frames remain unimplemented design alternatives when avoiding capture copying
+or supporting detached control lifetimes justifies their liveness and reclamation machinery.
 
 ## Representative checks and evaluation
 

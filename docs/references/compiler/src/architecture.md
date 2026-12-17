@@ -16,7 +16,7 @@ flowchart TD
     Core --> Entry[Builtin planning and execution readiness]
     Entry --> Dynamics[Reference interpreter]
     Entry --> Sps[FragmentProgram: SPS]
-    Sps --> Normalize[Selected SPS passes: normalization by default]
+    Sps --> Normalize[Selected SPS passes: six-pass default plan]
     Normalize --> Low[SpsLowProgram: closure conversion]
     Low --> Wasm[Structured WebAssembly]
     Low --> Rep[Local unboxing and scalar regions]
@@ -144,16 +144,17 @@ optional transformations, and closure conversion as a sequence.
 Its `with_optimizations` method accepts any pass preserving `FragmentProgram`,
 including `Identity`, a custom Rust pass, or a nested sequence.
 The selected stage runs between the required SPS checks and before closure conversion.
-The default runs the normalizer once, keeping its combined reductions and demand analysis,
-and then [localizes](sps/normalization-and-demand.md#second-class-procedures) the closures that stay shared;
+The default runs a six-pass sequence—`normalize`, `localize`, `specialize`, `contify`, `normalize`,
+`localize`—so initial reductions and localization expose coinductive stream specialization and join-point contification,
+and a second normalization and localization round folds the resulting local procedures;
 an empty selection still runs the checks and closure conversion.
 [SPS](sps.md) defines the representation and normalization rules.
 
 [`SpsPlan`](../../../../lang/stackir/src/passes.rs) describes built-in selection.
-`Default` selects `normalize,localize`, `None` selects no optional transformations,
-and `Custom` retains an ordered vector of typed `SpsPass` entries.
+`Default` selects `normalize,localize,specialize,contify,normalize,localize`,
+`None` selects no optional transformations, and `Custom` retains an ordered vector of typed `SpsPass` entries.
 The textual forms are `default`, `none`, and comma-separated pass names;
-the catalog contains `normalize` and `localize`.
+the catalog contains `normalize`, `localize`, `specialize`, and `contify`.
 An empty textual selection, unknown names or options, empty list entries,
 and presets embedded inside lists are rejected before source loading or artifact creation.
 Displaying a plan gives its canonical textual selection.

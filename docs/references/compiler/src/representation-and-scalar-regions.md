@@ -18,7 +18,11 @@ and collector interior-pointer handling together.
 [`LocalUnboxing`](../../../../lang/stackir/src/low/unbox.rs) runs in `zydeco-stackir`
 over `SpsLowProgram` while producer/consumer relationships remain explicit.
 It marks immediate product construction/elimination pairs, direct closure opening, variable-bound products
-whose uses are all compatible projections, and local closure bindings whose uses all open the closure.
+whose uses are all compatible projections, local closure bindings whose uses all open the closure,
+flattened continuation capture products (`continuation_values` and `continuation_patterns`,
+omitting heap capture tuples for zero-capture and multi-capture `ContinuationPackage` frames),
+and direct multi-field constructor product payloads (`inline_ctor_payloads`,
+packing the tag and tuple fields into a single `Scanned` heap block when supported by the backend).
 Backends then omit the corresponding heap cell allocation or expand an unboxed variable into field words
 across local SSA variables or Wasm locals.
 
@@ -87,8 +91,13 @@ and `zydeco-wasm-sps` consume identical verified representation plans:
   through [`ScalarProgram`](../../../../lang/syntax/src/scalar.rs), which inserts explicit `Decode`/`Encode` steps
   around raw operations and cancels redundant internal box pairs while retaining trapping division/remainder order.
 - Closed load-arithmetic-store chains compile through [`MemoryCall`](../../../../lang/stackir/src/low/scalar/memory.rs)
-  and [`ScalarKernel`](../../../../lang/syntax/src/scalar/kernel.rs),
-  keeping intermediate bits raw between one unaligned load and one unaligned store.
+  and [`ScalarKernel`](../../../../lang/syntax/src/scalar/kernel.rs), keeping intermediate bits raw
+  across up to `MAX_KERNEL_LOADS = 8` unaligned loads and one unaligned store,
+  stopping absorption before any trapping `Div` or `Mod` that could precede a later load.
+- On the native Cranelift backend,
+  [`RawScalarPlan`](native-emission.md#activation-lifetime) further promotes both `OpaqueBox`
+  and `Immediate` scalar definitions across local bindings, comparisons, `AddrOffset` displacements,
+  memory steps, and peeled local loop parameters into raw Cranelift SSA registers.
 
 [Scalar value boundaries](native-runtime.md#scalar-value-boundaries)
 and [raw memory kernels](native-runtime.md#raw-memory-kernels) define the verification rules, error ordering,
@@ -108,7 +117,7 @@ Local unboxing removes cells where justified without interpreting a source dicti
 | SPSLow `ProductLayout` | Logical arity and producer/consumer structure | No byte padding or scalar register classification |
 | [Word entries](closure-conversion/word-contracts-and-protocols.md#word-entry-contracts) | Ordered administrative environment/result words and code/record provenance | No different component transport or complete source stack protocol |
 | [Partial source protocols](closure-conversion/word-contracts-and-protocols.md#partial-source-protocols) | Known components, scoped parameters, and regular recursive codata | No nominal storage identity, explicit type-application evidence, or physical stack extent |
-| [Cranelift module and liveness plans](native-emission.md) | `CaseLiveness` root maps, `CallConv::Tail` entry signatures, and raw scalar regions | No layout mixing raw scalar bits with managed references across general calls |
+| [Cranelift module and liveness plans](native-emission.md) | `CaseLiveness` root maps, `RawScalarPlan` intra-case raw registers, `CallConv::Tail` entry signatures, and raw scalar regions | No layout mixing raw scalar bits with managed references across general calls |
 
 [Stored source calls](../../library/src/memory/views-and-buffers.md#stored-call-interfaces) share a carrier
 and its dictionary without changing transport.

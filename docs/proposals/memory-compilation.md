@@ -16,11 +16,14 @@ The implemented foundation remains [Manual Memory](../references/library/src/mem
 and the geometry-only record/array factories are implemented. Their contracts live in the standard library reference.
 [Pure address calculations](../references/compiler/src/sps/operations-and-patterns.md#address-calculations) and
 [ordered scalar accesses](../references/compiler/src/sps/operations-and-patterns.md#ordered-scalar-memory-accesses) are
-implemented. [Bounded raw memory kernels](../references/compiler/src/native-runtime.md#raw-memory-kernels) connect wide
-scalar accesses to arithmetic; the [typed field/header comparison](../evaluations/2026-09-15-typed-memory/README.md)
-verifies that local boundary while exposing remaining allocation sites around checked views. Raw component transport
-across calls remains proposed compiler work. No source lifetimes, linearity rules, or new universe of layout types is
-required.
+implemented. [Multi-load raw memory kernels](../references/compiler/src/native-runtime.md#raw-memory-kernels), CPS
+combinator inlining (`MAX_CPS_INLINE_COST = 44`), and intra-case
+[`RawScalarPlan`](../references/compiler/src/native-emission.md#activation-lifetime) now compile checked
+`lib/std/memory` typed-array view loops with zero loop allocations (measured in the
+[2026-12-16 native performance study](../evaluations/2026-12-16-native-performance/README.md)); the earlier
+[typed field/header comparison](../evaluations/2026-09-15-typed-memory/README.md) records the pre-optimization baseline.
+Raw component transport across general calls remains proposed compiler work. No source lifetimes, linearity rules, or
+new universe of layout types is required.
 
 ## 1. Start with the bytes
 
