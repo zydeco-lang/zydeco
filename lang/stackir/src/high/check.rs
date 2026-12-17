@@ -620,8 +620,7 @@ mod tests {
         let self_call = procedures.call();
         let thunk = Closure { stack: StackVar, body: self_call }.build(&mut procedures.arena, None);
         let y_val: ValueId = y.build(&mut procedures.arena, None);
-        let pair = VCons::new(vec![y_val, thunk], ProductLayout { arity: 2 })
-            .build(&mut procedures.arena, None);
+        let pair = VCons::new(vec![y_val, thunk]).build(&mut procedures.arena, None);
         let stack = StackVar.build(&mut procedures.arena, None);
         let body = SReturn { stack, value: pair }.build(&mut procedures.arena, None);
         let tail = procedures.call();
@@ -672,8 +671,7 @@ mod tests {
     fn branch_join_rejects_implicit_arena_sharing() {
         let mut fixture = Fixture::new();
         let value = Triv.build(&mut fixture.arena, None);
-        let pair = VCons::new(vec![value, value], ProductLayout { arity: 2 })
-            .build(&mut fixture.arena, None);
+        let pair = VCons::new(vec![value, value]).build(&mut fixture.arena, None);
         let stack = StackVar.build(&mut fixture.arena, None);
         let root = SReturn { stack, value: pair }.build(&mut fixture.arena, None);
         let program = SpsProgram::new(fixture.arena, root);

@@ -318,15 +318,11 @@ impl Normalization {
                     };
                     pending.push((*body, value));
                 }
-                | ValuePattern::VCons(VCons { items, layout }) => {
+                | ValuePattern::VCons(VCons { items }) => {
                     pending.extend(items.iter().enumerate().rev().map(|(position, pattern)| {
                         let field = match value.as_ref() {
-                            | KnownValue::Product(fields) if fields.len() == layout.arity => {
-                                if position + 1 == items.len() && items.len() < layout.arity {
-                                    Rc::new(KnownValue::Product(fields[position..].to_vec()))
-                                } else {
-                                    fields[position].clone()
-                                }
+                            | KnownValue::Product(fields) if fields.len() == items.len() => {
+                                fields[position].clone()
                             }
                             | _ => Rc::default(),
                         };
@@ -416,20 +412,8 @@ impl Normalization {
                     | _ => Rc::default(),
                 }
             }
-            | Value::VCons(VCons { items, layout }) => {
+            | Value::VCons(VCons { items }) => {
                 let fields = items.iter().map(|item| self.shared(*item, env)).collect::<Vec<_>>();
-                let fields = if fields.len() < layout.arity {
-                    let prefix = fields.len() - 1;
-                    let tail = match fields[prefix].as_ref() {
-                        | KnownValue::Product(tail) if tail.len() == layout.arity - prefix => {
-                            tail.clone()
-                        }
-                        | _ => vec![Rc::default(); layout.arity - prefix],
-                    };
-                    fields.into_iter().take(prefix).chain(tail).collect()
-                } else {
-                    fields
-                };
                 Rc::new(KnownValue::Product(fields))
             }
             | Value::Ctor(Ctor(ctor, body)) => {
@@ -678,8 +662,7 @@ impl Normalization {
     fn components(&self, binder: VPatId, value: ScopedValue) -> Option<Vec<(VPatId, ScopedValue)>> {
         match (&self.source.inner.vpats[&binder], &self.source.inner.values[&value.node]) {
             | (ValuePattern::VCons(pattern), Value::VCons(product))
-                if pattern.layout == product.layout
-                    && pattern.items.len() == product.items.len() =>
+                if pattern.items.len() == product.items.len() =>
             {
                 Some(
                     pattern
@@ -931,21 +914,17 @@ impl Normalization {
             | ValuePattern::Alias(Alias(patterns)) => {
                 patterns.iter().all(|&item| self.can_elide_pattern_binding(item, known))
             }
-            | ValuePattern::VCons(VCons { items, layout }) => {
+            | ValuePattern::VCons(VCons { items }) => {
                 let KnownValue::Product(fields) = known else {
                     return false;
                 };
-                if fields.len() != layout.arity {
+                if fields.len() != items.len() {
                     return false;
                 }
-                items.iter().enumerate().all(|(position, &item)| {
-                    if position + 1 == items.len() && items.len() < layout.arity {
-                        let tail = KnownValue::Product(fields[position..].to_vec());
-                        self.can_elide_pattern_binding(item, &tail)
-                    } else {
-                        self.can_elide_pattern_binding(item, fields[position].as_ref())
-                    }
-                })
+                items
+                    .iter()
+                    .zip(fields)
+                    .all(|(&item, field)| self.can_elide_pattern_binding(item, field.as_ref()))
             }
             | ValuePattern::Ctor(_) => false,
         }
@@ -953,10 +932,7 @@ impl Normalization {
 
     /// A decision is useful only when no earlier arm could match instead.
     fn matches(&self, binder: VPatId, known: &KnownValue) -> Option<bool> {
-        Explicit::run(
-            &mut decision::DecisionFolder { source: &self.source.inner },
-            (binder, decision::KnownView::Value(known)),
-        )
+        Explicit::run(&mut decision::DecisionFolder { source: &self.source.inner }, (binder, known))
     }
 
     fn zero_displacement(&self, value: ScopedValue) -> bool {
@@ -1132,19 +1108,15 @@ mod tests {
         let alias = fixture.def("alias");
         let thunk = fixture.primitive();
         let unit: ValueId = fixture.build(Triv);
-        let pair: ValueId =
-            fixture.build(VCons::new(vec![thunk, unit], ProductLayout { arity: 2 }));
+        let pair: ValueId = fixture.build(VCons::new(vec![thunk, unit]));
         let unit: ValueId = fixture.build(Triv);
-        // A flattened three-field product written with a two-field suffix.
-        let package = fixture.build(VCons::new(vec![unit, pair], ProductLayout { arity: 3 }));
+        let package = fixture.build(VCons::new(vec![unit, pair]));
         let skip: VPatId = fixture.build(Hole);
         let tail_pat: VPatId = fixture.build(tail_def);
-        let package_pat =
-            fixture.build(VCons::new(vec![skip, tail_pat], ProductLayout { arity: 3 }));
+        let package_pat = fixture.build(VCons::new(vec![skip, tail_pat]));
         let operation_pat: VPatId = fixture.build(operation);
         let skip: VPatId = fixture.build(Hole);
-        let projection =
-            fixture.build(VCons::new(vec![operation_pat, skip], ProductLayout { arity: 2 }));
+        let projection = fixture.build(VCons::new(vec![operation_pat, skip]));
         let alias_value = fixture.build(alias);
         let force = fixture.force(alias_value);
         let alias_pat = fixture.build(alias);
@@ -1325,13 +1297,13 @@ mod tests {
         let shared = fixture.def("shared");
         let left = fixture.build(shared);
         let right = fixture.build(shared);
-        let pair = fixture.build(VCons::new(vec![left, right], ProductLayout { arity: 2 }));
+        let pair = fixture.build(VCons::new(vec![left, right]));
         let body = fixture.ret(pair);
         let binder = fixture.build(shared);
         let stack = fixture.build(Kont { binder, body });
         let first = fixture.build(Triv);
         let second = fixture.build(Triv);
-        let value = fixture.build(VCons::new(vec![first, second], ProductLayout { arity: 2 }));
+        let value = fixture.build(VCons::new(vec![first, second]));
         let root = fixture.build(SReturn { stack, value });
 
         let program = fixture.normalize(root);
@@ -1393,49 +1365,44 @@ mod tests {
     }
 
     #[test]
-    fn field_demand_retains_nested_and_suffix_shapes_but_prunes_their_contents() {
-        for suffix in [false, true] {
-            for escape in [false, true] {
-                let mut fixture = Fixture::default();
-                let package = fixture.def("package");
-                let selected = fixture.def("selected");
-                let dead_a = fixture.returning_thunk();
-                let dead_b = fixture.returning_thunk();
-                let nested =
-                    fixture.build(VCons::new(vec![dead_a, dead_b], ProductLayout { arity: 2 }));
-                let live = fixture.returning_thunk();
-                let layout = ProductLayout { arity: if suffix { 3 } else { 2 } };
-                let product = fixture.build(VCons::new(vec![live, nested], layout));
-                let value = fixture.build(package);
-                let tail = if escape {
-                    fixture.ret(value)
-                } else {
-                    let selected_value = fixture.build(selected);
-                    let body = fixture.ret(selected_value);
-                    let first = fixture.build(selected);
-                    let hole_a = fixture.build(Hole);
-                    let hole_b = fixture.build(Hole);
-                    let nested =
-                        fixture.build(VCons::new(vec![hole_a, hole_b], ProductLayout { arity: 2 }));
-                    let binder = fixture.build(VCons::new(vec![first, nested], layout));
-                    fixture.build(SProductMatch { scrut: value, binder, body })
-                };
-                let binder = fixture.build(package);
-                let root = fixture.build(Let { binder, bindee: product, tail });
-                let program = fixture.normalize(root);
-                let values = &program.arena().inner.values;
-                assert_eq!(
-                    values.iter().filter(|(_, value)| matches!(value, Value::VCons(_))).count(),
-                    2
-                );
-                assert_eq!(
-                    values
-                        .iter()
-                        .filter(|(_, value)| matches!(value, Value::Ext(ValueExt::Closure(_))))
-                        .count(),
-                    if escape { 3 } else { 1 }
-                );
-            }
+    fn field_demand_retains_nested_shapes_but_prunes_their_contents() {
+        for escape in [false, true] {
+            let mut fixture = Fixture::default();
+            let package = fixture.def("package");
+            let selected = fixture.def("selected");
+            let dead_a = fixture.returning_thunk();
+            let dead_b = fixture.returning_thunk();
+            let nested = fixture.build(VCons::new(vec![dead_a, dead_b]));
+            let live = fixture.returning_thunk();
+            let product = fixture.build(VCons::new(vec![live, nested]));
+            let value = fixture.build(package);
+            let tail = if escape {
+                fixture.ret(value)
+            } else {
+                let selected_value = fixture.build(selected);
+                let body = fixture.ret(selected_value);
+                let first = fixture.build(selected);
+                let hole_a = fixture.build(Hole);
+                let hole_b = fixture.build(Hole);
+                let nested = fixture.build(VCons::new(vec![hole_a, hole_b]));
+                let binder = fixture.build(VCons::new(vec![first, nested]));
+                fixture.build(SProductMatch { scrut: value, binder, body })
+            };
+            let binder = fixture.build(package);
+            let root = fixture.build(Let { binder, bindee: product, tail });
+            let program = fixture.normalize(root);
+            let values = &program.arena().inner.values;
+            assert_eq!(
+                values.iter().filter(|(_, value)| matches!(value, Value::VCons(_))).count(),
+                2
+            );
+            assert_eq!(
+                values
+                    .iter()
+                    .filter(|(_, value)| matches!(value, Value::Ext(ValueExt::Closure(_))))
+                    .count(),
+                if escape { 3 } else { 1 }
+            );
         }
     }
 
@@ -1444,10 +1411,10 @@ mod tests {
         let mut fixture = Fixture::default();
         let left = fixture.trap("left");
         let right = fixture.trap("right");
-        let bindee = fixture.build(VCons::new(vec![left, right], ProductLayout { arity: 2 }));
+        let bindee = fixture.build(VCons::new(vec![left, right]));
         let left = fixture.build(Hole);
         let right = fixture.build(Hole);
-        let binder = fixture.build(VCons::new(vec![left, right], ProductLayout { arity: 2 }));
+        let binder = fixture.build(VCons::new(vec![left, right]));
         let tail = fixture.external(BuiltinValueRole::WriteLine);
         let root = fixture.build(Let { binder, bindee, tail });
         let program = fixture.normalize(root);
@@ -2090,7 +2057,7 @@ mod tests {
         // `(f, ())` packs `f` despite `f` only appearing once in `values`.
         let f_var: ValueId = fixture.build(f);
         let unit: ValueId = fixture.build(Triv);
-        let packed = fixture.build(VCons::new(vec![f_var, unit], ProductLayout { arity: 2 }));
+        let packed = fixture.build(VCons::new(vec![f_var, unit]));
 
         // Match `(f, ())` into `a`, then re-match `(f, ())` via `p` or bind `(a, _)` twice:
         // pack `(f, ())` as `p`, then project `let (a, _) = p in let (b, _) = p in ...`
@@ -2099,10 +2066,10 @@ mod tests {
         let p_val_2: ValueId = fixture.build(p);
         let a_pat = fixture.build(a);
         let hole_1 = fixture.build(Hole);
-        let pat_1 = fixture.build(VCons::new(vec![a_pat, hole_1], ProductLayout { arity: 2 }));
+        let pat_1 = fixture.build(VCons::new(vec![a_pat, hole_1]));
         let b_pat = fixture.build(b);
         let hole_2 = fixture.build(Hole);
-        let pat_2 = fixture.build(VCons::new(vec![b_pat, hole_2], ProductLayout { arity: 2 }));
+        let pat_2 = fixture.build(VCons::new(vec![b_pat, hole_2]));
 
         // `b ! •` inside continuation of `a ! kont _ -> b ! •`.
         let b_val: ValueId = fixture.build(b);
@@ -2212,7 +2179,7 @@ mod tests {
         let some_pat: VPatId = fixture.build(Ctor(some, z_pat));
         let z1: ValueId = fixture.build(z);
         let z2: ValueId = fixture.build(z);
-        let pair: ValueId = fixture.build(VCons::new(vec![z1, z2], ProductLayout { arity: 2 }));
+        let pair: ValueId = fixture.build(VCons::new(vec![z1, z2]));
         let some_tail = fixture.ret(pair);
         let match_x = fixture.build(SCoprodMatch {
             scrut: x_val,
@@ -2314,7 +2281,7 @@ mod tests {
             let r1_val = fixture.build(r1);
             let r2 = fixture.def("r2");
             let r2_val = fixture.build(r2);
-            let pair = fixture.build(VCons::new(vec![r1_val, r2_val], ProductLayout { arity: 2 }));
+            let pair = fixture.build(VCons::new(vec![r1_val, r2_val]));
             let done = fixture.ret(pair);
             let r2_pat = fixture.build(r2);
             let kont2 = fixture.build(Kont { binder: r2_pat, body: done });
@@ -2431,9 +2398,9 @@ mod tests {
             let y_val = fixture.build(y);
             let final_val = if escaping {
                 let d_escape = fixture.build(dict);
-                fixture.build(VCons::new(vec![x_val, y_val, d_escape], ProductLayout { arity: 3 }))
+                fixture.build(VCons::new(vec![x_val, y_val, d_escape]))
             } else {
-                fixture.build(VCons::new(vec![x_val, y_val], ProductLayout { arity: 2 }))
+                fixture.build(VCons::new(vec![x_val, y_val]))
             };
             let done = fixture.ret(final_val);
             let y_pat = fixture.build(y);
@@ -2718,7 +2685,7 @@ mod tests {
 
             let s1_val = fixture.build(s1);
             let s2_val = fixture.build(s2);
-            let pair = fixture.build(VCons::new(vec![s1_val, s2_val], ProductLayout { arity: 2 }));
+            let pair = fixture.build(VCons::new(vec![s1_val, s2_val]));
             let done = fixture.ret(pair);
             let s2_pat = fixture.build(s2);
             let kont2 = fixture.build(Kont { binder: s2_pat, body: done });
@@ -2806,8 +2773,7 @@ mod tests {
             let make_arm_tail = |fixture: &mut Fixture, n: i64| {
                 let flag_ref = fixture.build(flag);
                 let num = fixture.build(Literal::Integer(IntegerLiteral::Int(n)));
-                let pair =
-                    fixture.build(VCons::new(vec![flag_ref, num], ProductLayout { arity: 2 }));
+                let pair = fixture.build(VCons::new(vec![flag_ref, num]));
                 fixture.ret(pair)
             };
             let arm_yes_tail = make_arm_tail(&mut fixture, 1);

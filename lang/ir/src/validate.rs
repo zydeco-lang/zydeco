@@ -72,9 +72,7 @@ mod tests {
     fn duplicate_and_retained_holes_are_collected_once_per_identity() {
         let mut arena = CoreArena::default();
         let hole_val = arena.values.alloc(Value::Hole(Hole));
-        let pair = arena
-            .values
-            .alloc(Value::VCons(VCons::new(vec![hole_val, hole_val], ProductLayout { arity: 2 })));
+        let pair = arena.values.alloc(Value::VCons(VCons::new(vec![hole_val, hole_val])));
         let hole_comp = arena.compus.alloc(Computation::Hole(Hole));
         arena.retained_holes.push(TermId::Compu(hole_comp));
         let compu = arena.compus.alloc(Computation::Ret(Return(pair)));

@@ -715,9 +715,7 @@ fn validate_producer_arm(
                 };
                 let yield_pair = match &arena.values[payload] {
                     | Value::Triv(_) => None,
-                    | Value::VCons(VCons { items, layout })
-                        if items.len() == 2 && layout.arity == 2 =>
-                    {
+                    | Value::VCons(VCons { items }) if items.len() == 2 => {
                         let wrap =
                             match_closure_wrapper(arena, items[1], Some(proc_def), Some(arity))?;
                         Some((items[0], wrap.args))
@@ -794,10 +792,10 @@ fn match_pull_site(
                 }
             }
             | Some(_) => {
-                let ValuePattern::VCons(VCons { items, layout }) = &arena.vpats[&pat_body] else {
+                let ValuePattern::VCons(VCons { items }) = &arena.vpats[&pat_body] else {
                     return None;
                 };
-                if items.len() != 2 || layout.arity != 2 {
+                if items.len() != 2 {
                     return None;
                 }
                 let ValuePattern::Var(rest_def) = arena.vpats[&items[1]] else {
@@ -2148,8 +2146,7 @@ mod tests {
         let r_call = CallProc { procedure: range, stack: r_s2 }.build(&mut arena, None);
         let r_clos: ValueId = Closure { stack: StackVar, body: r_call }.build(&mut arena, None);
         let r_cur: ValueId = cur.build(&mut arena, None);
-        let y_pair: ValueId =
-            VCons::new(vec![r_cur, r_clos], ProductLayout { arity: 2 }).build(&mut arena, None);
+        let y_pair: ValueId = VCons::new(vec![r_cur, r_clos]).build(&mut arena, None);
         let y_val: ValueId = Ctor(yield_tag.clone(), y_pair).build(&mut arena, None);
         let y_s = StackVar.build(&mut arena, None);
         let y_ret = SReturn { stack: y_s, value: y_val }.build(&mut arena, None);
@@ -2241,8 +2238,7 @@ mod tests {
         let y_tail = Let { binder: na_pat, bindee: sum_v, tail: f_call }.build(&mut arena, None);
         let v_pat: VPatId = v_def.build(&mut arena, None);
         let r_pat: VPatId = rest_def.build(&mut arena, None);
-        let yr_pat: VPatId =
-            VCons::new(vec![v_pat, r_pat], ProductLayout { arity: 2 }).build(&mut arena, None);
+        let yr_pat: VPatId = VCons::new(vec![v_pat, r_pat]).build(&mut arena, None);
         let y_pat: VPatId = Ctor(yield_tag, yr_pat).build(&mut arena, None);
 
         let scrut_step: ValueId = step.build(&mut arena, None);

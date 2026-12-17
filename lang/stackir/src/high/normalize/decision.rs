@@ -3,31 +3,14 @@
 use super::*;
 use zydeco_foundation::fold::{Folder, Step};
 
-/// A logical suffix can be inspected without allocating a temporary product fact.
-#[derive(Clone, Copy)]
-pub(super) enum KnownView<'a> {
-    Value(&'a KnownValue),
-    Product(&'a [Rc<KnownValue>]),
-}
-
-impl<'a> KnownView<'a> {
-    fn fields(self) -> Option<&'a [Rc<KnownValue>]> {
-        match self {
-            | Self::Value(KnownValue::Product(fields)) => Some(fields),
-            | Self::Product(fields) => Some(fields),
-            | _ => None,
-        }
-    }
-}
-
 pub(super) struct DecisionFolder<'a> {
     pub source: &'a SpsInnerArena,
 }
 
 impl<'a> Folder for DecisionFolder<'a> {
-    type Input = (VPatId, KnownView<'a>);
+    type Input = (VPatId, &'a KnownValue);
     type Output = Option<bool>;
-    type Frame = (VPatId, KnownView<'a>, usize);
+    type Frame = (VPatId, &'a KnownValue, usize);
 
     fn enter(&mut self, (binder, known): Self::Input) -> Step<Self> {
         match &self.source.vpats[&binder] {
@@ -35,12 +18,10 @@ impl<'a> Folder for DecisionFolder<'a> {
                 Step::Return(Some(true))
             }
             | ValuePattern::Ctor(Ctor(ctor, body)) => match known {
-                | KnownView::Value(KnownValue::Constructor { tag, payload: value, .. })
-                    if tag == ctor =>
-                {
-                    Step::TailCall((*body, KnownView::Value(value)))
+                | KnownValue::Constructor { tag, payload: value, .. } if tag == ctor => {
+                    Step::TailCall((*body, value.as_ref()))
                 }
-                | KnownView::Value(KnownValue::Constructor { .. }) => Step::Return(Some(false)),
+                | KnownValue::Constructor { .. } => Step::Return(Some(false)),
                 | _ => Step::Return(None),
             },
             | ValuePattern::Alias(_) | ValuePattern::VCons(_) => self.advance(binder, known, 0),
@@ -58,25 +39,20 @@ impl<'a> Folder for DecisionFolder<'a> {
 }
 
 impl<'a> DecisionFolder<'a> {
-    fn advance(&mut self, binder: VPatId, known: KnownView<'a>, position: usize) -> Step<Self> {
+    fn advance(&mut self, binder: VPatId, known: &'a KnownValue, position: usize) -> Step<Self> {
         let child = match &self.source.vpats[&binder] {
             | ValuePattern::Alias(Alias(ConsN(head, tail))) => {
                 if position == head.len() { Some(tail) } else { head.get(position) }
                     .map(|pattern| (*pattern, known))
             }
-            | ValuePattern::VCons(VCons { items, layout }) => {
-                let Some(fields) = known.fields().filter(|fields| fields.len() == layout.arity)
-                else {
+            | ValuePattern::VCons(VCons { items }) => {
+                let KnownValue::Product(fields) = known else {
                     return Step::Return(None);
                 };
-                items.get(position).map(|pattern| {
-                    let field = if position + 1 == items.len() && items.len() < layout.arity {
-                        KnownView::Product(&fields[position..])
-                    } else {
-                        KnownView::Value(&fields[position])
-                    };
-                    (*pattern, field)
-                })
+                if fields.len() != items.len() {
+                    return Step::Return(None);
+                }
+                items.get(position).map(|pattern| (*pattern, fields[position].as_ref()))
             }
             | _ => unreachable!("a pattern with field decisions"),
         };

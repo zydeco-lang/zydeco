@@ -31,7 +31,7 @@ impl Fixture {
             return self.build(Triv);
         }
         let items = (0..arity).map(|_| self.build(Triv)).collect();
-        self.build(VCons::new(items, ProductLayout { arity }))
+        self.build(VCons::new(items))
     }
 
     fn block(&mut self, kind: EntryKind, arity: usize) -> ValueId {
@@ -40,7 +40,7 @@ impl Fixture {
             self.build(Triv)
         } else {
             let items = (0..arity).map(|_| self.build(Hole)).collect();
-            self.build(VCons::new(items, ProductLayout { arity }))
+            self.build(VCons::new(items))
         };
         let entry = match kind {
             | EntryKind::Closure => EntryParameters::Closure { environment },
@@ -254,9 +254,9 @@ fn indirect_closure_calls_keep_code_and_environment_paired_through_aliases() {
         let environment = f.build(alias_env);
         let jump = f.jump(target, EntryArgument::Closure { environment });
         let fields = vec![f.build(code1), f.build(if crossed { env2 } else { env1 })];
-        let bindee = f.build(VCons::new(fields, ProductLayout { arity: 2 }));
+        let bindee = f.build(VCons::new(fields));
         let patterns = vec![f.build(alias_code), f.build(alias_env)];
-        let binder = f.build(VCons::new(patterns, ProductLayout { arity: 2 }));
+        let binder = f.build(VCons::new(patterns));
         let ignored = f.build(Hole);
         let binder = f.build(Alias(ConsN(vec![binder], ignored)));
         let body = f.build(LetValue { binder, bindee, tail: jump });

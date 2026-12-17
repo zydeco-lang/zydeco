@@ -166,7 +166,7 @@ impl ClosureConversion {
         match items.len() {
             | 0 => low::Triv.build(self, None),
             | 1 => items.pop().unwrap(),
-            | arity => low::VCons::new(items, low::ProductLayout { arity }).build(self, None),
+            | _ => low::VCons::new(items).build(self, None),
         }
     }
 
@@ -176,7 +176,7 @@ impl ClosureConversion {
         match items.len() {
             | 0 => low::Triv.build(self, site),
             | 1 => items.pop().unwrap(),
-            | arity => low::VCons::new(items, low::ProductLayout { arity }).build(self, site),
+            | _ => low::VCons::new(items).build(self, site),
         }
     }
 
@@ -362,7 +362,7 @@ mod tests {
         let first = fixture.def("first");
         let second = fixture.def("second");
         let pair_vals = vec![fixture.build(first), fixture.build(second)];
-        let pair = fixture.build(high::VCons::new(pair_vals, high::ProductLayout { arity: 2 }));
+        let pair = fixture.build(high::VCons::new(pair_vals));
         let body_stack = fixture.build(high::StackVar);
         let body = fixture.build(high::SReturn { stack: body_stack, value: pair });
         let closure = fixture.build(high::Closure { stack: high::StackVar, body });
@@ -387,7 +387,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             &inner.values[&package.environment],
-            low::Value::VCons(vcons) if vcons.layout.arity == 2
+            low::Value::VCons(vcons) if vcons.arity() == 2
         ));
     }
 

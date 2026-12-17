@@ -235,16 +235,16 @@ impl<'a> Lowerer<'a> {
     }
 
     fn projection_binding(
-        &mut self, head: ValueId, position: usize, layout: ProductLayout, site: Option<ir::TermId>,
+        &mut self, head: ValueId, position: usize, arity: usize, site: Option<ir::TermId>,
     ) -> (ValueBinding, ValueId) {
-        assert!(position < layout.arity);
+        assert!(position < arity);
         let selected = self.alloc_projection_def();
-        let fields = (0..layout.arity)
+        let fields = (0..arity)
             .map(|index| {
                 if index == position { selected.build(self, None) } else { Hole.build(self, None) }
             })
             .collect::<Vec<VPatId>>();
-        let binder = VCons::new(fields, layout).build(self, None);
+        let binder = VCons::new(fields).build(self, None);
         let projected = selected.build(self, site);
         (ValueBinding { binder, bindee: head, site }, projected)
     }

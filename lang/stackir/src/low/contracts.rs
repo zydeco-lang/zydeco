@@ -113,7 +113,7 @@ impl<'a> EntryValidator<'a> {
             | CodeEvidence::Block(entry) => {
                 let expected = match &self.arena.vpats[&entry.environment()] {
                     | ValuePattern::Triv(_) => Some(0),
-                    | ValuePattern::VCons(product) => Some(product.layout.arity),
+                    | ValuePattern::VCons(product) => Some(product.arity()),
                     | _ => None,
                 };
                 let found = match value {
@@ -147,23 +147,16 @@ impl<'a> EntryValidator<'a> {
             | ValuePattern::VCons(product) => {
                 let fields = match value {
                     | ValueEvidence::Product { arity, fields }
-                        if arity == product.layout.arity && fields.len() == arity =>
+                        if arity == product.arity() && fields.len() == arity =>
                     {
                         Some(fields)
                     }
                     | _ => None,
                 };
                 for (index, pattern) in product.items.iter().enumerate() {
-                    let evidence = fields.as_ref().map_or(ValueEvidence::Unknown, |fields| {
-                        if index + 1 == product.items.len() && product.items.len() < fields.len() {
-                            ValueEvidence::Product {
-                                arity: fields.len() - index,
-                                fields: fields[index..].to_vec(),
-                            }
-                        } else {
-                            fields[index].clone()
-                        }
-                    });
+                    let evidence = fields
+                        .as_ref()
+                        .map_or(ValueEvidence::Unknown, |fields| fields[index].clone());
                     self.bind(*pattern, evidence, context);
                 }
             }
@@ -213,7 +206,7 @@ impl<'a> EntryValidator<'a> {
                     ValueEvidence::Unknown
                 }
                 | Value::VCons(product) => ValueEvidence::Product {
-                    arity: product.layout.arity,
+                    arity: product.arity(),
                     fields: product
                         .items
                         .iter()

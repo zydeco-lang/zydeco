@@ -25,12 +25,10 @@ pub(super) enum Work {
         source: high::ValueId,
         env: RenameEnvId,
         position: usize,
-        layout: high::ProductLayout,
     },
     FinishProduct {
         source: high::ValueId,
         count: usize,
-        layout: high::ProductLayout,
     },
     /// Convert the second operand of a primitive once the first is complete.
     PrimitiveOperand {
@@ -349,8 +347,8 @@ impl<'a> ConversionFolder<'a> {
                     frame: Work::FinishCtor { source, tag },
                 };
             }
-            | high::Value::VCons(high::VCons { layout, .. }) => {
-                return Step::TailCall(Work::ProductItems { source, env, position: 0, layout });
+            | high::Value::VCons(_) => {
+                return Step::TailCall(Work::ProductItems { source, env, position: 0 });
             }
             | high::Value::Primitive(high::Primitive { operation, operands: [first, second] }) => {
                 return Step::Call {
@@ -370,22 +368,19 @@ impl<'a> ConversionFolder<'a> {
 
     fn resume_product_items(
         &mut self, source: high::ValueId, env: RenameEnvId, position: usize,
-        layout: high::ProductLayout,
     ) -> Step<Self> {
         match self.product_item(source, position) {
             | Some(item) => Step::Call {
                 input: Work::Value(item, env),
-                frame: Work::ProductItems { source, env, position: position + 1, layout },
+                frame: Work::ProductItems { source, env, position: position + 1 },
             },
-            | None => Step::TailCall(Work::FinishProduct { source, count: position, layout }),
+            | None => Step::TailCall(Work::FinishProduct { source, count: position }),
         }
     }
 
-    fn resume_finish_product(
-        &mut self, source: high::ValueId, count: usize, layout: high::ProductLayout,
-    ) -> Step<Self> {
+    fn resume_finish_product(&mut self, source: high::ValueId, count: usize) -> Step<Self> {
         let items = self.values.split_off(self.values.len() - count);
-        self.finish_value(source, low::VCons::new(items, layout));
+        self.finish_value(source, low::VCons::new(items));
         Step::Return(())
     }
 
@@ -1066,12 +1061,10 @@ impl Folder for ConversionFolder<'_> {
     fn enter(&mut self, work: Work) -> Step<Self> {
         match work {
             | Work::Value(source, env) => self.visit_value(source, env),
-            | Work::ProductItems { source, env, position, layout } => {
-                self.resume_product_items(source, env, position, layout)
+            | Work::ProductItems { source, env, position } => {
+                self.resume_product_items(source, env, position)
             }
-            | Work::FinishProduct { source, count, layout } => {
-                self.resume_finish_product(source, count, layout)
-            }
+            | Work::FinishProduct { source, count } => self.resume_finish_product(source, count),
             | Work::PrimitiveOperand { source, env, operation, operand } => {
                 self.resume_primitive_operand(source, env, operation, operand)
             }

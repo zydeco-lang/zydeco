@@ -214,8 +214,7 @@ mod tests {
         let item0 = Value::Triv(Triv).build(&mut arena, None);
         let item1 =
             Value::Literal(Literal::Integer(IntegerLiteral::Int64(7))).build(&mut arena, None);
-        let pair_val = Value::VCons(VCons::new(vec![item0, item1], ProductLayout { arity: 2 }))
-            .build(&mut arena, None);
+        let pair_val = Value::VCons(VCons::new(vec![item0, item1])).build(&mut arena, None);
         let pair_pat = ValuePattern::Var(prod_def).build(&mut arena, None);
         tail = LetValue { binder: pair_pat, bindee: pair_val, tail }.build(&mut arena, None);
 

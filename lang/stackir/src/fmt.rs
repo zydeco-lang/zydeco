@@ -59,7 +59,7 @@ where
                 RcDoc::text(")"),
             ]),
             | ValuePattern::Triv(_) => RcDoc::text("()"),
-            | ValuePattern::VCons(VCons { items, layout: _ }) => RcDoc::concat([
+            | ValuePattern::VCons(VCons { items }) => RcDoc::concat([
                 RcDoc::text("("),
                 RcDoc::intersperse(items.iter().map(|item| item.pretty(f)), RcDoc::text(", ")),
                 RcDoc::text(")"),
@@ -85,7 +85,7 @@ where
                 RcDoc::text(")"),
             ]),
             | Value::Triv(Triv) => RcDoc::text("()"),
-            | Value::VCons(VCons { items, layout: _ }) => RcDoc::concat([
+            | Value::VCons(VCons { items }) => RcDoc::concat([
                 RcDoc::text("("),
                 RcDoc::intersperse(items.iter().map(|item| item.pretty(f)), RcDoc::text(", ")),
                 RcDoc::text(")"),

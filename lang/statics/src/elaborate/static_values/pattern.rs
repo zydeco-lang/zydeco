@@ -324,15 +324,16 @@ impl StaticElaborator<'_, '_> {
                 ir::ValuePattern::Ctor { data, tag, payload }
             }
             | ValuePattern::VCons(patterns) => {
-                let layout = self.product_layout(ty)?;
+                let arity = self.product_arity(ty)?;
                 let items = patterns
                     .into_iter()
                     .map(|pattern| self.runtime_pattern(pattern, env))
                     .collect::<Result<Vec<_>>>()?;
-                if items.is_empty() && layout.arity == 0 {
+                debug_assert_eq!(items.len(), arity);
+                if items.is_empty() {
                     ir::ValuePattern::Triv(Triv)
                 } else {
-                    ir::ValuePattern::VCons(IrVCons::new(items, layout))
+                    ir::ValuePattern::VCons(IrVCons::new(items))
                 }
             }
             | ValuePattern::Alias(Alias(patterns)) => {

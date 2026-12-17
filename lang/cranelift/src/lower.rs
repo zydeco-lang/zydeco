@@ -1227,10 +1227,10 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                     return Ok(EvalValue::Word(self.builder.ins().iconst(types::I64, imm)));
                 }
                 if self.plan.unboxing.inline_ctor_payloads.contains(body)
-                    && let Value::VCons(sps::VCons { items, layout }) =
+                    && let Value::VCons(sps::VCons { items }) =
                         self.arena.inner.values[&body].clone()
                 {
-                    return self.emit_inline_ctor(ctor.idx, items, layout.arity);
+                    return self.emit_inline_ctor(ctor.idx, items);
                 }
                 let temp_base = self.temp_vars.len();
                 let body_w = self.emit_word(body)?;
@@ -1246,9 +1246,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 self.builder.ins().store(MemFlagsData::trusted(), reloaded, ptr, 8);
                 Ok(EvalValue::Word(ptr))
             }
-            | Value::VCons(sps::VCons { items, layout }) => {
-                self.emit_vcons(items, layout.arity, unboxed)
-            }
+            | Value::VCons(sps::VCons { items }) => self.emit_vcons(items, unboxed),
             | Value::Literal(lit) => self.emit_literal(id, lit).map(EvalValue::Word),
             | Value::Primitive(_) => scalar::emit_scalar_call(self, id).map(EvalValue::Word),
             | Value::AddrOffset(sps::AddrOffset { base, displacement }) => {
@@ -1264,11 +1262,11 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
     }
 
     fn emit_inline_ctor(
-        &mut self, ctor_idx: usize, items: Vec<ValueId>, arity: usize,
+        &mut self, ctor_idx: usize, items: Vec<ValueId>,
     ) -> Result<EvalValue, EmitError> {
         let temp_base = self.temp_vars.len();
-        let explicit = items.len();
-        let mut vars = Vec::with_capacity(explicit);
+        let arity = items.len();
+        let mut vars = Vec::with_capacity(arity);
         for item in items {
             let w = self.emit_word(item)?;
             vars.push(self.push_temp(w));
@@ -1281,40 +1279,16 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         self.builder.ins().store(MemFlagsData::trusted(), tag_imm, ptr, 0);
         for (index, var) in vars.into_iter().enumerate() {
             let word = self.builder.use_var(var);
-            if index + 1 == explicit && explicit < arity {
-                for dest in index..arity {
-                    let elem = self.builder.ins().load(
-                        types::I64,
-                        MemFlagsData::trusted(),
-                        word,
-                        ((dest - index) * 8) as i32,
-                    );
-                    self.builder.ins().store(
-                        MemFlagsData::trusted(),
-                        elem,
-                        ptr,
-                        ((dest + 1) * 8) as i32,
-                    );
-                }
-            } else {
-                self.builder.ins().store(
-                    MemFlagsData::trusted(),
-                    word,
-                    ptr,
-                    ((index + 1) * 8) as i32,
-                );
-            }
+            self.builder.ins().store(MemFlagsData::trusted(), word, ptr, ((index + 1) * 8) as i32);
         }
         self.temp_vars.truncate(temp_base);
         Ok(EvalValue::Word(ptr))
     }
 
-    fn emit_vcons(
-        &mut self, items: Vec<ValueId>, arity: usize, unboxed: bool,
-    ) -> Result<EvalValue, EmitError> {
+    fn emit_vcons(&mut self, items: Vec<ValueId>, unboxed: bool) -> Result<EvalValue, EmitError> {
         let temp_base = self.temp_vars.len();
-        let explicit = items.len();
-        let mut vars = Vec::with_capacity(explicit);
+        let arity = items.len();
+        let mut vars = Vec::with_capacity(arity);
         for item in items {
             let w = self.emit_word(item)?;
             vars.push(self.push_temp(w));
@@ -1327,19 +1301,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         let ptr = self.emit_alloc(ALLOC_KIND_SCANNED, arity);
         for (index, var) in vars.into_iter().enumerate() {
             let word = self.builder.use_var(var);
-            if index + 1 == explicit && explicit < arity {
-                for dest in index..arity {
-                    let elem = self.builder.ins().load(
-                        types::I64,
-                        MemFlagsData::trusted(),
-                        word,
-                        ((dest - index) * 8) as i32,
-                    );
-                    self.builder.ins().store(MemFlagsData::trusted(), elem, ptr, (dest * 8) as i32);
-                }
-            } else {
-                self.builder.ins().store(MemFlagsData::trusted(), word, ptr, (index * 8) as i32);
-            }
+            self.builder.ins().store(MemFlagsData::trusted(), word, ptr, (index * 8) as i32);
         }
         self.temp_vars.truncate(temp_base);
         Ok(EvalValue::Word(ptr))
@@ -1440,19 +1402,14 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 }
                 Ok(())
             }
-            | (ValuePattern::VCons(sps::VCons { items, layout }), EvalValue::Word(w)) => {
-                let explicit = items.len();
+            | (ValuePattern::VCons(sps::VCons { items }), EvalValue::Word(w)) => {
                 for (index, pat) in items.into_iter().enumerate() {
-                    let elem = if index + 1 == explicit && explicit < layout.arity {
-                        self.builder.ins().iadd_imm_s(w, (index * 8) as i64)
-                    } else {
-                        self.builder.ins().load(
-                            types::I64,
-                            MemFlagsData::trusted(),
-                            w,
-                            (index * 8) as i32,
-                        )
-                    };
+                    let elem = self.builder.ins().load(
+                        types::I64,
+                        MemFlagsData::trusted(),
+                        w,
+                        (index * 8) as i32,
+                    );
                     self.bind_pattern(pat, EvalValue::Word(elem))?;
                 }
                 Ok(())

@@ -207,8 +207,8 @@ impl StaticElaborator<'_, '_> {
                             .iter()
                             .map(|step| {
                                 let product = self.ty(step.product, env)?;
-                                let layout = self.product_layout(product)?;
-                                Ok(ProductProjection { layout, position: step.position })
+                                let arity = self.product_arity(product)?;
+                                Ok(ProductProjection { arity, position: step.position })
                             })
                             .collect::<Result<Vec<_>>>()?;
                         let scope = self.current_scope();
@@ -425,7 +425,6 @@ impl StaticElaborator<'_, '_> {
                         ValueForm::RuntimeTerm(Rc::new(Cell::new(None))),
                     ));
                 }
-                let layout = ProductLayout { arity: fields.len() };
                 let mut patterns = Vec::with_capacity(fields.len());
                 let mut selected = None;
                 let scope = self.current_scope();
@@ -445,7 +444,7 @@ impl StaticElaborator<'_, '_> {
                 }
                 let binder = self.alloc_core_vpat(
                     Span::dummy(),
-                    ir::ValuePattern::VCons(IrVCons::new(patterns, layout)),
+                    ir::ValuePattern::VCons(IrVCons::new(patterns)),
                     product,
                 );
                 let bindee = self.reify(&value)?;

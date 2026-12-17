@@ -39,17 +39,17 @@ fn pattern_copies_preserve_children_definitions_layouts_and_evidence() {
     let unit = fixture.pattern(Triv);
     fixture.source.inner.pattern_protocols.insert_new(unit, ValueProtocol::Unit);
     let alias = fixture.pattern(Alias(ConsN(vec![hole], unit)));
-    let empty = fixture.pattern(VCons::new(vec![], ProductLayout { arity: 2 }));
-    let root =
-        fixture.pattern(VCons::new(vec![constructor, alias, empty], ProductLayout { arity: 4 }));
+    let inner_hole = fixture.pattern(Hole);
+    let nested = fixture.pattern(VCons::new(vec![inner_hole]));
+    let root = fixture.pattern(VCons::new(vec![constructor, alias, nested]));
     let mut norm = fixture.normalization(root);
     let empty = HashMap::new();
     let output = Explicit::run(&mut PatternFolder { norm: &mut norm, renamings: &empty }, root);
-    assert_eq!(norm.arena.inner.vpats.len(), 7);
-    let ValuePattern::VCons(VCons { items, layout }) = &norm.arena.inner.vpats[&output] else {
+    assert_eq!(norm.arena.inner.vpats.len(), 8);
+    let ValuePattern::VCons(VCons { items }) = &norm.arena.inner.vpats[&output] else {
         panic!("product")
     };
-    assert_eq!(layout.arity, 4);
+    assert_eq!(items.len(), 3);
     assert_eq!(norm.arena.admin.pattern_site(output), norm.source.admin.pattern_site(root));
     let ValuePattern::Ctor(Ctor(tag, child)) = &norm.arena.inner.vpats[&items[0]] else {
         panic!("constructor")
@@ -66,45 +66,28 @@ fn pattern_copies_preserve_children_definitions_layouts_and_evidence() {
     assert_eq!(norm.arena.inner.pattern_protocols[tail], ValueProtocol::Unit);
     assert_eq!(norm.arena.admin.pattern_site(*tail), norm.source.admin.pattern_site(unit));
     assert!(
-        matches!(&norm.arena.inner.vpats[&items[2]], ValuePattern::VCons(VCons { items, layout }) if items.is_empty() && layout.arity == 2)
+        matches!(&norm.arena.inner.vpats[&items[2]], ValuePattern::VCons(VCons { items }) if items.len() == 1)
     );
 }
 
 #[test]
-fn invalid_product_layouts_are_rejected_before_allocating_the_parent() {
-    fn reject(arity: usize, expected: &str) {
-        let mut fixture = Fixture { source: SpsArena::default(), next_origin: 0 };
-        let hole = fixture.pattern(Hole);
-        let unit = fixture.pattern(Triv);
-        let root = fixture.pattern(VCons::new(vec![hole, unit], ProductLayout { arity: 2 }));
-        let mut norm = fixture.normalization(root);
-        let ValuePattern::VCons(product) = &mut norm.source.inner.vpats[&root] else {
-            unreachable!()
-        };
-        product.layout.arity = arity;
-        let empty = HashMap::new();
-        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Explicit::run(&mut PatternFolder { norm: &mut norm, renamings: &empty }, root)
-        }));
-        let error = rejected.expect_err("an invalid product layout cannot be reconstructed");
-        let message = error
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| error.downcast_ref::<&str>().copied());
-        assert_eq!(message, Some(expected));
-        assert_eq!(norm.arena.inner.vpats.len(), 2, "only independent children were allocated");
-        assert!(
-            norm.arena
-                .inner
-                .vpats
-                .iter()
-                .all(|(_, pattern)| !matches!(pattern, ValuePattern::VCons(_)))
-        );
-    }
-    for (arity, expected) in [
-        (0, "assertion failed: layout.arity > 0"),
-        (1, "assertion failed: items.len() <= layout.arity"),
-    ] {
-        reject(arity, expected);
-    }
+fn empty_products_are_rejected_before_allocating_the_parent() {
+    let mut fixture = Fixture { source: SpsArena::default(), next_origin: 0 };
+    let hole = fixture.pattern(Hole);
+    let unit = fixture.pattern(Triv);
+    let root = fixture.pattern(VCons::new(vec![hole, unit]));
+    let mut norm = fixture.normalization(root);
+    let ValuePattern::VCons(product) = &mut norm.source.inner.vpats[&root] else { unreachable!() };
+    product.items.clear();
+    let empty = HashMap::new();
+    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Explicit::run(&mut PatternFolder { norm: &mut norm, renamings: &empty }, root)
+    }));
+    let error = rejected.expect_err("an empty product cannot be reconstructed");
+    let message = error
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| error.downcast_ref::<&str>().copied());
+    assert_eq!(message, Some("assertion failed: !items.is_empty()"));
+    assert_eq!(norm.arena.inner.vpats.len(), 0);
 }

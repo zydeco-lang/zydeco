@@ -451,8 +451,7 @@ fn small_capturing_closures_lift_across_closures_and_escaping_fixed_points() {
         let call_f = fixture.call(f, ambient);
         let thunk = fixture.closure(call_f);
         let g_val = fixture.var(g);
-        let pair = VCons::new(vec![g_val, thunk], ProductLayout { arity: 2 })
-            .build(&mut fixture.arena, None);
+        let pair = VCons::new(vec![g_val, thunk]).build(&mut fixture.arena, None);
         let tail = fixture.returns(pair);
         fixture.bind(f, f_closure, tail)
     });
@@ -503,7 +502,7 @@ fn over_budget_capturing_closures_called_under_closures_or_escaping_fixed_points
     let over_budget = MAX_CROSS_CLOSURE_CAPTURES + 1;
     let tuple_of = |fixture: &mut Fixture, vars: &[DefId]| -> ValueId {
         let items: Vec<ValueId> = vars.iter().map(|&def| fixture.var(def)).collect();
-        VCons::new(items, ProductLayout { arity: vars.len() }).build(&mut fixture.arena, None)
+        VCons::new(items).build(&mut fixture.arena, None)
     };
     let wrap_units = |fixture: &mut Fixture, vars: &[DefId], mut body: CompuId| -> CompuId {
         for &var in vars.iter().rev() {
@@ -687,8 +686,7 @@ fn sibling_branches_reusing_def_ids_resolve_dependencies_lexically() {
             // let f = { shared_def ! • } in
             // let esc = { f ! • } in ret esc
             let cap_vals: Vec<ValueId> = caps.iter().map(|&cap| fixture.var(cap)).collect();
-            let tuple = VCons::new(cap_vals, ProductLayout { arity: over_budget })
-                .build(&mut fixture.arena, None);
+            let tuple = VCons::new(cap_vals).build(&mut fixture.arena, None);
             let h_body = fixture.returns(tuple);
             let h_closure = fixture.closure(h_body);
             let amb = fixture.ambient();
@@ -713,8 +711,7 @@ fn sibling_branches_reusing_def_ids_resolve_dependencies_lexically() {
             let extra = &caps[..MAX_CROSS_CLOSURE_CAPTURES];
             let mut items = vec![fixture.var(shared_def)];
             items.extend(extra.iter().map(|&cap| fixture.var(cap)));
-            let tuple = VCons::new(items, ProductLayout { arity: over_budget })
-                .build(&mut fixture.arena, None);
+            let tuple = VCons::new(items).build(&mut fixture.arena, None);
             let f_body = fixture.returns(tuple);
             let f_closure = fixture.closure(f_body);
             let amb = fixture.ambient();
@@ -950,7 +947,7 @@ fn case_of_join_resolves_let_bound_nullary_ctors_and_respects_capture_budget() {
         let caps: Vec<DefId> = (0..cap_count).map(|_| fixture.def()).collect();
         let cap_tuple = {
             let items = caps.iter().map(|&d| fixture.var(d)).collect();
-            VCons::new(items, ProductLayout { arity: cap_count }).build(&mut fixture.arena, None)
+            VCons::new(items).build(&mut fixture.arena, None)
         };
         let arm_true = fixture.returns(cap_tuple);
         let arm_false = fixture.returns_unit();
@@ -1162,8 +1159,7 @@ fn case_of_join_hoists_inner_plain_join_without_duplicating_non_ambient_continua
 
         let marker: ValueId = Literal::String("JOIN_ONCE".into()).build(&mut fixture.arena, None);
         let x_val = fixture.var(x);
-        let pair: ValueId = VCons::new(vec![marker, x_val], ProductLayout { arity: 2 })
-            .build(&mut fixture.arena, None);
+        let pair: ValueId = VCons::new(vec![marker, x_val]).build(&mut fixture.arena, None);
         let join_tail = fixture.returns(pair);
         let x_pat: VPatId = x.build(&mut fixture.arena, None);
         let join_kont = Kont { binder: x_pat, body: join_tail }.build(&mut fixture.arena, None);

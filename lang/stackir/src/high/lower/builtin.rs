@@ -45,10 +45,7 @@ impl BuiltinPackageFolder<'_, '_> {
     fn product(&mut self, mut frame: ProductFrame) -> Step<Self> {
         match frame.remaining.next() {
             | Some(input) => Step::Call { input, frame },
-            | None => {
-                let layout = ProductLayout { arity: frame.fields.len() };
-                Step::Return(VCons::new(frame.fields, layout).build(self.lowerer, None))
-            }
+            | None => Step::Return(VCons::new(frame.fields).build(self.lowerer, None)),
         }
     }
 }

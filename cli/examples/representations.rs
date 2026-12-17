@@ -38,7 +38,7 @@ impl Measurement {
             match value {
                 | Value::VCons(vcons) => {
                     measurement.cells += 1;
-                    measurement.payload_words += vcons.layout.arity;
+                    measurement.payload_words += vcons.arity();
                 }
                 | Value::Ext(ValueExt::ClosurePackage(_)) => {
                     measurement.cells += 1;

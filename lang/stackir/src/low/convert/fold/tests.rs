@@ -52,8 +52,7 @@ fn conversion_preserves_empty_and_wide_children() {
         let arms = (0..count)
             .map(|idx| {
                 let values = (0..count).map(|_| Triv.build(&mut arena, None)).collect();
-                let value = VCons::new(values, ProductLayout { arity: count.max(1) })
-                    .build(&mut arena, None);
+                let value = VCons::new(values).build(&mut arena, None);
                 let stack = StackVar.build(&mut arena, None);
                 let tail = SReturn { stack, value }.build(&mut arena, None);
                 let payload: high::VPatId = Hole.build(&mut arena, None);

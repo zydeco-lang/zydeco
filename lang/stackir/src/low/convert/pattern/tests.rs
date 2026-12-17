@@ -40,11 +40,12 @@ fn pattern_translation_preserves_binding_order_origins_layouts_and_protocols() {
     let alias = fixture.pattern(Alias(ConsN(vec![ctor], second)));
     let unit = fixture.pattern(Triv);
     fixture.arena.inner.pattern_protocols.insert_new(unit, ValueProtocol::Unit);
-    let empty = fixture.pattern(VCons::new(vec![], ProductLayout { arity: 2 }));
-    let root = fixture.pattern(VCons::new(vec![alias, unit, empty], ProductLayout { arity: 4 }));
+    let inner_hole = fixture.pattern(Hole);
+    let nested = fixture.pattern(VCons::new(vec![inner_hole]));
+    let root = fixture.pattern(VCons::new(vec![alias, unit, nested]));
     let mut conversion = ClosureConversion::new(fixture.program(root));
     let translated = Explicit::run(&mut PatternFolder { conversion: &mut conversion }, root);
-    assert_eq!(conversion.arena.inner.vpats.len(), 7);
+    assert_eq!(conversion.arena.inner.vpats.len(), 8);
     assert_eq!(
         translated.bindings.iter().map(|(source, _)| *source).collect::<Vec<_>>(),
         [def, other]
@@ -57,19 +58,18 @@ fn pattern_translation_preserves_binding_order_origins_layouts_and_protocols() {
         conversion.arena.admin.pattern_site(output),
         conversion.source.admin.pattern_site(root)
     );
-    let low::ValuePattern::VCons(low::VCons { items, layout }) =
-        &conversion.arena.inner.vpats[&output]
+    let low::ValuePattern::VCons(low::VCons { items }) = &conversion.arena.inner.vpats[&output]
     else {
         panic!()
     };
-    assert_eq!(layout.arity, 4);
+    assert_eq!(items.len(), 3);
     assert_eq!(conversion.arena.inner.pattern_protocols[&items[1]], ValueProtocol::Unit);
     assert_eq!(
         conversion.arena.admin.pattern_site(items[1]),
         conversion.source.admin.pattern_site(unit)
     );
     assert!(
-        matches!(&conversion.arena.inner.vpats[&items[2]], low::ValuePattern::VCons(product) if product.items.is_empty() && product.layout.arity == 2)
+        matches!(&conversion.arena.inner.vpats[&items[2]], low::ValuePattern::VCons(product) if product.items.len() == 1)
     );
 }
 
@@ -97,24 +97,24 @@ fn deep_pattern_translation_and_destruction_use_a_small_stack() {
 }
 
 #[test]
-fn invalid_layouts_reject_the_parent_after_independent_children() {
+fn empty_products_reject_the_parent_before_publishing() {
     let mut fixture = Fixture::new();
     let hole = fixture.pattern(Hole);
     let unit = fixture.pattern(Triv);
-    let root = fixture.pattern(VCons::new(vec![hole, unit], ProductLayout { arity: 2 }));
+    let root = fixture.pattern(VCons::new(vec![hole, unit]));
     let mut conversion = ClosureConversion::new(fixture.program(root));
     let high::ValuePattern::VCons(product) = &mut conversion.source.inner.vpats[&root] else {
         panic!()
     };
-    product.layout.arity = 1;
+    product.items.clear();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Explicit::run(&mut PatternFolder { conversion: &mut conversion }, root)
     }));
-    let message = result.err().expect("an invalid layout is rejected");
+    let message = result.err().expect("an empty product is rejected");
     let message = message
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| message.downcast_ref::<String>().map(String::as_str));
-    assert_eq!(message, Some("assertion failed: items.len() <= layout.arity"));
-    assert_eq!(conversion.arena.inner.vpats.len(), 2);
+    assert_eq!(message, Some("assertion failed: !items.is_empty()"));
+    assert_eq!(conversion.arena.inner.vpats.len(), 0);
 }

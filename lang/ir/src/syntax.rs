@@ -56,32 +56,29 @@ pub struct DtorIdx {
     pub name: DtorName,
 }
 
-/// Physical layout of a product value.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct ProductLayout {
-    pub arity: usize,
-}
-
 /// One resolved product projection step in a field path.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ProductProjection {
-    pub layout: ProductLayout,
+    pub arity: usize,
     pub position: usize,
 }
 
-/// A logical value cons together with its canonical physical product layout.
+/// A flat n-ary product of positive arity.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct VCons<T> {
     pub items: Vec<T>,
-    pub layout: ProductLayout,
 }
 
 impl<T> VCons<T> {
-    /// Construct a validated product node with positive arity.
-    pub fn new(items: Vec<T>, layout: ProductLayout) -> Self {
-        assert!(layout.arity > 0);
-        assert!(items.len() <= layout.arity);
-        Self { items, layout }
+    /// Construct a validated non-empty product node.
+    pub fn new(items: Vec<T>) -> Self {
+        assert!(!items.is_empty());
+        Self { items }
+    }
+
+    /// Physical and logical component count of the product.
+    pub fn arity(&self) -> usize {
+        self.items.len()
     }
 }
 

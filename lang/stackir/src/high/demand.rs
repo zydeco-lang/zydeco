@@ -33,19 +33,9 @@ impl Demand {
         }
     }
 
-    /// A logical cons item may represent the entire remaining physical suffix.
-    /// That suffix must keep its shape even when all its fields are dead.
-    pub(super) fn item(&self, position: usize, count: usize, layout: ProductLayout) -> Self {
+    pub(super) fn item(&self, position: usize) -> Self {
         match self {
             | Self::Used => Self::Used,
-            | Self::Fields(fields) if position + 1 == count && count < layout.arity => {
-                Self::Fields(
-                    fields
-                        .range(position..)
-                        .map(|(field, demand)| (field - position, demand.clone()))
-                        .collect(),
-                )
-            }
             | Self::Fields(fields) => fields.get(&position).cloned().unwrap_or_default(),
             | Self::Absent => Self::Absent,
         }
@@ -92,28 +82,13 @@ impl Demands {
                 .iter()
                 .map(|pattern| self.pattern(arena, *pattern, renamings))
                 .fold(Demand::Absent, Demand::join),
-            | ValuePattern::VCons(VCons { items, layout }) => {
+            | ValuePattern::VCons(VCons { items }) => {
                 let fields = items
                     .iter()
                     .enumerate()
-                    .flat_map(|(position, pattern)| {
+                    .filter_map(|(position, pattern)| {
                         let demand = self.pattern(arena, *pattern, renamings);
-                        if position + 1 == items.len() && items.len() < layout.arity {
-                            match demand {
-                                | Demand::Fields(fields) => fields
-                                    .into_iter()
-                                    .map(|(field, demand)| (position + field, demand))
-                                    .collect(),
-                                | Demand::Used => (position..layout.arity)
-                                    .map(|field| (field, Demand::Used))
-                                    .collect(),
-                                | Demand::Absent => Vec::new(),
-                            }
-                        } else if demand.is_absent() {
-                            Vec::new()
-                        } else {
-                            vec![(position, demand)]
-                        }
+                        (!demand.is_absent()).then_some((position, demand))
                     })
                     .collect();
                 Demand::Fields(fields)

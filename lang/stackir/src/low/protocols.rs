@@ -166,14 +166,8 @@ impl<'a> ProtocolValidator<'a> {
                 }
                 | ValuePattern::VCons(product) => {
                     for (index, pattern) in product.items.iter().enumerate() {
-                        let field = if fact.fields.len() == product.layout.arity {
-                            if index + 1 == product.items.len()
-                                && product.items.len() < product.layout.arity
-                            {
-                                ValueFact::product(fact.fields[index..].to_vec())
-                            } else {
-                                fact.fields[index].clone()
-                            }
+                        let field = if fact.fields.len() == product.arity() {
+                            fact.fields[index].clone()
                         } else {
                             ValueFact::default()
                         };
@@ -220,20 +214,11 @@ impl<'a> ProtocolValidator<'a> {
                     ValueFact::with_protocol(ValueProtocol::Thunk(Box::new(stack)))
                 }
                 | Value::VCons(product) => {
-                    let mut fields = product
+                    let fields = product
                         .items
                         .iter()
                         .map(|value| self.value(*value, context))
                         .collect::<Result<Vec<_>, _>>()?;
-                    if fields.len() < product.layout.arity {
-                        let suffix = fields.pop().unwrap_or_default();
-                        let remaining = product.layout.arity - fields.len();
-                        fields.extend(if suffix.fields.len() == remaining {
-                            suffix.fields
-                        } else {
-                            vec![ValueFact::default(); remaining]
-                        });
-                    }
                     ValueFact::product(fields)
                 }
                 | Value::Triv(_) => ValueFact::with_protocol(ValueProtocol::Unit),

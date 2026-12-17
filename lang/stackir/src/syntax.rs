@@ -18,7 +18,7 @@ use crate::{
     variables::FreeVariables,
 };
 use derive_more::From;
-pub use zydeco_ir::{CtorIdx, DtorIdx, ProductLayout, ProductProjection, VCons};
+pub use zydeco_ir::{CtorIdx, DtorIdx, ProductProjection, VCons};
 
 zydeco_foundation::define_idx! {
     pub struct DefId;

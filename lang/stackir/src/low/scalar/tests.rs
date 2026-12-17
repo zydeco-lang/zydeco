@@ -258,7 +258,7 @@ fn escaping_multi_use_binding_rolls_back_without_eliding() {
     .build(&mut fixture.arena, None);
     let y3: ValueId = y.build(&mut fixture.arena, None);
     let z1: ValueId = z.build(&mut fixture.arena, None);
-    let pair = VCons::new(vec![y3, z1], ProductLayout { arity: 2 }).build(&mut fixture.arena, None);
+    let pair = VCons::new(vec![y3, z1]).build(&mut fixture.arena, None);
     let ambient = StackVar.build(&mut fixture.arena, None);
     let stack = Cons(pair, ambient).build(&mut fixture.arena, None);
     let hole = SHole(stack).build(&mut fixture.arena, None);

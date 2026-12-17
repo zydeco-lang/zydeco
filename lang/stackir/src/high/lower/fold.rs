@@ -32,7 +32,7 @@ pub(super) enum PatternParent {
     Triv,
     Ctor(CtorIdx),
     Alias { count: usize },
-    VCons { count: usize, layout: ProductLayout },
+    VCons { count: usize },
 }
 
 /// The kind of an unfinished value and the source fields it keeps; its children arrive as
@@ -48,7 +48,6 @@ pub(super) enum ValueParent {
     Ctor(CtorIdx),
     VCons {
         count: usize,
-        layout: ProductLayout,
     },
     Proj(Vec<ProductProjection>),
 }
@@ -545,13 +544,13 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                 });
                 Step::TailCall(Work::MatchPlan { plan, stack, site })
             }
-            | ir::ValuePattern::VCons(ir::VCons { items, layout }) => {
+            | ir::ValuePattern::VCons(ir::VCons { items }) => {
                 let components = items
                     .iter()
                     .map(|_| self.lo.alloc_admin_def("__match_component__"))
                     .collect::<Vec<_>>();
                 let fields = components.iter().map(|def| def.build(self.lo, None)).collect();
-                let binder = VCons::new(fields, layout).build(self.lo, None);
+                let binder = VCons::new(fields).build(self.lo, None);
                 let plan = items.into_iter().zip(components).rev().fold(
                     success,
                     |success, (pattern, scrutinee)| {
@@ -624,10 +623,9 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                     if position == head.len() { Some(*tail) } else { head.get(position).copied() };
                 child.ok_or(PatternParent::Alias { count: children.len() })
             }
-            | ir::ValuePattern::VCons(VCons { items, layout }) => items
-                .get(position)
-                .copied()
-                .ok_or(PatternParent::VCons { count: items.len(), layout: *layout }),
+            | ir::ValuePattern::VCons(VCons { items }) => {
+                items.get(position).copied().ok_or(PatternParent::VCons { count: items.len() })
+            }
             | _ => {
                 unreachable!(
                     "a pattern-children frame is pushed only for an alias or product pattern"
@@ -656,9 +654,9 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                 let children = self.patterns.split_off(self.patterns.len() - count);
                 Alias(ConsN::from_vec(children).unwrap()).into()
             }
-            | PatternParent::VCons { count, layout } => {
+            | PatternParent::VCons { count } => {
                 let children = self.patterns.split_off(self.patterns.len() - count);
-                VCons::new(children, layout).into()
+                VCons::new(children).into()
             }
         };
         let pattern = pattern.build(self.lo, Some(source));
@@ -672,7 +670,7 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
     // Values
 
     fn resume_value_children(&mut self, source: ir::ValueId, position: usize) -> Step<Self> {
-        let ir::Value::VCons(VCons { items, layout }) = &self.lo.core.values[source] else {
+        let ir::Value::VCons(VCons { items }) = &self.lo.core.values[source] else {
             unreachable!("a value-children frame is pushed only for a product value")
         };
         if let Some(&child) = items.get(position) {
@@ -681,7 +679,7 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                 frame: Work::ValueChildren(source, position + 1),
             };
         }
-        let parent = ValueParent::VCons { count: items.len(), layout: *layout };
+        let parent = ValueParent::VCons { count: items.len() };
         Step::TailCall(Work::FinishValue { source, parent })
     }
 
@@ -721,17 +719,17 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                 self.value().map(|body| Ctor(tag, body).build(self.lo, site))
             }
             | ValueParent::Triv => ValuePlan::pure(Triv.build(self.lo, site)),
-            | ValueParent::VCons { count, layout } => {
+            | ValueParent::VCons { count } => {
                 let children = self.values.split_off(self.values.len() - count);
                 ValuePlan::sequence(children)
-                    .map(|children| VCons::new(children, layout).build(self.lo, site))
+                    .map(|children| VCons::new(children).build(self.lo, site))
             }
             | ValueParent::Proj(steps) => {
                 steps.into_iter().fold(self.value(), |head, projection| {
                     let (binding, projected) = self.lo.projection_binding(
                         head.value,
                         projection.position,
-                        projection.layout,
+                        projection.arity,
                         site,
                     );
                     head.with_binding(binding, projected)

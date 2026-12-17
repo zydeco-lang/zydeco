@@ -54,16 +54,12 @@ fn only_structural_payloads_use_direct_constructor_arms() {
     let data = fixture.core.datas.alloc(vec![CtorName::new("+Outer")]);
     let tag = CtorIdx { idx: 0, name: CtorName::new("+Outer") };
     let hole = fixture.pattern(ir::ValuePattern::Hole(Hole));
-    let product = fixture
-        .pattern(ir::ValuePattern::VCons(VCons::new(vec![hole, hole], ProductLayout { arity: 2 })));
+    let product = fixture.pattern(ir::ValuePattern::VCons(VCons::new(vec![hole, hole])));
     let direct =
         fixture.pattern(ir::ValuePattern::Ctor { data, tag: tag.clone(), payload: product });
     let nested =
         fixture.pattern(ir::ValuePattern::Ctor { data, tag: tag.clone(), payload: direct });
-    let nested_product = fixture.pattern(ir::ValuePattern::VCons(VCons::new(
-        vec![hole, direct],
-        ProductLayout { arity: 2 },
-    )));
+    let nested_product = fixture.pattern(ir::ValuePattern::VCons(VCons::new(vec![hole, direct])));
     let alias = fixture
         .pattern(ir::ValuePattern::Alias(Alias(ConsN::from_vec(vec![direct, hole]).unwrap())));
     let literal =
@@ -243,8 +239,7 @@ fn shared_typed_children_have_fresh_output_ownership_and_source_protocols() {
     let mut fixture = Fixture::new();
     let unit = fixture.value(ir::Value::Triv(Triv));
     fixture.core.value_protocols.insert_new(unit, ValueProtocol::Unit);
-    let pair =
-        fixture.value(ir::Value::VCons(VCons::new(vec![unit, unit], ProductLayout { arity: 2 })));
+    let pair = fixture.value(ir::Value::VCons(VCons::new(vec![unit, unit])));
     fixture
         .core
         .value_protocols
@@ -294,10 +289,10 @@ fn builtin_folder_preserves_product_order_and_materialization() {
     ]);
     let value = Explicit::run(&mut BuiltinPackageFolder { lowerer: &mut lowerer }, input);
     let arena = &lowerer.arena;
-    let Value::VCons(VCons { items, layout }) = &arena.inner.values[&value] else {
+    let Value::VCons(VCons { items }) = &arena.inner.values[&value] else {
         panic!("package product")
     };
-    assert_eq!(layout.arity, 3);
+    assert_eq!(items.len(), 3);
     assert!(matches!(&arena.inner.values[&items[0]], Value::Triv(_)));
     assert!(matches!(&arena.inner.values[&items[1]], Value::Ext(ValueExt::Closure(_))));
     assert!(
@@ -320,7 +315,7 @@ fn builtin_folder_rejects_empty_product_plans() {
         .downcast_ref::<String>()
         .map(String::as_str)
         .or_else(|| error.downcast_ref::<&str>().copied());
-    assert_eq!(message, Some("assertion failed: layout.arity > 0"));
+    assert_eq!(message, Some("assertion failed: !items.is_empty()"));
 }
 
 #[test]

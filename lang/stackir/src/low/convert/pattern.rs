@@ -97,9 +97,7 @@ impl PatternFolder<'_> {
                 low::Alias(low::ConsN::from_vec(patterns).expect("an alias pattern is non-empty"))
                     .into()
             }
-            | high::ValuePattern::VCons(high::VCons { layout, .. }) => {
-                low::VCons::new(patterns, *layout).into()
-            }
+            | high::ValuePattern::VCons(_) => low::VCons::new(patterns).into(),
             | _ => unreachable!("pattern fields"),
         };
         let site = self.conversion.source.admin.pattern_site(source);

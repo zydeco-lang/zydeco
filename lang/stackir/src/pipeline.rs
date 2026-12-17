@@ -332,7 +332,7 @@ mod tests {
         let operation = fixture.def("operation");
         let result = fixture.def("result");
         let values = vec![fixture.build(operation), fixture.build(result)];
-        let value = fixture.build(VCons::new(values, ProductLayout { arity: 2 }));
+        let value = fixture.build(VCons::new(values));
         let ambient = fixture.build(StackVar);
         let returned = fixture.build(SReturn { stack: ambient, value });
         let binder = fixture.build(result);
@@ -385,7 +385,7 @@ mod tests {
         let input = fixture.def("input");
         let result = fixture.def("result");
         let items = vec![fixture.build(result), fixture.build(result)];
-        let value = fixture.build(VCons::new(items, ProductLayout { arity: 2 }));
+        let value = fixture.build(VCons::new(items));
         let stack = fixture.build(StackVar);
         let body = fixture.build(SReturn { value, stack });
         let binder = fixture.build(result);

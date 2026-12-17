@@ -13,8 +13,7 @@ use zydeco_stackir::low::scalar::ScalarPlans;
 use zydeco_stackir::{
     SpsLowProgram,
     low::syntax::{
-        self as sps, Block, CompuId, Computation, DefId, ProductLayout, StackId, VPatId, ValueId,
-        ValuePattern,
+        self as sps, Block, CompuId, Computation, DefId, StackId, VPatId, ValueId, ValuePattern,
     },
 };
 use zydeco_syntax::scalar::ScalarBoxing;
@@ -1093,8 +1092,8 @@ impl<'a> CaseEncoder<'a> {
                     self.function
                         .instruction(&WasmInstruction::I64Const(RuntimeWord::index(0)? as i64));
                 }
-                | sps::Value::VCons(sps::VCons { items, layout }) => {
-                    self.emit_product(target, items, layout)?;
+                | sps::Value::VCons(sps::VCons { items }) => {
+                    self.emit_product(target, items)?;
                 }
                 | sps::Value::Literal(literal) => self.emit_literal(id, literal)?,
                 | sps::Value::AddrOffset(sps::AddrOffset { base, displacement }) => {
@@ -1113,35 +1112,18 @@ impl<'a> CaseEncoder<'a> {
         })
     }
 
-    fn emit_product(
-        &mut self, target: u32, items: Vec<ValueId>, layout: ProductLayout,
-    ) -> Result<(), EmitError> {
-        let arity = Limits::u32(layout.arity, "product arity")?;
+    fn emit_product(&mut self, target: u32, items: Vec<ValueId>) -> Result<(), EmitError> {
+        let arity = Limits::u32(items.len(), "product arity")?;
         self.function.instruction(&WasmInstruction::I32Const(arity as i32));
         self.function.call(self.plan.alloc_function());
         self.function.instruction(&WasmInstruction::I64ExtendI32U);
         self.function.instruction(&WasmInstruction::LocalSet(target));
 
-        let explicit = items.len();
         for (index, value) in items.into_iter().enumerate() {
-            if index + 1 == explicit && explicit < layout.arity {
-                self.emit_value(value)?;
-                self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_word));
-                for destination in index..layout.arity {
-                    self.function.instruction(&WasmInstruction::LocalGet(target));
-                    self.function.instruction(&WasmInstruction::I32WrapI64);
-                    self.load_local_word(self.locals.scratch_word, destination - index);
-                    self.function.instruction(&WasmInstruction::I64Store(ProductFields::word_at(
-                        destination,
-                    )?));
-                }
-            } else {
-                self.function.instruction(&WasmInstruction::LocalGet(target));
-                self.function.instruction(&WasmInstruction::I32WrapI64);
-                self.emit_value(value)?;
-                self.function
-                    .instruction(&WasmInstruction::I64Store(ProductFields::word_at(index)?));
-            }
+            self.function.instruction(&WasmInstruction::LocalGet(target));
+            self.function.instruction(&WasmInstruction::I32WrapI64);
+            self.emit_value(value)?;
+            self.function.instruction(&WasmInstruction::I64Store(ProductFields::word_at(index)?));
         }
         self.function.instruction(&WasmInstruction::LocalGet(target));
         Ok(())
@@ -1258,18 +1240,9 @@ impl<'a> CaseEncoder<'a> {
                         self.emit_pattern(pattern)?;
                     }
                 }
-                | ValuePattern::VCons(sps::VCons { items, layout }) => {
-                    let explicit = items.len();
+                | ValuePattern::VCons(sps::VCons { items }) => {
                     for (index, pattern) in items.into_iter().enumerate() {
-                        if index + 1 == explicit && explicit < layout.arity {
-                            self.function.instruction(&WasmInstruction::LocalGet(bindee));
-                            self.function.instruction(&WasmInstruction::I64Const(i64::from(
-                                ProductFields::byte_offset(index)?,
-                            )));
-                            self.function.instruction(&WasmInstruction::I64Add);
-                        } else {
-                            self.load_local_word(bindee, index);
-                        }
+                        self.load_local_word(bindee, index);
                         self.emit_pattern(pattern)?;
                     }
                 }

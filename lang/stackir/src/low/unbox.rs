@@ -103,13 +103,12 @@ impl<P: RepresentationPolicy + ?Sized> Visitor<sk::SpsLow> for Collector<'_, P> 
 
 impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
     fn mark_product_pair(&mut self, value: sk::ValueId, pattern: sk::VPatId) {
-        let Some((value_items, value_arity)) = self.vcons_shape(value) else { return };
-        let Some((pattern_items, pattern_arity)) = self.vpat_shape(pattern) else { return };
-        if value_items == pattern_items
-            && value_arity == pattern_arity
+        let Some(value_arity) = self.vcons_arity(value) else { return };
+        let Some(pattern_arity) = self.vpat_arity(pattern) else { return };
+        if value_arity == pattern_arity
             && self.policy.unbox(UnboxingOpportunity {
                 reason: UnboxingReason::DirectProduct,
-                fields: value_items,
+                fields: value_arity,
             })
         {
             self.unboxing.values.insert(value);
@@ -132,13 +131,12 @@ impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
             return;
         }
         self.unboxing.values.insert(package);
-        let Some((env_items, env_arity)) = self.vcons_shape(*env_value) else { return };
-        let Some((pattern_items, pattern_arity)) = self.vpat_shape(environment) else { return };
-        if env_items == pattern_items
-            && env_arity == pattern_arity
+        let Some(env_arity) = self.vcons_arity(*env_value) else { return };
+        let Some(pattern_arity) = self.vpat_arity(environment) else { return };
+        if env_arity == pattern_arity
             && self.policy.unbox(UnboxingOpportunity {
                 reason: UnboxingReason::DirectProduct,
-                fields: env_items,
+                fields: env_arity,
             })
         {
             self.unboxing.values.insert(*env_value);
@@ -168,15 +166,13 @@ impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
                 }
             }
             | _ => {
-                let Some((v_items, v_arity)) = self.vcons_shape(env_val) else { return };
-                let Some((p_items, p_arity)) = self.vpat_shape(env_pat) else { return };
-                if v_items == v_arity
-                    && p_items == p_arity
-                    && v_items == p_items
-                    && v_items >= 2
+                let Some(v_arity) = self.vcons_arity(env_val) else { return };
+                let Some(p_arity) = self.vpat_arity(env_pat) else { return };
+                if v_arity == p_arity
+                    && v_arity >= 2
                     && self.policy.unbox(UnboxingOpportunity {
                         reason: UnboxingReason::DirectProduct,
-                        fields: v_items,
+                        fields: v_arity,
                     })
                 {
                     self.unboxing.continuation_values.insert(env_val);
@@ -190,7 +186,7 @@ impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
         if self.arena.inner.nullary_ctor_tag(ctor_id).is_some() {
             return;
         }
-        let Some((_, arity)) = self.vcons_shape(body) else { return };
+        let Some(arity) = self.vcons_arity(body) else { return };
         if self
             .policy
             .unbox(UnboxingOpportunity { reason: UnboxingReason::DirectProduct, fields: arity })
@@ -202,9 +198,9 @@ impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
     fn try_unbox_variable(&mut self, binder: sk::VPatId, bindee: sk::ValueId) {
         let sk::ValuePattern::Var(def) = &self.arena.inner.vpats[&binder] else { return };
         let (shape, fields, reason) = match &self.arena.inner.values[&bindee] {
-            | sk::Value::VCons(sk::VCons { items, layout }) => (
-                VariableShape::Product { elements: items.len(), arity: layout.arity },
-                items.len(),
+            | sk::Value::VCons(product) => (
+                VariableShape::Product { arity: product.arity() },
+                product.arity(),
                 UnboxingReason::ProjectedVariable,
             ),
             | sk::Value::Ext(sk::ValueExt::ClosurePackage(_)) => {
@@ -223,12 +219,12 @@ impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
             return;
         }
         let compatible = match shape {
-            | VariableShape::Product { elements, arity } => {
+            | VariableShape::Product { arity } => {
                 summary.closures.is_empty()
                     && summary
                         .projections
                         .iter()
-                        .all(|&pattern| self.vpat_shape(pattern) == Some((elements, arity)))
+                        .all(|&pattern| self.vpat_arity(pattern) == Some(arity))
             }
             | VariableShape::Closure => summary.projections.is_empty(),
         };
@@ -240,18 +236,16 @@ impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
         }
     }
 
-    fn vcons_shape(&self, value: sk::ValueId) -> Option<(usize, usize)> {
+    fn vcons_arity(&self, value: sk::ValueId) -> Option<usize> {
         match &self.arena.inner.values[&value] {
-            | sk::Value::VCons(sk::VCons { items, layout }) => Some((items.len(), layout.arity)),
+            | sk::Value::VCons(product) => Some(product.arity()),
             | _ => None,
         }
     }
 
-    fn vpat_shape(&self, pattern: sk::VPatId) -> Option<(usize, usize)> {
+    fn vpat_arity(&self, pattern: sk::VPatId) -> Option<usize> {
         match &self.arena.inner.vpats[&pattern] {
-            | sk::ValuePattern::VCons(sk::VCons { items, layout }) => {
-                Some((items.len(), layout.arity))
-            }
+            | sk::ValuePattern::VCons(product) => Some(product.arity()),
             | _ => None,
         }
     }
@@ -259,7 +253,7 @@ impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum VariableShape {
-    Product { elements: usize, arity: usize },
+    Product { arity: usize },
     Closure,
 }
 
@@ -414,12 +408,12 @@ mod tests {
 
         fn product(arena: &mut sk::SpsLowArena) -> sk::ValueId {
             let items = (0..2).map(|_| sk::Triv.build(arena, None)).collect();
-            sk::VCons::new(items, sk::ProductLayout { arity: 2 }).build(arena, None)
+            sk::VCons::new(items).build(arena, None)
         }
 
         fn pattern(arena: &mut sk::SpsLowArena) -> sk::VPatId {
             let items = (0..2).map(|_| sk::Hole.build(arena, None)).collect();
-            sk::VCons::new(items, sk::ProductLayout { arity: 2 }).build(arena, None)
+            sk::VCons::new(items).build(arena, None)
         }
 
         fn terminal(arena: &mut sk::SpsLowArena) -> sk::CompuId {
@@ -649,13 +643,12 @@ mod tests {
         let field_a: sk::ValueId = sk::Triv.build(&mut arena, None);
         let field_b: sk::ValueId = sk::Triv.build(&mut arena, None);
         let items = vec![field_a, field_b];
-        let layout = sk::ProductLayout { arity: 2 };
-        let value: sk::ValueId = sk::VCons::new(items, layout).build(&mut arena, None);
+        let value: sk::ValueId = sk::VCons::new(items).build(&mut arena, None);
 
         let pattern_a: sk::VPatId = sk::Hole.build(&mut arena, None);
         let pattern_b: sk::VPatId = sk::Hole.build(&mut arena, None);
         let pattern: sk::VPatId =
-            sk::VCons::new(vec![pattern_a, pattern_b], layout).build(&mut arena, None);
+            sk::VCons::new(vec![pattern_a, pattern_b]).build(&mut arena, None);
 
         let stack: sk::StackId = sk::StackVar.build(&mut arena, None);
         let body: sk::CompuId = sk::SHole(stack).build(&mut arena, None);
@@ -676,8 +669,7 @@ mod tests {
         let field_a: sk::ValueId = sk::Triv.build(&mut arena, None);
         let field_b: sk::ValueId = sk::Triv.build(&mut arena, None);
         let items = vec![field_a, field_b];
-        let layout = sk::ProductLayout { arity: 2 };
-        let value: sk::ValueId = sk::VCons::new(items, layout).build(&mut arena, None);
+        let value: sk::ValueId = sk::VCons::new(items).build(&mut arena, None);
 
         let binder: sk::VPatId = sk::Hole.build(&mut arena, None);
         let stack: sk::StackId = sk::StackVar.build(&mut arena, None);
@@ -703,12 +695,11 @@ mod tests {
         }
         let mut arena = sk::SpsLowArena::default();
         let mut root = Fixture::terminal(&mut arena);
-        for count in [0usize, 1, 128].into_iter().rev() {
-            let layout = sk::ProductLayout { arity: count.max(1) };
+        for count in [1usize, 2, 128].into_iter().rev() {
             let fields = (0..count).map(|_| sk::Triv.build(&mut arena, None)).collect();
-            let bindee = sk::VCons::new(fields, layout).build(&mut arena, None);
+            let bindee = sk::VCons::new(fields).build(&mut arena, None);
             let patterns = (0..count).map(|_| sk::Hole.build(&mut arena, None)).collect();
-            let binder = sk::VCons::new(patterns, layout).build(&mut arena, None);
+            let binder = sk::VCons::new(patterns).build(&mut arena, None);
             root = sk::LetValue { binder, bindee, tail: root }.build(&mut arena, None);
         }
         let program = SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap();
@@ -717,8 +708,8 @@ mod tests {
         assert_eq!(
             policy.0.into_inner(),
             [
-                (UnboxingReason::DirectProduct, 0),
                 (UnboxingReason::DirectProduct, 1),
+                (UnboxingReason::DirectProduct, 2),
                 (UnboxingReason::DirectProduct, 128),
             ]
         );

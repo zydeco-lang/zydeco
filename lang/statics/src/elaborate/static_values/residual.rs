@@ -190,7 +190,7 @@ impl StaticElaborator<'_, '_> {
         None
     }
 
-    pub(super) fn product_layout(&mut self, ty: TypeId) -> Result<ProductLayout> {
+    pub(super) fn product_arity(&mut self, ty: TypeId) -> Result<usize> {
         let mut current = if let Some(&cached) = self.unrolled_cache.get(&ty) {
             cached
         } else {
@@ -204,9 +204,9 @@ impl StaticElaborator<'_, '_> {
         let mut visited = FxHashSet::default();
         while visited.insert(current) {
             match self.tycker.statics.normalized_at(current) {
-                | Some(Type::Unit(_)) => return Ok(ProductLayout { arity: 0 }),
+                | Some(Type::Unit(_)) => return Ok(0),
                 | Some(Type::Prod(Prod(fields))) => {
-                    return Ok(ProductLayout { arity: fields.len() });
+                    return Ok(fields.len());
                 }
                 | Some(Type::Named(Named(_, inner))) | Some(Type::Label(Label(_, inner))) => {
                     current = *inner;
@@ -403,13 +403,14 @@ impl StaticElaborator<'_, '_> {
                 return self.reify_thunk(value.0.source, value.0.ty, *body, env);
             }
             | ValueForm::Product(fields) => {
-                let layout = self.product_layout(value.0.ty)?;
+                let arity = self.product_arity(value.0.ty)?;
                 let items =
                     fields.iter().map(|field| self.reify(field)).collect::<Result<Vec<_>>>()?;
-                if items.is_empty() && layout.arity == 0 {
+                debug_assert_eq!(items.len(), arity);
+                if items.is_empty() {
                     ir::Value::Triv(Triv)
                 } else {
-                    ir::Value::VCons(IrVCons::new(items, layout))
+                    ir::Value::VCons(IrVCons::new(items))
                 }
             }
             | ValueForm::Constructor { data, name, payload } => {

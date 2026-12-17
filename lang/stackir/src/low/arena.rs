@@ -41,7 +41,7 @@ impl SpsLowInnerArena {
                 RepType::Scalar(operation.scalar_type())
             }
             | Value::AddrOffset(_) => RepType::Address,
-            | Value::VCons(VCons { layout, .. }) => u16::try_from(layout.arity)
+            | Value::VCons(product) => u16::try_from(product.arity())
                 .map_or(RepType::Word, |arity| RepType::Product { arity }),
             | Value::Ext(ValueExt::Block(_) | ValueExt::ClosurePackage(_)) => RepType::Closure,
             | Value::Hole(_) | Value::Var(_) | Value::Ctor(_) => RepType::Word,
@@ -58,7 +58,7 @@ impl SpsLowInnerArena {
         }
         match &self.vpats[id] {
             | ValuePattern::Triv(_) => RepType::Unit,
-            | ValuePattern::VCons(VCons { layout, .. }) => u16::try_from(layout.arity)
+            | ValuePattern::VCons(product) => u16::try_from(product.arity())
                 .map_or(RepType::Word, |arity| RepType::Product { arity }),
             | ValuePattern::Hole(_)
             | ValuePattern::Var(_)

@@ -26,7 +26,7 @@ fn composed_variables_and_ownership_observe_shared_edges_once_without_reexpandin
     let mut arena = SpsArena::default();
     let definition: DefId = arena.admin.fresh_def();
     let value = Value::Var(definition).build(&mut arena, None);
-    let pair = VCons::new(vec![value, value], ProductLayout { arity: 2 }).build(&mut arena, None);
+    let pair = VCons::new(vec![value, value]).build(&mut arena, None);
     let stack = StackVar.build(&mut arena, None);
     let root = SReturn { stack, value: pair }.build(&mut arena, None);
     let mut together = Together {
@@ -50,8 +50,7 @@ fn composed_variables_and_ownership_observe_shared_edges_once_without_reexpandin
     assert_eq!(together.first.first.errors(), separate.errors());
 
     let other = Value::Var(definition).build(&mut arena, None);
-    arena.inner.values[&pair] =
-        Value::VCons(VCons::new(vec![value, other], ProductLayout { arity: 2 }));
+    arena.inner.values[&pair] = Value::VCons(VCons::new(vec![value, other]));
     let mut valid = Together {
         first: FragmentValidator::new(SpsScheme::BranchJoin, &arena.inner),
         second: Variables::default(),
@@ -102,8 +101,7 @@ fn cyclic_ownership_does_not_prevent_independent_repeated_edges_from_being_repor
         Value::Ctor(Ctor(CtorIdx { idx: 0, name: CtorName::new("loop") }, cyclic)),
     );
     let shared = Triv.build(&mut arena, None);
-    let pair = VCons::new(vec![cyclic, shared, shared], ProductLayout { arity: 3 })
-        .build(&mut arena, None);
+    let pair = VCons::new(vec![cyclic, shared, shared]).build(&mut arena, None);
     let stack = StackVar.build(&mut arena, None);
     let root = SReturn { stack, value: pair }.build(&mut arena, None);
     let mut analyses = Together {

@@ -227,9 +227,9 @@ fn normalization_preserves_empty_and_wide_child_sequences() {
             let mut arena = SpsArena::default();
             let (root, expected) = match children {
                 | Children::Values => {
+                    let count = count.max(1);
                     let items = (0..count).map(|_| Triv.build(&mut arena, None)).collect();
-                    let value = VCons::new(items, ProductLayout { arity: count.max(1) })
-                        .build(&mut arena, None);
+                    let value = VCons::new(items).build(&mut arena, None);
                     let stack = StackVar.build(&mut arena, None);
                     let root = SReturn { stack, value }.build(&mut arena, None);
                     (root, [0, count + 1, 1, 1])
@@ -317,8 +317,7 @@ fn constructor_alias_payload_elides_variable_binder_over_product() {
 
     let a_use: ValueId = a.build(&mut arena, None);
     let b_use: ValueId = b.build(&mut arena, None);
-    let pair_val: ValueId =
-        VCons::new(vec![a_use, b_use], ProductLayout { arity: 2 }).build(&mut arena, None);
+    let pair_val: ValueId = VCons::new(vec![a_use, b_use]).build(&mut arena, None);
     let pair_pat: VPatId = pair_def.build(&mut arena, None);
     let let_pair =
         Let { binder: pair_pat, bindee: pair_val, tail: let_wrap }.build(&mut arena, None);

@@ -4,8 +4,7 @@ struct Fixture;
 
 impl Fixture {
     fn decide(arena: &SpsInnerArena, binder: VPatId, known: &KnownValue) -> Option<bool> {
-        let input = (binder, KnownView::Value(known));
-        Explicit::run(&mut DecisionFolder { source: arena }, input)
+        Explicit::run(&mut DecisionFolder { source: arena }, (binder, known))
     }
 
     fn tag() -> CtorIdx {
@@ -47,14 +46,12 @@ fn decisions_preserve_the_first_uncertain_or_rejected_alias_member() {
 }
 
 #[test]
-fn suffix_decisions_borrow_physical_fields_and_preserve_shape_uncertainty() {
+fn product_decisions_borrow_physical_fields_and_preserve_shape_uncertainty() {
     let mut arena = SpsArena::default();
     let hole = Hole.build(&mut arena, None);
     let first = Ctor(Fixture::tag(), hole).build(&mut arena, None);
     let second = Ctor(Fixture::other(), hole).build(&mut arena, None);
-    let suffix = VCons::new(vec![second, hole], ProductLayout { arity: 2 }).build(&mut arena, None);
-    let pattern =
-        VCons::new(vec![first, suffix], ProductLayout { arity: 3 }).build(&mut arena, None);
+    let pattern = VCons::new(vec![first, second, hole]).build(&mut arena, None);
     let fields = vec![
         Rc::new(Fixture::ctor_fact(Fixture::tag())),
         Rc::new(Fixture::ctor_fact(Fixture::other())),
@@ -64,11 +61,9 @@ fn suffix_decisions_borrow_physical_fields_and_preserve_shape_uncertainty() {
     assert_eq!(Fixture::decide(&arena.inner, pattern, &known), Some(true));
     let KnownValue::Product(fields) = &known else { unreachable!() };
     assert!(fields.iter().all(|field| Rc::strong_count(field) == 1));
-    let wrong_shape = VCons::new(vec![hole], ProductLayout { arity: 4 }).build(&mut arena, None);
+    let wrong_shape = VCons::new(vec![hole, hole, hole, hole]).build(&mut arena, None);
     assert_eq!(Fixture::decide(&arena.inner, wrong_shape, &known), None);
     assert_eq!(Fixture::decide(&arena.inner, pattern, &KnownValue::Triv), None);
-    let empty = VCons::new(vec![], ProductLayout { arity: 3 }).build(&mut arena, None);
-    assert_eq!(Fixture::decide(&arena.inner, empty, &known), Some(true));
 }
 
 #[test]
@@ -109,10 +104,7 @@ fn deep_alias_decisions_run_and_drop_on_a_small_stack() {
             }
             let known = KnownValue::Triv;
             assert_eq!(
-                Explicit::run(
-                    &mut DecisionFolder { source: &arena.inner },
-                    (binder, KnownView::Value(&known))
-                ),
+                Explicit::run(&mut DecisionFolder { source: &arena.inner }, (binder, &known)),
                 Some(true)
             );
         })
@@ -132,14 +124,13 @@ fn deep_product_decisions_borrow_facts_without_owning_their_teardown() {
             // Production KnownValue destruction remains a separate representation concern.
             let mut facts = vec![Rc::new(KnownValue::Triv)];
             for _ in 0..8_192 {
-                binder =
-                    VCons::new(vec![binder], ProductLayout { arity: 1 }).build(&mut arena, None);
+                binder = VCons::new(vec![binder]).build(&mut arena, None);
                 facts.push(Rc::new(KnownValue::Product(vec![facts.last().unwrap().clone()])));
             }
             assert_eq!(
                 Explicit::run(
                     &mut DecisionFolder { source: &arena.inner },
-                    (binder, KnownView::Value(facts.last().unwrap()))
+                    (binder, facts.last().unwrap().as_ref())
                 ),
                 Some(true)
             );

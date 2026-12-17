@@ -168,11 +168,7 @@ impl ContinuationEntry {
         let (values, patterns) = match (&arena.values[&value], &arena.vpats[&environment]) {
             | (Value::Triv(_), ValuePattern::Triv(_)) => (&[][..], &[][..]),
             | (Value::Var(_), ValuePattern::Var(_)) => (&single_value[..], &single_pattern[..]),
-            | (Value::VCons(values), ValuePattern::VCons(patterns))
-                if values.layout.arity == values.items.len()
-                    && patterns.layout.arity == patterns.items.len()
-                    && values.items.len() >= 2 =>
-            {
+            | (Value::VCons(values), ValuePattern::VCons(patterns)) if values.items.len() >= 2 => {
                 (values.items.as_slice(), patterns.items.as_slice())
             }
             | _ => return false,
@@ -825,7 +821,7 @@ mod tests {
             let body = SHole(body_stack).build(&mut arena, None);
             let env_pat: VPatId = if boxed {
                 let item = binding.build(&mut arena, None);
-                VCons::new(vec![item], ProductLayout { arity: 1 }).build(&mut arena, None)
+                VCons::new(vec![item]).build(&mut arena, None)
             } else {
                 binding.build(&mut arena, None)
             };
@@ -833,7 +829,7 @@ mod tests {
             let code = Block { label, entry, body }.build(&mut arena, None);
             let env_val: ValueId = if boxed {
                 let item = source.build(&mut arena, None);
-                VCons::new(vec![item], ProductLayout { arity: 1 }).build(&mut arena, None)
+                VCons::new(vec![item]).build(&mut arena, None)
             } else {
                 source.build(&mut arena, None)
             };

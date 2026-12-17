@@ -133,7 +133,7 @@ impl<P: Phase> Variables<P> {
                 .iter()
                 .map(|pattern| self.pattern_summary(*pattern))
                 .fold(Context::new(), |vars, pattern| vars + pattern),
-            | ValuePattern::VCons(VCons { items, layout: _ }) => items
+            | ValuePattern::VCons(VCons { items }) => items
                 .iter()
                 .map(|item| self.pattern_summary(*item))
                 .fold(Context::new(), |vars, item| vars + item),
@@ -144,7 +144,7 @@ impl<P: Phase> Variables<P> {
         match node {
             | Value::Var(def) => CoContext::singleton(*def),
             | Value::Ctor(Ctor(_, body)) => self.value_summary(*body),
-            | Value::VCons(VCons { items, layout: _ }) => items
+            | Value::VCons(VCons { items }) => items
                 .iter()
                 .map(|item| self.value_summary(*item))
                 .fold(CoContext::new(), |vars, item| vars + item),

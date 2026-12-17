@@ -68,7 +68,7 @@ fn traversal_observes_repeated_edges_without_reexpanding_children() {
     let mut arena = SpsLowArena::default();
     let def = arena.admin.fresh_def();
     let value = Value::Var(def).build(&mut arena, None);
-    let root = VCons::new(vec![value, value], ProductLayout { arity: 2 }).build(&mut arena, None);
+    let root = VCons::new(vec![value, value]).build(&mut arena, None);
     let (variables, trace) = Fixture::analyze(&arena.inner, EntityId::Value(root));
     assert_eq!(
         variables.free_variables(root.into()).unwrap().iter().copied().collect::<Vec<_>>(),
@@ -105,7 +105,7 @@ fn summaries_respect_block_entries_and_opening_scopes() {
     let result_pattern = result.build(&mut arena, None);
     let environment_pattern = environment.build(&mut arena, None);
     let fields = [environment, result, label, opened].map(|def| def.build(&mut arena, None));
-    let argument = VCons::new(fields.into(), ProductLayout { arity: 4 }).build(&mut arena, None);
+    let argument = VCons::new(fields.into()).build(&mut arena, None);
     let target = code.build(&mut arena, None);
     let stack = StackVar.build(&mut arena, None);
     let tail = Jump { target, argument: EntryArgument::Continuation { result: argument }, stack }
@@ -202,11 +202,10 @@ fn entry_word_order_excludes_continuation_metadata_edges() {
 
 #[test]
 fn empty_and_wide_nodes_keep_all_children_in_source_order() {
-    for count in [0, 1, 128] {
+    for count in [1, 128] {
         let mut arena = SpsLowArena::default();
         let fields = (0..count).map(|_| Triv.build(&mut arena, None)).collect::<Vec<ValueId>>();
-        let root = VCons::new(fields.clone(), ProductLayout { arity: count.max(1) })
-            .build(&mut arena, None);
+        let root = VCons::new(fields.clone()).build(&mut arena, None);
         let (_, trace) = Fixture::analyze(&arena.inner, EntityId::Value(root));
         let children = trace
             .0

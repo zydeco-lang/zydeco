@@ -56,7 +56,7 @@ impl PatternFolder<'_, '_> {
         }
         let site = self.norm.source.admin.pattern_site(frame.source);
         let pattern = match frame.pattern {
-            | ValuePattern::VCons(VCons { items, layout }) => VCons::new(items, layout).into(),
+            | ValuePattern::VCons(VCons { items }) => VCons::new(items).into(),
             | ValuePattern::Var(def) => {
                 ValuePattern::Var(self.renamings.get(&def).copied().unwrap_or(def))
             }

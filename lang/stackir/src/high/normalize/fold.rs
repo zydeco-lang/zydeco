@@ -25,7 +25,7 @@ pub(super) enum ValueParent {
     AddrOffset,
     Closure,
     Ctor(CtorIdx),
-    VCons { count: usize, layout: ProductLayout },
+    VCons { count: usize },
 }
 
 /// The kind of an unfinished stack frame; an argument frame's value arrives as a completed result.
@@ -877,11 +877,11 @@ impl<'a> NormalizationFolder<'a> {
     fn resume_value_children(
         &mut self, source: ValueId, position: usize, env: EnvId, demand: Demand, protocol: bool,
     ) -> Step<Self> {
-        let Value::VCons(VCons { items, layout }) = &self.norm.source.inner.values[&source] else {
+        let Value::VCons(VCons { items }) = &self.norm.source.inner.values[&source] else {
             unreachable!("a product frame is pushed only for a product value")
         };
         if let Some(&child) = items.get(position) {
-            let child_demand = demand.item(position, items.len(), *layout);
+            let child_demand = demand.item(position);
             return Step::Call {
                 input: Work::Value(child, env, child_demand),
                 frame: Work::ValueChildren {
@@ -893,7 +893,7 @@ impl<'a> NormalizationFolder<'a> {
                 },
             };
         }
-        let parent = ValueParent::VCons { count: items.len(), layout: *layout };
+        let parent = ValueParent::VCons { count: items.len() };
         Step::TailCall(Work::FinishValue { source, parent, protocol })
     }
 
@@ -933,13 +933,13 @@ impl<'a> NormalizationFolder<'a> {
                 let body = self.value();
                 self.build_value(source, Ctor(tag, body.node), body.demands, protocol);
             }
-            | ValueParent::VCons { count, layout } => {
+            | ValueParent::VCons { count } => {
                 let children = self.values.split_off(self.values.len() - count);
                 let (items, demands): (Vec<_>, Vec<_>) =
                     children.into_iter().map(|child| (child.node, child.demands)).unzip();
                 self.build_value(
                     source,
-                    VCons::new(items, layout),
+                    VCons::new(items),
                     demands.into_iter().fold(Demands::default(), Demands::join),
                     protocol,
                 );

@@ -18,8 +18,8 @@ use zydeco_foundation::{
     span::Span,
 };
 use zydeco_ir::{
-    CoreArena, CoreProgram, CoreRoot, DataId as IrDataId, ProductLayout, ProductProjection,
-    VCons as IrVCons, syntax as ir,
+    CoreArena, CoreProgram, CoreRoot, DataId as IrDataId, ProductProjection, VCons as IrVCons,
+    syntax as ir,
 };
 
 /// A static requirement that remains at an executable boundary.
