@@ -23,8 +23,10 @@ or [Tree-sitter development workflow](editor/tree-sitter-zydeco/README.md#develo
 
 Use the [repository map](DESIGN.md#repository-layout) to locate the implementation
 and the [references](docs/references/README.md) to find its contract.
-Follow [AGENTS.md](AGENTS.md) for code conventions and design approval. Compiler pass changes should follow
-the shared [traversal](docs/references/compiler/src/compiler-data.md#choosing-and-composing-traversals)
+Follow the [shared guidelines](AGENTS.md) for design approval and the [project guidelines](AGENTS.local.md)
+for Rust and compiler conventions.
+Compiler pass changes should follow the shared
+[traversal](docs/references/compiler/src/compiler-data.md#choosing-and-composing-traversals)
 and [resumable execution](docs/references/compiler/src/compiler-data.md#resumable-folder-execution) guidance.
 
 Retain bug reproducers as regression tests.
@@ -58,7 +60,7 @@ cargo test-doc-all --release
 
 [.cargo/config.toml](.cargo/config.toml) defines the aliases;
 the [CI workflow](.github/workflows/rust.yml) records tool setup and checks.
-[AGENTS.md](AGENTS.md#validation-and-formatting) governs test selection for automated work.
+[AGENTS.local.md](AGENTS.local.md#validation-and-formatting) governs test selection for automated work.
 
 ### Iterate with Resumable Tests
 
@@ -110,8 +112,8 @@ cargo run --bin zydeco -- fmt path/to/source.zy
 ```
 
 Supply Zydeco files explicitly and format source embedded in Rust strings separately.
-See the [formatter reference](docs/references/compiler/src/tooling/formatting-and-rendering.md)
-for source-level options and [AGENTS.md](AGENTS.md#validation-and-formatting) for repository-wide formatting.
+See the [formatter reference](docs/references/compiler/src/tooling/formatting-and-rendering.md) for source-level options
+and [AGENTS.local.md](AGENTS.local.md#validation-and-formatting) for repository-wide formatting.
 
 ## Work on Documentation
 
@@ -119,7 +121,7 @@ for source-level options and [AGENTS.md](AGENTS.md#validation-and-formatting) fo
 
 Use the [documentation index](docs/README.md) and [rule ownership map](docs/references/README.md#rule-ownership)
 to choose the document to update.
-Follow the [documentation conventions](AGENTS.md#documentation-structure-and-design-records)
+Follow the [documentation conventions](AGENTS.local.md#documentation-structure-and-design-records)
 when moving approved designs into the references or consolidating existing material.
 
 Check complete source examples with `zydeco check`, verify links and anchors
