@@ -29,7 +29,7 @@ Closure code handles are tagged case indices. Persistent `[head, tail]` stack fr
 boxed products, boxed `Int64`/`UInt64`/`Float64` scalars, and dynamic strings allocate 8-byte-aligned blocks
 through `zydeco_wasm_alloc` from a bump arena over WASI linear memory, while manual `Addr` loads
 and stores execute inline unaligned `i64.load*`/`i64.store*` instructions directly in linear memory.
-Partial products use a pointer into the product suffix; constructors use `[tag, payload]`.
+Products lay out their components contiguously; constructors use `[tag, payload]`.
 Emission sorts arena-derived IDs before assigning functions, imports, locals,
 and static-data offsets; unsupported forms report typed emission errors.
 Native C imports and Zydeco units remain rejected by the emitter.

@@ -17,8 +17,8 @@ supports declared stdin, captured output, and expected exits on the backend,
 and the committed Node.js host executes the compile tests, examples, the `exec` suite,
 OOPSLA artifacts, effects, packs, stack/control cases, tutorial programs,
 and standard-library collection, text, numeric, argument-list, and filesystem tests.
-These cases cover direct calls, higher-order closures, tuples and product suffixes,
-match/comatch, cloned continuations, string and byte operations, every numeric width, host control transfers,
+These cases cover direct calls, higher-order closures, tuples, match/comatch,
+cloned continuations, string and byte operations, every numeric width, host control transfers,
 persistent-stack allocation stress, and signed and unsigned tagged-word boundaries.
 Multi-argument process folds use the [source argument library](../../lib/std/system/arguments.zy) and execute
 in the focused [argument regressions](../../lang/tests/tests/suite/builtin.rs).

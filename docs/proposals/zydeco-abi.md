@@ -133,9 +133,7 @@ For example, `(1, 2, 3)` has one product payload with three words;
 Source labels do not change that distinction.
 Local pack/unpack elimination can remove cells inside a compiled function,
 but a separately compiled consumer still receives the published representation.
-Product suffix pointers already occur internally;
-rooting and projection must respect the collector's interior-pointer support rather
-than assuming every payload pointer is an allocation base.
+Every managed heap word references an allocation payload base (`header + 8`), never an interior offset.
 
 `Bool`, `Option A`, `Either E A`, and `List A` are source data types using these rules.
 They do not acquire another language's enum layout, null-pointer optimization, or vector representation implicitly.

@@ -155,13 +155,13 @@ The first false or uncertain child ends that decision; a later mismatch does not
 Unknown product shape remains uncertain, while distinct known constructor tags decide false.
 
 The folder runs through the normalizer's driver.
-Requests retain pattern IDs and borrowed fact views; product suffixes are slices of the existing physical fields.
+Requests retain pattern IDs and borrowed fact references.
 They create no temporary product fact or reference-counted field copies.
 Constructor payloads transfer directly to the next decision; alias and product cursors retain the next position.
 Deciding a pattern creates no syntax or binder identities.
 
-Bounded comparisons cover accepted, rejected, and uncertain decisions, suffix layouts,
-empty and wide patterns, and early termination before later children are inspected.
+Bounded comparisons cover accepted, rejected, and uncertain decisions, product arity mismatches,
+wide patterns, and early termination before later children are inspected.
 An alias chain of 16,384 levels executes and drops on a 512 KiB stack.
 A separate 8,192-level product comparison borrows facts whose fixture retains and releases each level explicitly.
 That fixture establishes decision depth, not depth-independent destruction of production `KnownValue` trees.

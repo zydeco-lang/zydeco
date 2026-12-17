@@ -807,40 +807,33 @@ unbounded tail recursion runs in constant native stack space on both `x86_64` an
 
 ### Native Garbage Collection
 
-The native runtime ([`ClifRuntimeInstance`](runtime/clif.rs)) uses Cheney copying collection
-with two geometrically growing semispaces starting at 64 KiB (`DEFAULT_INITIAL_SPACE_BYTES`) by default.
-When live objects and an allocation request outgrow a semispace, collection doubles semispace capacity
-and preserves the relocated live graph (stopping only at an explicit ceiling if configured).
+The native runtime ([`ClifRuntimeInstance`](runtime/clif.rs)) uses a two-generation copying
+collector ([`GenerationalHeap`](lang/host/src/gc.rs)) pairing a fixed 256 KiB nursery
+with a geometrically growing tenured semispace pair (512 KiB initial capacity,
+4x growth headroom, and direct tenuring at 64 KiB).
+Because `Scanned` heap blocks are immutable once initialized, tenured blocks never acquire references
+into the younger nursery; minor collections therefore need zero write barriers and zero remembered sets,
+promoting reachable nursery survivors into tenured space in `O(live_nursery)` time
+without touching dead nursery objects or tenured graphs.
+Major collections run full two-space Cheney copying across both nursery and tenured spaces.
 Collection updates the SPS stack (`sps_base..sps_sp`), the active function's explicit safepoint `roots_slot`,
-and registered host roots, preserving sharing, cycles, and word-aligned interior pointers into payloads.
-Word tags identify immediate values while block headers record payload length and scan kind.
+and registered host roots, preserving sharing and cycles.
+Word tags identify immediate values while a single-word (8-byte) block header packs payload length and scan kind
+(`(size_words << 8) | tag`, overwritten in place with `new_payload | 1` when forwarded).
+Because every managed heap pointer references a block payload base (`header + 8`),
+forwarding locates the header with one constant subtraction and requires no block-start bitmap.
 Dynamic strings allocate GC-managed opaque heap blocks using `(byte_len: u64, utf8_bytes...)`
-and static literals sit in aligned `.rodata`, while reusable C FFI instances reset and cache spaces up
+and static literals sit in aligned `.rodata`, while reusable C FFI instances reset and cache tenured spaces up
 to 4 MiB (`REUSE_SHRINK_THRESHOLD_BYTES`) across calls via `ParkedClifInstance`.
 
 Inline bump allocation checks `alloc_limit - alloc_ptr` directly in Cranelift IR.
-If a cell fits, it advances the allocation cursor without calling Rust or enumerating roots.
+If a cell fits in the nursery, it writes the single-word header and advances the allocation cursor
+without calling Rust or enumerating roots.
 If collection is needed, [`zydeco_clif_alloc_slow`](runtime/clif.rs) enumerates those root sources
 and updates every moved address before allocation continues.
 An oversized request exceeding an explicit ceiling is rejected before enumeration;
 a collection that still leaves insufficient room preserves the relocated live graph cleanly.
-
-Each semispace maintains a block-start index that locates the owning header
-with one index-region read and one header read.
-For each 512-byte region, a bitmap records header starts at word granularity,
-and a predecessor offset identifies a block crossing into that region.
-The collector validates payload bounds before forwarding, so addresses into headers
-or outside allocated space remain unchanged.
-This avoids searching through preceding live or dead blocks for every pointer.
-
-Allocation and copying share the index's block-recording operation.
-It initializes regions as the allocation cursor enters them, replacing stale metadata
-when a semispace is reused; entries beyond the current cursor are never consulted.
-Collection therefore needs neither an index rebuild over dead objects nor a sweep to clear the whole index.
-Lookup work scales with inspected pointer references, while copying, scanning,
-and destination-index maintenance scale with the live graph.
-Each index occupies 16 bytes (`RegionStarts`) per 512-byte region, adding 3.125% to the space reservation.
-The implementation and boundary, reuse, and lookup-work regressions live in [lang/host/src/gc.rs](lang/host/src/gc.rs);
+The implementation and unit regressions live in [lang/host/src/gc.rs](lang/host/src/gc.rs);
 the workspace runs those tests through both `zydeco-host` and the `native_gc` module of `zydeco-tests`.
 
 ### Text and Bytes

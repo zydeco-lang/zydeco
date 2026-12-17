@@ -81,7 +81,9 @@ to Hacker's Delight `smulhi` sequences while omitting dynamic zero-divisor check
 Flattened continuation frames (`continuation_values` / `continuation_patterns`) push zero-capture
 and multi-capture environments directly onto `sps_storage` without allocating a heap capture tuple,
 while `inline_ctor_payloads` packs multi-field constructors into a single `Scanned` block flagged
-with `RuntimeWord::HEAP_CTOR_INLINE_BIT` (read via a branchless pointer `select` in `split_ctor_word`).
+with `RuntimeWord::HEAP_CTOR_INLINE_BIT` (tuple patterns load fields directly
+without escaping an interior pointer, while whole-payload captures lazily materialize a standalone tuple
+via `zydeco_clif_reify_ctor_payload` so every live `Word` remains a base pointer).
 Intra-case [`CaseLiveness`](../../../../lang/cranelift/src/liveness.rs) computes backward live `DefId` sets
 at every `CompuId`.
 Before any heap allocation (`emit_alloc`),

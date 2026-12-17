@@ -8,12 +8,10 @@ through an intermediate assembly graph.
 
 ## Product Layout and Local Unboxing
 
-[`ProductLayout`](../../../../lang/ir/src/syntax.rs) distinguishes logical arity from physically stored fields.
-Tuple tails and projections must respect that distinction; a suffix pointer refers into an existing payload.
+[`VCons`](../../../../lang/ir/src/syntax.rs) represents flat n-ary products whose physical arity equals `items.len()`.
 Closure record layout is derived from [`ClosureField`](../../../../lang/machine/src/closure.rs)
 in the shared machine crate rather than a separately maintained field-order convention.
-Changing packing must update pattern binding, closure opening, Cranelift/Wasm emitters,
-and collector interior-pointer handling together.
+Changing packing must update pattern binding, closure opening, and Cranelift/Wasm emitters together.
 
 [`LocalUnboxing`](../../../../lang/stackir/src/low/unbox.rs) runs in `zydeco-stackir`
 over `SpsLowProgram` while producer/consumer relationships remain explicit.
@@ -114,7 +112,7 @@ Local unboxing removes cells where justified without interpreting a source dicti
 | --- | --- | --- |
 | [Source `Representation A`](../../library/src/memory/manual-memory.md#typed-pointers-and-slices) | One layout witness shared by typed pointers and CPS operations | No selected register class or argument width |
 | [Source `Plan A`](../../library/src/memory/layouts-and-aggregates.md#static-layout-plans) | Validated byte placement and inspectable field offsets | No type identity for each placement, reference map, or calling convention |
-| SPSLow `ProductLayout` | Logical arity and producer/consumer structure | No byte padding or scalar register classification |
+| SPSLow `VCons` | Exact flat arity and producer/consumer structure | No byte padding or scalar register classification |
 | [Word entries](closure-conversion/word-contracts-and-protocols.md#word-entry-contracts) | Ordered administrative environment/result words and code/record provenance | No different component transport or complete source stack protocol |
 | [Partial source protocols](closure-conversion/word-contracts-and-protocols.md#partial-source-protocols) | Known components, scoped parameters, and regular recursive codata | No nominal storage identity, explicit type-application evidence, or physical stack extent |
 | [Cranelift module and liveness plans](native-emission.md) | `CaseLiveness` root maps, `RawScalarPlan` intra-case raw registers, `CallConv::Tail` entry signatures, and raw scalar regions | No layout mixing raw scalar bits with managed references across general calls |

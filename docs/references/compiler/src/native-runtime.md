@@ -145,7 +145,7 @@ On normal C FFI exit, [`zydeco_clif_entry_end`](../../../../runtime/clif.rs) res
 shrinks oversized SPS storage exceeding `SHRINK_SPS_WORDS` (8,192 words) back
 to `INITIAL_SPS_WORDS` (1,024 words), clears retained memory and I/O handles,
 and parks the instance in a thread-local `ParkedClifInstance` for reuse on subsequent calls.
-Semispace buffers and block indices are heap-allocated, avoiding multi-megabyte stack frames on C entry.
+Semispace buffers are heap-allocated, avoiding multi-megabyte stack frames on C entry.
 Static string literals are emitted into 8-byte-aligned `.rodata` as `(byte_len: u64 LE, utf8_bytes...)`;
 dynamic strings allocate opaque GC-managed blocks using the same layout
 so Cheney GC reclaims unreachable strings automatically.
@@ -189,10 +189,14 @@ or major collection over `[sps_base..sps_sp)`, the active function's `roots_slot
 An oversized request exceeding an explicit ceiling is rejected before enumeration;
 a collection that still leaves insufficient room preserves the relocated live graph cleanly.
 
-A block-start index finds the allocation owning a word-aligned interior payload pointer.
-Copying installs forwarding information and preserves sharing, cycles, and the interior offset.
+Every managed allocation starts with a single-word (8-byte) header packing `(size_words << 8) | tag`
+with bit 0 clear (`0` for `Scanned`, `2` for `Opaque`), overwritten in place with `new_payload | 1`
+when Cheney copying forwards the block. Every managed heap pointer references a block payload base (`header + 8`),
+so forwarding locates the header in one constant subtraction without any block-start bitmap
+or dead-nursery header scan, and preserves sharing and cycles cleanly.
 Cheney scanning traverses pointer-bearing payloads; opaque scalar bits are copied without tracing.
-Unmanaged pointers remain stable.
+Unmanaged pointers, static `.rodata` strings, and `.text` code addresses fall outside the managed address ranges
+and remain unchanged.
 Scanning order and forwarding must never reinterpret scalar bits as managed references.
 
 Host helpers that can trigger collection must publish `sps_sp`, use deferred or registered root slots
@@ -200,4 +204,4 @@ for newly live objects, and read relocated words afterward.
 Raw borrowed C argument slots stay outside the traced SPS stack range before result allocation runs.
 [Host GC tests](../../../../lang/host/src/gc.rs)
 and [native GC regressions](../../../../lang/tests/tests/suite/native_gc.rs) cover roots,
-interior pointers, aliasing, cycles, capacity failure, and allocation after collection.
+aliasing, cycles, capacity failure, generational promotion, and allocation after collection.
