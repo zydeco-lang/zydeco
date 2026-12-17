@@ -20,6 +20,12 @@ const TAG_MASK: Word = 0xff;
 
 /// Default initial semispace size (64 KiB) before geometric growth.
 pub const DEFAULT_INITIAL_SPACE_BYTES: usize = 64 * 1024;
+/// Default L2-resident nursery size (256 KiB) for [`GenerationalHeap`].
+pub const DEFAULT_NURSERY_BYTES: usize = 256 * 1024;
+/// Default initial tenured semispace size (512 KiB) for [`GenerationalHeap`].
+pub const DEFAULT_INITIAL_TENURED_BYTES: usize = 512 * 1024;
+/// Objects at or above this threshold (64 KiB) allocate directly in the tenured space.
+const DIRECT_TENURE_BYTES: usize = 64 * 1024;
 /// Reusable semispaces larger than 4 MiB shrink back to initial capacity on [`CheneyHeap::reset`].
 pub const REUSE_SHRINK_THRESHOLD_BYTES: usize = 4 * 1024 * 1024;
 
@@ -576,6 +582,547 @@ impl CheneyHeap {
         unsafe { (*old_header).set_forwarded_to(new_payload) };
         unsafe { (*new_header).metadata = old_header_value.metadata };
         self.starts[1 - self.active].record(*to_used, cell_bytes);
+        *to_used += cell_bytes;
+        (unsafe { new_payload.add(interior_offset) }) as Word
+    }
+}
+
+/// Two-generation copying heap exploiting strict immutability of managed `Scanned` blocks.
+///
+/// Mutator allocations bump inside a fixed L2-cache-friendly nursery. Because Zydeco never mutates
+/// an existing scanned heap block to store a pointer to a younger block, tenured blocks never
+/// reference nursery blocks; minor collections trace only stack/frame/host roots and evacuate
+/// reachable nursery survivors directly into the active tenured semispace in `O(live_nursery)`
+/// time without scanning or copying tenured data.
+pub struct GenerationalHeap {
+    nursery: Space,
+    nursery_starts: BlockStartIndex,
+    nursery_bytes: usize,
+    nursery_used: usize,
+    nursery_indexed_used: usize,
+    tenured: CheneyHeap,
+    retired_allocated_bytes: u64,
+    copied_bytes: u64,
+    minor_collections: u64,
+    major_collections: u64,
+}
+
+impl Default for GenerationalHeap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GenerationalHeap {
+    pub fn new() -> Self {
+        Self::with_capacities(DEFAULT_NURSERY_BYTES, DEFAULT_INITIAL_TENURED_BYTES, None)
+    }
+
+    /// Construct a generational heap with explicit nursery, initial tenured, and optional
+    /// maximum tenured capacities.
+    pub fn with_capacities(
+        nursery_bytes: usize, tenured_bytes: usize, max_tenured_bytes: Option<usize>,
+    ) -> Self {
+        assert!(nursery_bytes >= HEADER_BYTES, "nursery must fit at least one header");
+        assert!(nursery_bytes.is_multiple_of(WORD_BYTES), "nursery capacity must be aligned");
+        Self {
+            nursery: Space::new(nursery_bytes),
+            nursery_starts: BlockStartIndex::new(nursery_bytes),
+            nursery_bytes,
+            nursery_used: 0,
+            nursery_indexed_used: 0,
+            tenured: CheneyHeap::with_limits(tenured_bytes, max_tenured_bytes),
+            retired_allocated_bytes: 0,
+            copied_bytes: 0,
+            minor_collections: 0,
+            major_collections: 0,
+        }
+    }
+
+    pub fn minor_collections(&self) -> u64 {
+        self.minor_collections
+    }
+
+    pub fn major_collections(&self) -> u64 {
+        self.major_collections
+    }
+
+    pub fn collections(&self) -> u64 {
+        self.minor_collections + self.major_collections
+    }
+
+    pub fn stats(&self) -> HeapStats {
+        HeapStats {
+            allocated_bytes: self.retired_allocated_bytes + self.nursery_used as u64,
+            copied_bytes: self.copied_bytes,
+            collections: self.collections(),
+            live_bytes: self.tenured.used_bytes() + self.nursery_used,
+            peak_semispace_bytes: self.nursery_bytes + self.tenured.peak_semispace_bytes,
+        }
+    }
+
+    fn nursery_limit_bytes(&self) -> usize {
+        match self.tenured.max_bytes {
+            | Some(max) => self.nursery_bytes.min(max.saturating_sub(self.tenured.used)),
+            | None => self.nursery_bytes,
+        }
+    }
+
+    /// Current `[ptr, limit)` inline bump-allocation window inside the nursery.
+    pub fn bump_bounds(&mut self) -> (*mut u8, *mut u8) {
+        let limit = self.nursery_limit_bytes();
+        let base = self.nursery.base();
+        debug_assert!(self.nursery_used <= limit);
+        unsafe { (base.add(self.nursery_used), base.add(limit)) }
+    }
+
+    /// Commit an inline bump-allocation cursor inside the nursery.
+    ///
+    /// # Safety
+    ///
+    /// Every block between the previous cursor and `alloc_ptr` must start with a valid
+    /// initialized `BlockHeader` covering contiguous bytes up to `alloc_ptr`.
+    pub unsafe fn sync_bump_ptr(&mut self, alloc_ptr: *mut u8) {
+        let base = self.nursery.base();
+        let offset = unsafe { alloc_ptr.offset_from(base) };
+        debug_assert!(offset >= 0, "bump pointer precedes nursery");
+        let offset = offset as usize;
+        debug_assert!(offset >= self.nursery_used, "bump pointer moved backwards");
+        debug_assert!(offset <= self.nursery_limit_bytes(), "bump pointer overflowed nursery");
+        debug_assert_eq!(offset % WORD_BYTES, 0, "bump pointer misaligned");
+        self.nursery_used = offset;
+    }
+
+    fn sync_nursery_index(&mut self) {
+        let base = self.nursery.base();
+        let mut offset = self.nursery_indexed_used;
+        while offset < self.nursery_used {
+            let header = unsafe { base.add(offset).cast::<BlockHeader>().read() };
+            let cell_bytes = CheneyHeap::cell_bytes(header.size_words)
+                .expect("inline-bumped nursery block has an invalid size");
+            self.nursery_starts.record(offset, cell_bytes);
+            offset += cell_bytes;
+        }
+        debug_assert_eq!(offset, self.nursery_used);
+        self.nursery_indexed_used = offset;
+    }
+
+    /// Reset nursery and tenured state for runtime instance reuse.
+    pub fn reset(&mut self) {
+        self.nursery_used = 0;
+        self.nursery_indexed_used = 0;
+        self.retired_allocated_bytes = 0;
+        self.copied_bytes = 0;
+        self.minor_collections = 0;
+        self.major_collections = 0;
+        self.tenured.reset();
+    }
+
+    fn oom(&self, requested_words: usize) -> OutOfMemory {
+        OutOfMemory {
+            requested_words,
+            live_bytes: self.tenured.used + self.nursery_used,
+            capacity_bytes: self.tenured.capacity_bytes(),
+        }
+    }
+
+    /// Allocate a block, promoting nursery survivors or running a major collection when full.
+    ///
+    /// # Safety
+    ///
+    /// The root source must publish every live root. Its stack range and every nonnull slot
+    /// address must be valid, word-aligned, writable, and exclusive while `trace` runs.
+    pub unsafe fn allocate(
+        &mut self, size_words: usize, tag: AllocationKind, roots: impl RootSource,
+    ) -> Result<*mut u8, OutOfMemory> {
+        let cell_bytes = CheneyHeap::cell_bytes(size_words).ok_or_else(|| self.oom(size_words))?;
+        if self.tenured.max_bytes.is_some_and(|max| cell_bytes > max) {
+            return Err(self.oom(size_words));
+        }
+
+        if cell_bytes >= DIRECT_TENURE_BYTES || cell_bytes > self.nursery_bytes {
+            return unsafe { self.allocate_direct_tenured(size_words, cell_bytes, tag, roots) };
+        }
+
+        let limit = self.nursery_limit_bytes();
+        if self.nursery_used.checked_add(cell_bytes).is_none_or(|total| total > limit) {
+            let fits = roots.with_roots(|mut roots| unsafe {
+                self.reclaim_for_nursery(cell_bytes, &mut roots)
+            });
+            if !fits {
+                return Err(self.oom(size_words));
+            }
+        }
+
+        Ok(unsafe { self.bump_nursery(size_words, cell_bytes, tag) })
+    }
+
+    unsafe fn bump_nursery(
+        &mut self, size_words: usize, cell_bytes: usize, tag: AllocationKind,
+    ) -> *mut u8 {
+        if self.nursery_indexed_used < self.nursery_used {
+            self.sync_nursery_index();
+        }
+        let base = unsafe { self.nursery.base().add(self.nursery_used) };
+        unsafe { base.cast::<BlockHeader>().write(BlockHeader::new(size_words, tag)) };
+        let payload = unsafe { base.add(HEADER_BYTES) };
+        self.nursery_starts.record(self.nursery_used, cell_bytes);
+        self.nursery_used += cell_bytes;
+        self.nursery_indexed_used = self.nursery_used;
+        payload
+    }
+
+    unsafe fn allocate_direct_tenured(
+        &mut self, size_words: usize, cell_bytes: usize, tag: AllocationKind,
+        roots: impl RootSource,
+    ) -> Result<*mut u8, OutOfMemory> {
+        let needs_space = self
+            .tenured
+            .used
+            .checked_add(self.nursery_used)
+            .and_then(|used| used.checked_add(cell_bytes))
+            .is_none_or(|total| total > self.tenured.capacity_bytes());
+        if self.nursery_used > 0 || needs_space {
+            let fits = roots.with_roots(|mut roots| unsafe {
+                if !needs_space {
+                    self.collect_minor(&mut roots);
+                    true
+                } else {
+                    self.collect_major(cell_bytes, &mut roots)
+                }
+            });
+            if !fits {
+                return Err(self.oom(size_words));
+            }
+        }
+
+        let active = self.tenured.active;
+        if self.tenured.indexed_used < self.tenured.used {
+            self.tenured.sync_index(active);
+        }
+        let base = unsafe { self.tenured.active_base().add(self.tenured.used) };
+        unsafe { base.cast::<BlockHeader>().write(BlockHeader::new(size_words, tag)) };
+        let payload = unsafe { base.add(HEADER_BYTES) };
+        self.tenured.starts[active].record(self.tenured.used, cell_bytes);
+        self.tenured.used += cell_bytes;
+        self.tenured.indexed_used = self.tenured.used;
+        self.retired_allocated_bytes += cell_bytes as u64;
+        Ok(payload)
+    }
+
+    unsafe fn reclaim_for_nursery(&mut self, cell_bytes: usize, roots: &mut Roots<'_>) -> bool {
+        let can_minor = self.nursery_used > 0
+            && self
+                .tenured
+                .used
+                .checked_add(self.nursery_used)
+                .is_some_and(|total| total <= self.tenured.capacity_bytes());
+        if can_minor {
+            unsafe { self.collect_minor(roots) };
+            if cell_bytes <= self.nursery_limit_bytes() {
+                return true;
+            }
+        }
+        unsafe { self.collect_major(cell_bytes, roots) }
+    }
+
+    /// Evacuate reachable nursery objects directly into the active tenured semispace.
+    unsafe fn collect_minor(&mut self, roots: &mut Roots<'_>) {
+        if self.nursery_indexed_used < self.nursery_used {
+            self.sync_nursery_index();
+        }
+        let active = self.tenured.active;
+        if self.tenured.indexed_used < self.tenured.used {
+            self.tenured.sync_index(active);
+        }
+
+        let n_base = self.nursery.base();
+        let n_used = self.nursery_used;
+        let t_base = self.tenured.spaces[active].base();
+        let t_start = self.tenured.used;
+        let mut t_used = t_start;
+        let t_cap = self.tenured.space_bytes[active];
+
+        for range in [roots.stack, roots.frame] {
+            if !range.start.is_null() {
+                let mut slot = range.start;
+                while slot < range.end {
+                    let value = unsafe { slot.read() };
+                    let forwarded = unsafe {
+                        Self::forward_nursery(
+                            &self.nursery_starts,
+                            &mut self.tenured.starts[active],
+                            value,
+                            n_base,
+                            n_used,
+                            t_base,
+                            &mut t_used,
+                            t_cap,
+                        )
+                    };
+                    unsafe { slot.write(forwarded) };
+                    slot = unsafe { slot.add(1) };
+                }
+            }
+        }
+        for root in roots.slots.iter_mut().filter(|root| !root.is_null()) {
+            let value = unsafe { **root };
+            let forwarded = unsafe {
+                Self::forward_nursery(
+                    &self.nursery_starts,
+                    &mut self.tenured.starts[active],
+                    value,
+                    n_base,
+                    n_used,
+                    t_base,
+                    &mut t_used,
+                    t_cap,
+                )
+            };
+            unsafe { **root = forwarded };
+        }
+
+        let mut scan = t_start;
+        while scan < t_used {
+            let header_ptr = unsafe { t_base.add(scan).cast::<BlockHeader>() };
+            let header = unsafe { header_ptr.read() };
+            let payload = unsafe { header_ptr.cast::<u8>().add(HEADER_BYTES).cast::<Word>() };
+            if header.tag() == AllocationKind::Scanned {
+                for index in 0..header.size_words {
+                    let slot = unsafe { payload.add(index) };
+                    let value = unsafe { slot.read() };
+                    let forwarded = unsafe {
+                        Self::forward_nursery(
+                            &self.nursery_starts,
+                            &mut self.tenured.starts[active],
+                            value,
+                            n_base,
+                            n_used,
+                            t_base,
+                            &mut t_used,
+                            t_cap,
+                        )
+                    };
+                    unsafe { slot.write(forwarded) };
+                }
+            }
+            scan += CheneyHeap::cell_bytes(header.size_words).expect("valid block size overflowed");
+        }
+        debug_assert_eq!(scan, t_used);
+
+        self.retired_allocated_bytes += n_used as u64;
+        self.copied_bytes += (t_used - t_start) as u64;
+        self.tenured.used = t_used;
+        self.tenured.indexed_used = t_used;
+        self.nursery_used = 0;
+        self.nursery_indexed_used = 0;
+        self.minor_collections += 1;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn forward_nursery(
+        nursery_starts: &BlockStartIndex, tenured_starts: &mut BlockStartIndex, value: Word,
+        n_base: *mut u8, n_used: usize, t_base: *mut u8, t_used: &mut usize, t_cap: usize,
+    ) -> Word {
+        let Some(LocatedBlock { header: old_header, contents: old_contents, interior_offset }) =
+            (unsafe { nursery_starts.containing_block(value, n_base, n_used) })
+        else {
+            return value;
+        };
+        if let Some(new_payload) = old_contents.forwarded_to() {
+            return unsafe { new_payload.add(interior_offset) } as Word;
+        }
+        let cell_bytes = CheneyHeap::cell_bytes(old_contents.size_words)
+            .expect("a nursery block has an invalid size");
+        assert!(*t_used + cell_bytes <= t_cap, "nursery survivors exceed tenured capacity");
+        let new_header = unsafe { t_base.add(*t_used).cast::<BlockHeader>() };
+        unsafe { ptr::copy_nonoverlapping(old_header.cast::<u8>(), new_header.cast(), cell_bytes) };
+        let new_payload = unsafe { new_header.cast::<u8>().add(HEADER_BYTES) };
+        unsafe { (*old_header).set_forwarded_to(new_payload) };
+        unsafe { (*new_header).metadata = old_contents.metadata };
+        tenured_starts.record(*t_used, cell_bytes);
+        *t_used += cell_bytes;
+        (unsafe { new_payload.add(interior_offset) }) as Word
+    }
+
+    /// Evacuate both the nursery and the active tenured semispace into the inactive tenured space.
+    unsafe fn collect_major(&mut self, extra_bytes: usize, roots: &mut Roots<'_>) -> bool {
+        if self.nursery_indexed_used < self.nursery_used {
+            self.sync_nursery_index();
+        }
+        let from_index = self.tenured.active;
+        if self.tenured.indexed_used < self.tenured.used {
+            self.tenured.sync_index(from_index);
+        }
+
+        let worst_case =
+            self.tenured.used.saturating_add(self.nursery_used).saturating_add(extra_bytes);
+        let mut target_cap = self.tenured.next_to_capacity.max(self.tenured.capacity_bytes());
+        if worst_case > target_cap
+            && let Some(grown) = self.tenured.grown_capacity(worst_case)
+        {
+            target_cap = grown;
+        }
+        if let Some(max) = self.tenured.max_bytes {
+            target_cap = target_cap.min(max);
+        }
+
+        let to_index = 1 - from_index;
+        self.tenured.ensure_space(to_index, target_cap);
+
+        let n_base = self.nursery.base();
+        let n_used = self.nursery_used;
+        let from_base = self.tenured.spaces[from_index].base();
+        let from_used = self.tenured.used;
+        let to_base = self.tenured.spaces[to_index].base();
+        let to_cap = self.tenured.space_bytes[to_index];
+        let mut to_used = 0;
+
+        let (from_starts, to_starts) = {
+            let [s0, s1] = &mut self.tenured.starts;
+            if from_index == 0 { (&*s0, s1) } else { (&*s1, s0) }
+        };
+
+        for range in [roots.stack, roots.frame] {
+            if !range.start.is_null() {
+                let mut slot = range.start;
+                while slot < range.end {
+                    let value = unsafe { slot.read() };
+                    let forwarded = unsafe {
+                        Self::forward_major(
+                            &self.nursery_starts,
+                            from_starts,
+                            to_starts,
+                            value,
+                            n_base,
+                            n_used,
+                            from_base,
+                            from_used,
+                            to_base,
+                            &mut to_used,
+                            to_cap,
+                        )
+                    };
+                    unsafe { slot.write(forwarded) };
+                    slot = unsafe { slot.add(1) };
+                }
+            }
+        }
+        for root in roots.slots.iter_mut().filter(|root| !root.is_null()) {
+            let value = unsafe { **root };
+            let forwarded = unsafe {
+                Self::forward_major(
+                    &self.nursery_starts,
+                    from_starts,
+                    to_starts,
+                    value,
+                    n_base,
+                    n_used,
+                    from_base,
+                    from_used,
+                    to_base,
+                    &mut to_used,
+                    to_cap,
+                )
+            };
+            unsafe { **root = forwarded };
+        }
+
+        let mut scan = 0;
+        while scan < to_used {
+            let header_ptr = unsafe { to_base.add(scan).cast::<BlockHeader>() };
+            let header = unsafe { header_ptr.read() };
+            let payload = unsafe { header_ptr.cast::<u8>().add(HEADER_BYTES).cast::<Word>() };
+            if header.tag() == AllocationKind::Scanned {
+                for index in 0..header.size_words {
+                    let slot = unsafe { payload.add(index) };
+                    let value = unsafe { slot.read() };
+                    let forwarded = unsafe {
+                        Self::forward_major(
+                            &self.nursery_starts,
+                            from_starts,
+                            to_starts,
+                            value,
+                            n_base,
+                            n_used,
+                            from_base,
+                            from_used,
+                            to_base,
+                            &mut to_used,
+                            to_cap,
+                        )
+                    };
+                    unsafe { slot.write(forwarded) };
+                }
+            }
+            scan += CheneyHeap::cell_bytes(header.size_words).expect("valid block size overflowed");
+        }
+        debug_assert_eq!(scan, to_used);
+
+        self.retired_allocated_bytes += n_used as u64;
+        self.copied_bytes += to_used as u64;
+        self.nursery_used = 0;
+        self.nursery_indexed_used = 0;
+        self.tenured.active = to_index;
+        self.tenured.used = to_used;
+        self.tenured.indexed_used = to_used;
+        self.major_collections += 1;
+
+        if let Some(quad_live) = to_used.checked_mul(4)
+            && to_used.saturating_mul(3) > self.tenured.capacity_bytes()
+            && let Some(grown) = self.tenured.grown_capacity(quad_live)
+        {
+            self.tenured.next_to_capacity = grown;
+        } else {
+            self.tenured.next_to_capacity =
+                self.tenured.next_to_capacity.max(self.tenured.capacity_bytes());
+        }
+
+        let Some(needed) = self.tenured.used.checked_add(extra_bytes) else {
+            return false;
+        };
+        if needed > self.tenured.capacity_bytes() {
+            let Some(bigger) = self.tenured.grown_capacity(needed) else {
+                return false;
+            };
+            let next_to = 1 - self.tenured.active;
+            self.tenured.ensure_space(next_to, bigger);
+            unsafe { self.tenured.collect(roots) };
+            self.copied_bytes += self.tenured.used as u64;
+            self.major_collections += 1;
+        }
+
+        self.tenured.used.checked_add(extra_bytes).is_some_and(|total| {
+            total <= self.tenured.capacity_bytes()
+                && self.tenured.max_bytes.is_none_or(|max| total <= max)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn forward_major(
+        nursery_starts: &BlockStartIndex, from_starts: &BlockStartIndex,
+        to_starts: &mut BlockStartIndex, value: Word, n_base: *mut u8, n_used: usize,
+        from_base: *mut u8, from_used: usize, to_base: *mut u8, to_used: &mut usize, to_cap: usize,
+    ) -> Word {
+        let located = (unsafe { nursery_starts.containing_block(value, n_base, n_used) })
+            .or_else(|| unsafe { from_starts.containing_block(value, from_base, from_used) });
+        let Some(LocatedBlock { header: old_header, contents: old_contents, interior_offset }) =
+            located
+        else {
+            return value;
+        };
+        if let Some(new_payload) = old_contents.forwarded_to() {
+            return unsafe { new_payload.add(interior_offset) } as Word;
+        }
+        let cell_bytes = CheneyHeap::cell_bytes(old_contents.size_words)
+            .expect("a heap block has an invalid size");
+        assert!(*to_used + cell_bytes <= to_cap, "live data does not fit in tenured to-space");
+        let new_header = unsafe { to_base.add(*to_used).cast::<BlockHeader>() };
+        unsafe { ptr::copy_nonoverlapping(old_header.cast::<u8>(), new_header.cast(), cell_bytes) };
+        let new_payload = unsafe { new_header.cast::<u8>().add(HEADER_BYTES) };
+        unsafe { (*old_header).set_forwarded_to(new_payload) };
+        unsafe { (*new_header).metadata = old_contents.metadata };
+        to_starts.record(*to_used, cell_bytes);
         *to_used += cell_bytes;
         (unsafe { new_payload.add(interior_offset) }) as Word
     }
@@ -1192,6 +1739,98 @@ mod tests {
         assert_eq!(after_second_gc.collections, 2);
         assert_eq!(after_second_gc.copied_bytes, 64);
         assert_eq!(after_second_gc.allocated_bytes, 128);
+
+        heap.reset();
+        assert_eq!(heap.stats().allocated_bytes, 0);
+        assert_eq!(heap.stats().copied_bytes, 0);
+        assert_eq!(heap.stats().collections, 0);
+    }
+
+    #[test]
+    fn generational_minor_collection_promotes_survivors_without_moving_tenured_objects() {
+        let mut heap = GenerationalHeap::with_capacities(128, 1024, None);
+        let mut roots = TestRoots::new([IMMEDIATE_TAG, IMMEDIATE_TAG]);
+
+        // Allocate a surviving node in the nursery and trigger minor promotion to tenured.
+        let tenured_leaf =
+            unsafe { heap.allocate(2, AllocationKind::Scanned, roots.roots()) }.unwrap();
+        unsafe { write_words(tenured_leaf, &[immediate(11), immediate(22)]) };
+        roots.words[0] = tenured_leaf as Word;
+        roots.words[1] = unsafe { tenured_leaf.add(WORD_BYTES) } as Word;
+
+        // Fill nursery with garbage until minor promotion runs.
+        for _ in 0..4 {
+            let g = unsafe { heap.allocate(2, AllocationKind::Scanned, roots.roots()) }.unwrap();
+            unsafe { write_words(g, &[IMMEDIATE_TAG, IMMEDIATE_TAG]) };
+        }
+        assert_eq!(heap.minor_collections(), 1);
+        assert_eq!(heap.major_collections(), 0);
+        let promoted_addr = roots.words[0];
+        let promoted_interior = roots.words[1];
+        assert_eq!(promoted_interior, promoted_addr + WORD_BYTES);
+
+        // Churn many short-lived nursery objects: tenured object must stay at the exact same address.
+        for _ in 0..24 {
+            let g = unsafe { heap.allocate(2, AllocationKind::Scanned, roots.roots()) }.unwrap();
+            unsafe { write_words(g, &[IMMEDIATE_TAG, IMMEDIATE_TAG]) };
+        }
+        assert!(heap.minor_collections() >= 4);
+        assert_eq!(heap.major_collections(), 0);
+        assert_eq!(roots.words[0], promoted_addr);
+        assert_eq!(roots.words[1], promoted_interior);
+        let words = promoted_addr as *const Word;
+        assert_eq!(unsafe { words.read() }, immediate(11));
+        assert_eq!(unsafe { words.add(1).read() }, immediate(22));
+    }
+
+    #[test]
+    fn generational_major_collection_and_direct_tenured_alloc_preserve_graph_and_oom() {
+        let mut heap = GenerationalHeap::with_capacities(128, 256, None);
+        let mut roots = TestRoots::new([IMMEDIATE_TAG, IMMEDIATE_TAG]);
+
+        // Build a 128-node chain spanning minor promotions and major collections.
+        for index in 0..128 {
+            let node = unsafe { heap.allocate(2, AllocationKind::Scanned, roots.roots()) }.unwrap();
+            let prev = roots.words[0];
+            unsafe { write_words(node, &[prev, immediate(index)]) };
+            roots.words[0] = node as Word;
+            if index == 42 {
+                roots.words[1] = unsafe { node.add(WORD_BYTES) } as Word;
+            }
+        }
+        assert!(heap.major_collections() >= 1);
+        assert_eq!(unsafe { (roots.words[1] as *const Word).read() }, immediate(42));
+
+        // Direct large opaque allocation (> 64 KiB) goes straight to tenured without corrupting roots.
+        let large = unsafe { heap.allocate(9000, AllocationKind::Opaque, roots.roots()) }.unwrap();
+        unsafe { write_words(large, &[0xCAFE_BABE_1234_5678]) };
+        let mut cur = roots.words[0];
+        for expected in (0..128).rev() {
+            let words = cur as *const Word;
+            assert_eq!(unsafe { words.add(1).read() }, immediate(expected));
+            cur = unsafe { words.read() };
+        }
+        assert_eq!(cur, IMMEDIATE_TAG);
+
+        // Bounded heap rejects OOM while preserving live graph.
+        let mut bounded = GenerationalHeap::with_capacities(64, 96, Some(96));
+        let mut broots = TestRoots::new([IMMEDIATE_TAG; 3]);
+        let a = unsafe { bounded.allocate(1, AllocationKind::Scanned, broots.roots()) }.unwrap();
+        unsafe { write_words(a, &[immediate(7)]) };
+        broots.words[0] = a as Word;
+        let b = unsafe { bounded.allocate(1, AllocationKind::Scanned, broots.roots()) }.unwrap();
+        unsafe { write_words(b, &[immediate(8)]) };
+        broots.words[1] = b as Word;
+        let c = unsafe { bounded.allocate(1, AllocationKind::Scanned, broots.roots()) }.unwrap();
+        unsafe { write_words(c, &[immediate(9)]) };
+        broots.words[2] = c as Word;
+        // Three live 24-byte blocks = 72 bytes; a 40-byte request (3 words) exceeds 96 bytes.
+        let err =
+            unsafe { bounded.allocate(3, AllocationKind::Scanned, broots.roots()) }.unwrap_err();
+        assert_eq!(err.requested_words, 3);
+        assert_eq!(unsafe { (broots.words[0] as *const Word).read() }, immediate(7));
+        assert_eq!(unsafe { (broots.words[1] as *const Word).read() }, immediate(8));
+        assert_eq!(unsafe { (broots.words[2] as *const Word).read() }, immediate(9));
 
         heap.reset();
         assert_eq!(heap.stats().allocated_bytes, 0);

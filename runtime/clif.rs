@@ -8,7 +8,7 @@ use std::{
 };
 use zydeco_abi::{HostIoErrorKind, RuntimeFailure};
 use zydeco_host::{
-    gc::{CheneyHeap, OutOfMemory, RootRange, Roots},
+    gc::{GenerationalHeap, OutOfMemory, RootRange, Roots},
     io::{HostIoError, HostIoRuntime, LineInput, ReaderHandle, WriterHandle},
     random::random_signed_int,
     string::{
@@ -33,7 +33,7 @@ const SHRINK_SPS_WORDS: usize = 8192;
 #[repr(C)]
 pub struct ClifRuntimeInstance {
     pub header: ClifVmCtxHeader,
-    heap: CheneyHeap,
+    heap: GenerationalHeap,
     sps_storage: Box<[Word]>,
     sps_grows: u64,
     pub(super) memory: RefCell<RetainedMemory>,
@@ -64,7 +64,7 @@ thread_local! {
 
 impl ClifRuntimeInstance {
     fn new(guard: *const AtomicBool) -> Box<Self> {
-        let mut heap = CheneyHeap::new();
+        let mut heap = GenerationalHeap::new();
         let (alloc_ptr, alloc_limit) = heap.bump_bounds();
         let mut sps_storage = vec![0_usize; INITIAL_SPS_WORDS].into_boxed_slice();
         let sps_base = sps_storage.as_mut_ptr();
