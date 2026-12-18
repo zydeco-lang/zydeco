@@ -162,27 +162,53 @@ fn rejected_selections_stop_before_source_loading_or_artifact_creation() {
 }
 
 #[test]
-fn inspection_preserves_output_and_identifies_every_selected_occurrence() {
-    let fixture = Fixture::arithmetic();
-    let baseline = fixture.build("default", "zir", &[]);
-    Fixture::assert_success(&baseline);
-    let inspected =
-        fixture.build("normalize", "zir", &["--trace-passes", "--verify-passes", "--dump-passes"]);
-    Fixture::assert_success(&inspected);
-    assert_eq!(inspected.stdout, baseline.stdout);
-    let trace = String::from_utf8_lossy(&inspected.stderr);
-    assert!(trace.contains("before SPS normalize[1] (invocation 1)"));
-    assert!(trace.contains("after SPS normalize[1] (invocation 1)"));
-    assert!(trace.lines().count() > 2, "IR dumps accompany trace boundaries");
-    let repeated =
-        fixture.build("normalize,normalize", "zir", &["--trace-passes", "--verify-passes"]);
-    Fixture::assert_success(&repeated);
-    let trace = String::from_utf8_lossy(&repeated.stderr);
-    assert_eq!(trace.matches("before SPS").count(), 2);
-    assert!(trace.contains("normalize[2] (invocation 1)"));
-    let empty = fixture.build("none", "zir", &["--trace-passes", "--verify-passes"]);
-    Fixture::assert_success(&empty);
-    assert!(empty.stderr.is_empty());
+fn inspection_preserves_the_selected_program_and_pass_order() {
+    let fixture = Fixture::with_source("lib/tests/core/dispatch.zy");
+    for &scheme in SpsScheme::ALL {
+        let options = ["--sps-scheme", scheme.name()];
+        for selection in ["default", "none", "localize,normalize,normalize"] {
+            let normal = fixture.build(selection, "zir", &options);
+            Fixture::assert_success(&normal);
+            let observed = fixture.build(
+                selection,
+                "zir",
+                &[
+                    "--sps-scheme",
+                    scheme.name(),
+                    "--trace-passes",
+                    "--verify-passes",
+                    "--dump-passes",
+                ],
+            );
+            Fixture::assert_success(&observed);
+            assert_eq!(observed.stdout, normal.stdout, "{scheme} {selection}");
+
+            let plan = selection.parse::<SpsPlan>().unwrap();
+            let trace = String::from_utf8(observed.stderr).unwrap();
+            let events = trace
+                .lines()
+                .filter_map(|line| {
+                    let (event, _) = line.split_once(" (invocation 1)")?;
+                    Some(event.to_owned())
+                })
+                .collect::<Vec<_>>();
+            let expected = plan
+                .passes()
+                .iter()
+                .enumerate()
+                .flat_map(|(i, pass)| {
+                    let location = format!("SPS {pass}[{}]", i + 1);
+                    [format!("before {location}"), format!("after {location}")]
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(events, expected, "{trace}");
+            if selection == "none" {
+                assert!(trace.is_empty());
+            } else {
+                assert!(trace.lines().count() > events.len(), "missing IR dumps");
+            }
+        }
+    }
 }
 
 #[test]

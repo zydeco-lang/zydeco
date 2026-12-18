@@ -58,6 +58,20 @@ impl SpsPass {
     }
 }
 
+impl CompilerPass<FragmentProgram> for SpsPass {
+    type Output = FragmentProgram;
+    type Error = Infallible;
+
+    fn run(&mut self, input: FragmentProgram) -> Result<Self::Output, Self::Error> {
+        match self {
+            | Self::Normalize => Normalizer.run(input),
+            | Self::Localize => Localizer.run(input),
+            | Self::Specialize => Specializer.run(input),
+            | Self::Contify => Contifier.run(input),
+        }
+    }
+}
+
 impl fmt::Display for SpsPass {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -181,12 +195,7 @@ impl SpsPlan {
 
     /// Instantiate independent occurrences, preserving the selected order.
     pub fn instantiate(&self) -> PassSequence<'static, FragmentProgram, Infallible> {
-        self.passes().iter().fold(PassSequence::new(), |passes, pass| match pass {
-            | SpsPass::Normalize => passes.with_pass(Normalizer),
-            | SpsPass::Localize => passes.with_pass(Localizer),
-            | SpsPass::Specialize => passes.with_pass(Specializer),
-            | SpsPass::Contify => passes.with_pass(Contifier),
-        })
+        self.passes().iter().copied().fold(PassSequence::new(), PassSequence::with_pass)
     }
 
     /// Share a borrowed observer among this plan's distinct pass occurrences.
@@ -197,18 +206,12 @@ impl SpsPlan {
         O: PassObserver<FragmentProgram, FragmentProgram, Infallible>,
     {
         let observer = Rc::new(RefCell::new(observer));
-        self.passes().iter().enumerate().fold(PassSequence::new(), |passes, (index, pass)| {
-            match pass {
-                | SpsPass::Normalize => passes
-                    .with_pass(Normalizer.with_observer(pass.location(index), observer.clone())),
-                | SpsPass::Localize => passes
-                    .with_pass(Localizer.with_observer(pass.location(index), observer.clone())),
-                | SpsPass::Specialize => passes
-                    .with_pass(Specializer.with_observer(pass.location(index), observer.clone())),
-                | SpsPass::Contify => passes
-                    .with_pass(Contifier.with_observer(pass.location(index), observer.clone())),
-            }
-        })
+        self.passes().iter().copied().enumerate().fold(
+            PassSequence::new(),
+            |passes, (index, pass)| {
+                passes.with_pass(pass.with_observer(pass.location(index), observer.clone()))
+            },
+        )
     }
 }
 

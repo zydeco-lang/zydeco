@@ -11,7 +11,7 @@ Remove resolved entries once their repair and durable rationale have reached the
 - [Compiler boundaries](compiler-boundaries.md): product inference, computation-witness diagnostics,
   higher-order value-function inference, source-load error locations, monadic closure validation,
   partial-annotation scope during formatting, package-introduction payload annotations,
-  an unused non-query `Tycker` source lifecycle, and duplicated High-SPS schedules, traversals, and helpers.
+  an unused non-query `Tycker` source lifecycle, and duplicated High-SPS traversals and helpers.
 - [Tooling boundaries](tooling-boundaries.md): installed-binary standard-library resolution through the build checkout.
 
 ## Work that needs a new baseline

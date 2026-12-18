@@ -269,18 +269,14 @@ impl BackendProgram {
     ) -> Result<Self, CompileError> {
         let SpsSelection { scheme, plan } = selection;
         let lower_sps = |program: FragmentProgram| {
-            let mut pipeline = SpsLowPipeline;
             if inspection.enabled() {
                 let mut observer = SpsObserver { inspection, output: std::io::stderr().lock() };
-                pipeline
+                SpsLowPipeline
                     .with_optimizations(plan.instantiate_observed(&mut observer))
                     .run(program)
                     .map_err(CompileError::SpsPass)
             } else {
-                Ok(match plan {
-                    | SpsPlan::Default => pipeline.run_infallible(program),
-                    | _ => pipeline.with_optimizations(plan.instantiate()).run_infallible(program),
-                })
+                Ok(SpsLowPipeline.with_optimizations(plan.instantiate()).run_infallible(program))
             }
         };
         let sps_low = pipeline![

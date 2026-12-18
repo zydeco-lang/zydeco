@@ -143,11 +143,11 @@ Panics remain compiler bugs and are not converted into ordinary pass errors.
 optional transformations, and closure conversion as a sequence.
 Its `with_optimizations` method accepts any pass preserving `FragmentProgram`,
 including `Identity`, a custom Rust pass, or a nested sequence.
-The selected stage runs between the required SPS checks and before closure conversion.
-The default runs a six-pass sequence—`normalize`, `localize`, `specialize`, `contify`, `normalize`,
-`localize`—so initial reductions and localization expose coinductive stream specialization and join-point contification,
-and a second normalization and localization round folds the resulting local procedures;
-an empty selection still runs the checks and closure conversion.
+With debug assertions enabled, the pipeline checks root closure before and after the selected stage.
+In the default plan, the first normalization and localization round exposes stream specialization
+and join-point contification.
+The second round simplifies the resulting procedures.
+Every selection, including `none`, ends with closure conversion.
 [SPS](sps.md) defines the representation and normalization rules.
 
 [`SpsPlan`](../../../../lang/stackir/src/passes.rs) describes built-in selection.
@@ -163,12 +163,11 @@ that lowering uses; its `explain` names the scheme and expands the plan's option
 with their required checking and conversion boundaries.
 Rust callers can provide arbitrary `CompilerPass` implementations without joining the built-in catalog.
 
-The command compiler owns the selection and instantiates its passes after checked arenas are available.
-An observed plan shares a borrowed observer among distinct occurrences;
-each compilation creates fresh invocation counts and temporary pass state.
+`SpsPlan::passes` supplies the same ordered sequence to `SpsLowPipeline`, the command compiler, and `explain`.
+Each occurrence runs through `SpsPass`. Inspection wraps each occurrence with a shared borrowed observer,
+giving repeated passes distinct positions and invocation counts.
 The SPS observer verifies lexical ownership, the placement rule of the program's scheme,
 and root closure using borrowed phase data.
-The unobserved default retains static composition.
 `BackendProgram` records the selection that produced its frozen `SpsLowProgram` input together
 with the configured [`RepresentationStrategy`](representation-and-scalar-regions.md#policy-selection).
 Selecting another SPS plan or scheme requires a new lowering result,

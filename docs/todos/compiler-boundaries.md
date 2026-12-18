@@ -196,15 +196,13 @@ After a judgment failure the query preserves static facts, while `run_source` re
   or consolidating their orchestration with the query.
   Retain the rejected outcome and its facts.
 
-## Duplicated High-SPS pipeline schedule, traversals, and drifted helpers
+## Duplicated High-SPS traversals and helpers
 
 Observed at `52633062` on 2026-12-18. [AGENTS.local.md](../../AGENTS.local.md#compiler-work)
 and [C2](../references/compiler/src/compiler-data.md#choosing-and-composing-traversals)
 require reusing shared traversals across compiler passes.
-High-SPS currently duplicates both orchestration and traversal plumbing:
+The remaining duplication concerns how the passes visit and classify syntax.
 
-- [`SpsLowPipeline::run`](../../lang/stackir/src/pipeline.rs) (`30-40`) hardcodes the six-pass default
-  sequence separately from [`SpsPlan::Default`](../../lang/stackir/src/passes.rs) (`169-176`).
 - Six separate hand-written mutable child-dispatch tables exist
   across [`high/copy.rs`](../../lang/stackir/src/high/copy.rs),
   [`high/localize/branch_joins.rs`](../../lang/stackir/src/high/localize/branch_joins.rs),
@@ -219,5 +217,5 @@ High-SPS currently duplicates both orchestration and traversal plumbing:
 - Scheme coverage across passes is asymmetric: `Specializer` and `Contifier` return early under `SpsScheme::Full`,
   while `localize::branch_joins` returns early under `SpsScheme::Duplicating`.
 
-- [ ] Deduplicate the default pass list, shared predicate/case-of-join helpers,
-  and mutable High-SPS child traversal.
+- [ ] Share predicate and case-of-join helpers where their preconditions agree.
+- [ ] Consolidate mutable High-SPS child traversal while preserving each transformation's stack rules.
