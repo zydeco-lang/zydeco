@@ -147,16 +147,6 @@ fn match_case_of_join<'a>(
     Some(CaseOfJoin { leading_procs, arms })
 }
 
-fn stack_contains_ambient(arena: &SpsInnerArena, mut stack: StackId) -> bool {
-    loop {
-        match &arena.stacks[&stack] {
-            | Stack::Var(_) => return true,
-            | Stack::Arg(Cons(_, rest)) | Stack::Tag(Cons(_, rest)) => stack = *rest,
-            | Stack::Ext(StackExt::Kont(_)) => return false,
-        }
-    }
-}
-
 // ============================================================================
 // Tail-Recursive LetProc Called With Trailing Kont
 // ============================================================================
@@ -173,8 +163,6 @@ struct TailRecProc {
     prefix: CallPrefix,
     body: CompuId,
     external_calls: usize,
-    all_ctor_tags: Option<Vec<usize>>,
-    all_discardable: bool,
 }
 
 fn peel_let_arg_arity(arena: &SpsInnerArena, mut body: CompuId) -> (usize, CompuId) {
@@ -259,192 +247,161 @@ fn collect_tail_rec_candidates(
     let total_calls = count_reachable_proc_calls(arena, root);
 
     let mut out = HashMap::new();
+    let mut seen = HashSet::new();
     for (id, compu) in arena.compus.iter() {
-        let Computation::Ext(CompuExt::LetProc(LetProc {
-            procedure, recursive: true, body, ..
-        })) = *compu
+        let Computation::Ext(CompuExt::LetProc(LetProc { procedure, recursive, body, .. })) =
+            *compu
         else {
             continue;
         };
-        let Some(info) = validate_tail_rec(arena, id, procedure, body, &variables, &total_calls)
-        else {
+        if variables.free_variables(id.into()).is_none() {
             continue;
-        };
-        out.insert(procedure, info);
+        }
+        // Duplicated arms can reuse a DefId. A proof for one binding cannot justify
+        // rewriting calls to another binding with a different set of exits.
+        if !seen.insert(procedure) {
+            out.remove(&procedure);
+            continue;
+        }
+        if !recursive {
+            continue;
+        }
+        let Some(exits) = TailRecBody::analyze(arena, procedure, body) else { continue };
+        let external_calls =
+            total_calls.get(&procedure).copied().unwrap_or(0).saturating_sub(exits.self_calls);
+        let small_closed_loop = exits.compu_count <= MAX_CLONE_COMPU_NODES
+            && variables
+                .free_variables(body.into())
+                .is_some_and(|free| free.iter().all(|&def| def == procedure));
+        if external_calls == 1 || ((2..=4).contains(&external_calls) && small_closed_loop) {
+            out.insert(
+                procedure,
+                TailRecProc { procedure, prefix: exits.prefix, body, external_calls },
+            );
+        }
     }
     out
 }
 
-fn validate_tail_rec(
-    arena: &SpsInnerArena, _letproc_id: CompuId, procedure: DefId, body: CompuId,
-    variables: &Variables, total_calls: &HashMap<DefId, usize>,
-) -> Option<TailRecProc> {
-    let (arity, core) = peel_let_arg_arity(arena, body);
-    let (prefix, mut work) = if arity > 0 {
-        (CallPrefix::Plain(arity), vec![core])
-    } else if let Computation::CoCase(SCoMatch { scrut, arms }) = &arena.compus[&core]
-        && matches!(arena.stacks[scrut], Stack::Var(StackVar))
-        && !arms.is_empty()
-    {
-        let mut arm_map = HashMap::with_capacity(arms.len());
-        let mut roots = Vec::with_capacity(arms.len());
-        for CoMatcher { dtor: Cons(dtor, StackVar), tail } in arms {
-            if let std::collections::hash_map::Entry::Vacant(entry) = arm_map.entry(dtor.idx) {
-                let (arm_arity, arm_core) = peel_let_arg_arity(arena, *tail);
-                entry.insert(arm_arity);
-                roots.push(arm_core);
-            }
-        }
-        (CallPrefix::CoCase(arm_map), roots)
-    } else {
-        return None;
-    };
-
-    let mut self_calls = 0usize;
-    let mut compu_count = 0usize;
-    let mut has_extern_or_other_call = false;
-    let mut returns = Vec::new();
-    let mut inner_procs: HashMap<DefId, (usize, usize)> = HashMap::new();
-
-    while let Some(cid) = work.pop() {
-        compu_count += 1;
-        match &arena.compus[&cid] {
-            | Computation::Ext(CompuExt::LetProc(LetProc {
-                procedure: inner_p,
-                body: inner_body,
-                tail: inner_tail,
-                ..
-            })) => {
-                if *inner_p == procedure || inner_procs.contains_key(inner_p) {
-                    return None;
-                }
-                let (inner_arity, inner_core) = peel_let_arg_arity(arena, *inner_body);
-                inner_procs.insert(*inner_p, (inner_arity, 0));
-                work.push(*inner_tail);
-                work.push(inner_core);
-            }
-            | Computation::Ext(CompuExt::CallProc(CallProc { procedure: target, stack })) => {
-                if *target == procedure {
-                    let (_, _, tail_stack) = match_prefix_stack(arena, *stack, &prefix)?;
-                    if !matches!(arena.stacks[&tail_stack], Stack::Var(StackVar)) {
-                        return None;
-                    }
-                    self_calls += 1;
-                } else if let Some((inner_arity, seen)) = inner_procs.get_mut(target) {
-                    let mut cur = *stack;
-                    for _ in 0..*inner_arity {
-                        let Stack::Arg(Cons(_, rest)) = arena.stacks[&cur] else {
-                            return None;
-                        };
-                        cur = rest;
-                    }
-                    if !matches!(arena.stacks[&cur], Stack::Var(StackVar)) {
-                        return None;
-                    }
-                    *seen += 1;
-                } else {
-                    has_extern_or_other_call = true;
-                    if stack_contains_ambient(arena, *stack) {
-                        return None;
-                    }
-                }
-            }
-            | Computation::Ext(CompuExt::Ret(SReturn { stack, value })) => {
-                if matches!(arena.stacks[stack], Stack::Var(StackVar)) {
-                    returns.push(*value);
-                } else if stack_contains_ambient(arena, *stack) {
-                    return None;
-                }
-            }
-            | Computation::LetValue(Let { tail, .. })
-            | Computation::ProductMatch(SProductMatch { body: tail, .. })
-            | Computation::Memory(
-                MemoryStep::Load { next: tail, .. } | MemoryStep::Store { next: tail, .. },
-            ) => work.push(*tail),
-            | Computation::LetStack(Let { bindee, tail, .. }) => {
-                if matches!(arena.stacks[bindee], Stack::Var(StackVar)) {
-                    work.push(*tail);
-                } else {
-                    return None;
-                }
-            }
-            | Computation::Compare(CompareBranch { when_true, when_false, .. }) => {
-                work.push(*when_false);
-                work.push(*when_true);
-            }
-            | Computation::CoprodMatch(SCoprodMatch { arms, .. }) => {
-                work.extend(arms.iter().map(|arm| arm.tail));
-            }
-            | Computation::ExternCall(_) => {
-                return None;
-            }
-            | _ => return None,
-        }
-    }
-
-    if returns.is_empty() {
-        return None;
-    }
-
-    // Ensure `procedure` and any inner helper procedures do not also appear inside closures/konts.
-    let body_total_self = count_proc_calls_anywhere(arena, body, procedure);
-    if body_total_self != self_calls {
-        return None;
-    }
-    if inner_procs
-        .iter()
-        .any(|(&inner_p, &(_, seen))| count_proc_calls_anywhere(arena, body, inner_p) != seen)
-    {
-        return None;
-    }
-
-    let external_calls =
-        total_calls.get(&procedure).copied().unwrap_or(0).saturating_sub(self_calls);
-    if external_calls == 0 {
-        return None;
-    }
-    let is_value_closed = variables
-        .free_variables(body.into())
-        .is_none_or(|free| free.iter().all(|&def| def == procedure));
-    let eligible = external_calls == 1
-        || (external_calls <= 4
-            && is_value_closed
-            && compu_count <= MAX_CLONE_COMPU_NODES
-            && !has_extern_or_other_call);
-    if !eligible {
-        return None;
-    }
-
-    let all_ctor_tags = returns
-        .iter()
-        .map(|&v| match &arena.values[&v] {
-            | Value::Ctor(Ctor(c, _)) => Some(c.idx),
-            | _ => None,
-        })
-        .collect::<Option<Vec<usize>>>();
-    let all_discardable = returns.iter().all(|&v| is_discardable(arena, v));
-
-    Some(TailRecProc { procedure, prefix, body, external_calls, all_ctor_tags, all_discardable })
+/// Every returning path must reach a direct return that the join rewrite can redirect.
+/// A nested `Kont` saves the ambient stack, so even a call or return ending in `Kont`
+/// can still resume the caller. Follow only tail transfers to this loop or its checked helpers.
+struct TailRecBody {
+    prefix: CallPrefix,
+    self_calls: usize,
+    compu_count: usize,
+    returns: Vec<(CompuId, ValueId)>,
 }
 
-fn count_proc_calls_anywhere(arena: &SpsInnerArena, root: CompuId, target: DefId) -> usize {
-    let mut count = 0usize;
-    let mut work: Vec<EntityId> = vec![root.into()];
-    while let Some(entity) = work.pop() {
-        if let EntityId::Computation(cid) = entity
-            && let Computation::Ext(CompuExt::CallProc(CallProc { procedure, .. })) =
-                arena.compus[&cid]
-            && procedure == target
+impl TailRecBody {
+    fn analyze(arena: &SpsInnerArena, procedure: DefId, body: CompuId) -> Option<Self> {
+        let (arity, core) = peel_let_arg_arity(arena, body);
+        let (prefix, mut work) = if arity > 0 {
+            (CallPrefix::Plain(arity), vec![core])
+        } else if let Computation::CoCase(SCoMatch { scrut, arms }) = &arena.compus[&core]
+            && matches!(arena.stacks[scrut], Stack::Var(StackVar))
+            && !arms.is_empty()
         {
-            count += 1;
+            let mut arm_map = HashMap::with_capacity(arms.len());
+            let mut roots = Vec::with_capacity(arms.len());
+            for CoMatcher { dtor: Cons(dtor, StackVar), tail } in arms {
+                let (arm_arity, arm_core) = peel_let_arg_arity(arena, *tail);
+                if arm_map.insert(dtor.idx, arm_arity).is_some() {
+                    return None;
+                }
+                roots.push(arm_core);
+            }
+            (CallPrefix::CoCase(arm_map), roots)
+        } else {
+            return None;
+        };
+
+        let mut self_calls = 0usize;
+        let mut compu_count = 0usize;
+        let mut returns = Vec::new();
+        let mut inner_procs: HashMap<DefId, (usize, usize)> = HashMap::new();
+
+        while let Some(cid) = work.pop() {
+            compu_count += 1;
+            match &arena.compus[&cid] {
+                | Computation::Ext(CompuExt::LetProc(LetProc {
+                    procedure: inner_p,
+                    body: inner_body,
+                    tail: inner_tail,
+                    ..
+                })) => {
+                    if *inner_p == procedure || inner_procs.contains_key(inner_p) {
+                        return None;
+                    }
+                    let (inner_arity, inner_core) = peel_let_arg_arity(arena, *inner_body);
+                    inner_procs.insert(*inner_p, (inner_arity, 0));
+                    work.push(*inner_tail);
+                    work.push(inner_core);
+                }
+                | Computation::Ext(CompuExt::CallProc(CallProc { procedure: target, stack })) => {
+                    if *target == procedure {
+                        let (_, _, tail_stack) = match_prefix_stack(arena, *stack, &prefix)?;
+                        if !matches!(arena.stacks[&tail_stack], Stack::Var(StackVar)) {
+                            return None;
+                        }
+                        self_calls += 1;
+                    } else if let Some((inner_arity, seen)) = inner_procs.get_mut(target) {
+                        let mut cur = *stack;
+                        for _ in 0..*inner_arity {
+                            let Stack::Arg(Cons(_, rest)) = arena.stacks[&cur] else {
+                                return None;
+                            };
+                            cur = rest;
+                        }
+                        if !matches!(arena.stacks[&cur], Stack::Var(StackVar)) {
+                            return None;
+                        }
+                        *seen += 1;
+                    } else {
+                        return None;
+                    }
+                }
+                | Computation::Ext(CompuExt::Ret(SReturn { stack, value }))
+                    if matches!(arena.stacks[stack], Stack::Var(StackVar)) =>
+                {
+                    returns.push((cid, *value));
+                }
+                | Computation::LetValue(Let { tail, .. })
+                | Computation::ProductMatch(SProductMatch { body: tail, .. })
+                | Computation::Memory(
+                    MemoryStep::Load { next: tail, .. } | MemoryStep::Store { next: tail, .. },
+                ) => work.push(*tail),
+                | Computation::LetStack(Let { bindee, tail, .. })
+                    if matches!(arena.stacks[bindee], Stack::Var(StackVar)) =>
+                {
+                    work.push(*tail);
+                }
+                | Computation::Compare(CompareBranch { when_true, when_false, .. }) => {
+                    work.push(*when_false);
+                    work.push(*when_true);
+                }
+                | Computation::CoprodMatch(SCoprodMatch { arms, .. }) => {
+                    work.extend(arms.iter().map(|arm| arm.tail));
+                }
+                | _ => return None,
+            }
         }
-        let node = entity.node(arena);
-        for pos in 0.. {
-            let Some((child, _)) = node.child(pos) else { break };
-            work.push(child);
+
+        if returns.is_empty() {
+            return None;
         }
+
+        // Ensure `procedure` and any inner helper procedures do not also appear inside closures/konts.
+        let calls = count_reachable_proc_calls(arena, body);
+        if calls.get(&procedure).copied().unwrap_or(0) != self_calls
+            || inner_procs
+                .iter()
+                .any(|(helper, &(_, seen))| calls.get(helper).copied().unwrap_or(0) != seen)
+        {
+            return None;
+        }
+        Some(Self { prefix, self_calls, compu_count, returns })
     }
-    count
 }
 
 enum RecNode {
@@ -552,31 +509,48 @@ impl RecContifyFolder<'_> {
         else {
             return None;
         };
-        if cand.external_calls > 1 {
-            if self.clones_remaining == 0 {
-                return None;
-            }
-            self.clones_remaining -= 1;
+        if cand.external_calls > 1 && self.clones_remaining == 0 {
+            return None;
         }
 
         let base_name = self.arena.admin.def_name(&cand.procedure);
         let p_local =
             self.arena.admin.alloc_def(VarName::new(format!("{}_local", base_name.as_str())));
 
-        // Try Case-of-Join when every return in `cand` is a matching constructor.
+        // Nested bodies have already been visited. Check the fresh copy with the same
+        // exit rules as the candidate and use exactly those returns for both rewrites.
+        let cloned_body =
+            self.arena.freshen_compu(cand.body, &HashMap::from([(cand.procedure, p_local)]));
+        let exits = TailRecBody::analyze(&self.arena.inner, p_local, cloned_body)?;
+        if cand.external_calls > 1 {
+            self.clones_remaining -= 1;
+        }
+
+        let mut call_stack = StackVar.build(self.arena, None);
+        for &arg in args.iter().rev() {
+            call_stack = Cons(arg, call_stack).build(self.arena, None);
+        }
+        if let Some(dtor) = entry_dtor {
+            call_stack = Cons(dtor, call_stack).build(self.arena, None);
+        }
+        let entry_call = CallProc { procedure: p_local, stack: call_stack }.build(self.arena, None);
+        let local_lp = LetProc {
+            procedure: p_local,
+            recursive: true,
+            stack: StackVar,
+            body: cloned_body,
+            tail: entry_call,
+        }
+        .build(self.arena, None);
+
         if let Some(wrapped) =
-            self.try_contify_case_of_join(cand, p_local, &entry_dtor, &args, kont_pat, kont_body)
+            self.try_contify_case_of_join(local_lp, &exits.returns, kont_pat, kont_body)
         {
             return Some(wrapped);
         }
 
-        // General Transform B: hoist `join` procedure around `p_local`.
-        let mut subst = HashMap::new();
-        subst.insert(cand.procedure, p_local);
-        let cloned_body = self.arena.freshen_compu(cand.body, &subst);
-        let returns =
-            collect_pure_ambient_returns_ignoring_self(&self.arena.inner, cloned_body, p_local);
-        let zero_arg = kont_pat.vars(&self.arena.inner).0.is_empty() && cand.all_discardable;
+        let zero_arg = kont_pat.vars(&self.arena.inner).0.is_empty()
+            && exits.returns.iter().all(|&(_, value)| is_discardable(&self.arena.inner, value));
         let join_proc = self.arena.admin.alloc_def(VarName::new("join"));
         let join_proto = if zero_arg {
             None
@@ -595,7 +569,7 @@ impl RecContifyFolder<'_> {
             Let { binder: Cons(kont_pat, StackVar), bindee: s, tail: kont_body }
                 .build(self.arena, None)
         };
-        for (ret_id, val) in returns {
+        for (ret_id, val) in exits.returns {
             let s = StackVar.build(self.arena, None);
             let call_stack = if zero_arg { s } else { Cons(val, s).build(self.arena, None) };
             self.arena.inner.compus.replace_existing(
@@ -603,22 +577,6 @@ impl RecContifyFolder<'_> {
                 CallProc { procedure: join_proc, stack: call_stack }.into(),
             );
         }
-        let mut call_stack = StackVar.build(self.arena, None);
-        for &arg in args.iter().rev() {
-            call_stack = Cons(arg, call_stack).build(self.arena, None);
-        }
-        if let Some(dtor) = entry_dtor {
-            call_stack = Cons(dtor, call_stack).build(self.arena, None);
-        }
-        let entry_call = CallProc { procedure: p_local, stack: call_stack }.build(self.arena, None);
-        let local_lp = LetProc {
-            procedure: p_local,
-            recursive: true,
-            stack: StackVar,
-            body: cloned_body,
-            tail: entry_call,
-        }
-        .build(self.arena, None);
         let wrapped = LetProc {
             procedure: join_proc,
             recursive: false,
@@ -634,10 +592,9 @@ impl RecContifyFolder<'_> {
     }
 
     fn try_contify_case_of_join(
-        &mut self, cand: &TailRecProc, p_local: DefId, entry_dtor: &Option<DtorIdx>,
-        args: &[ValueId], kont_pat: VPatId, kont_body: CompuId,
+        &mut self, mut wrapped: CompuId, returns: &[(CompuId, ValueId)], kont_pat: VPatId,
+        kont_body: CompuId,
     ) -> Option<CompuId> {
-        let tags = cand.all_ctor_tags.as_ref()?;
         let coj = match_case_of_join(&self.arena.inner, kont_pat, kont_body)?;
         let leading_procs = coj.leading_procs;
         let kont_arms: Vec<(CtorIdx, VPatId, CompuId, bool)> = coj
@@ -653,14 +610,6 @@ impl RecContifyFolder<'_> {
                 (ctor, pay_pat, arm.tail, zero_arg)
             })
             .collect();
-        if !tags.iter().all(|&tag| kont_arms.iter().any(|(c, _, _, _)| c.idx == tag)) {
-            return None;
-        }
-        let mut subst = HashMap::new();
-        subst.insert(cand.procedure, p_local);
-        let cloned_body = self.arena.freshen_compu(cand.body, &subst);
-        let returns =
-            collect_pure_ambient_returns_ignoring_self(&self.arena.inner, cloned_body, p_local);
         let payload_ok = returns.iter().all(|&(_, val)| {
             let Value::Ctor(Ctor(c, pay)) = &self.arena.inner.values[&val] else {
                 return false;
@@ -693,7 +642,7 @@ impl RecContifyFolder<'_> {
                 };
             arm_procs.push((proc_def, body, *zero_arg, proto));
         }
-        for (ret_id, val) in returns {
+        for &(ret_id, val) in returns {
             let Value::Ctor(Ctor(c, pay)) = self.arena.inner.values[&val].clone() else {
                 unreachable!()
             };
@@ -706,22 +655,6 @@ impl RecContifyFolder<'_> {
                 CallProc { procedure: *proc_def, stack: call_stack }.into(),
             );
         }
-        let mut call_stack = StackVar.build(self.arena, None);
-        for &arg in args.iter().rev() {
-            call_stack = Cons(arg, call_stack).build(self.arena, None);
-        }
-        if let Some(dtor) = entry_dtor.clone() {
-            call_stack = Cons(dtor, call_stack).build(self.arena, None);
-        }
-        let entry_call = CallProc { procedure: p_local, stack: call_stack }.build(self.arena, None);
-        let mut wrapped = LetProc {
-            procedure: p_local,
-            recursive: true,
-            stack: StackVar,
-            body: cloned_body,
-            tail: entry_call,
-        }
-        .build(self.arena, None);
         for (proc_def, body, _, proto) in arm_procs.into_iter().rev() {
             wrapped = LetProc {
                 procedure: proc_def,
@@ -747,53 +680,6 @@ impl RecContifyFolder<'_> {
         }
         Some(wrapped)
     }
-}
-
-fn collect_pure_ambient_returns_ignoring_self(
-    arena: &SpsInnerArena, core: CompuId, self_proc: DefId,
-) -> Vec<(CompuId, ValueId)> {
-    let mut returns = Vec::new();
-    let mut work = vec![core];
-    while let Some(id) = work.pop() {
-        match &arena.compus[&id] {
-            | Computation::Ext(CompuExt::Ret(SReturn { stack, value }))
-                if matches!(arena.stacks[stack], Stack::Var(StackVar)) =>
-            {
-                returns.push((id, *value));
-            }
-            | Computation::Ext(CompuExt::CallProc(CallProc { procedure, .. }))
-                if *procedure == self_proc => {}
-            | Computation::LetValue(Let { tail, .. })
-            | Computation::ProductMatch(SProductMatch { body: tail, .. })
-            | Computation::Memory(
-                MemoryStep::Load { next: tail, .. } | MemoryStep::Store { next: tail, .. },
-            ) => work.push(*tail),
-            | Computation::LetArg(Let { bindee, tail, .. })
-            | Computation::LetStack(Let { bindee, tail, .. })
-                if matches!(arena.stacks[bindee], Stack::Var(StackVar)) =>
-            {
-                work.push(*tail);
-            }
-            | Computation::Compare(CompareBranch { when_true, when_false, .. }) => {
-                work.push(*when_false);
-                work.push(*when_true);
-            }
-            | Computation::CoprodMatch(SCoprodMatch { arms, .. }) => {
-                work.extend(arms.iter().map(|arm| arm.tail));
-            }
-            | Computation::CoCase(SCoMatch { scrut, arms })
-                if matches!(arena.stacks[scrut], Stack::Var(StackVar)) =>
-            {
-                work.extend(arms.iter().map(|arm| arm.tail));
-            }
-            | Computation::Ext(CompuExt::LetProc(LetProc { body, tail, .. })) => {
-                work.push(*tail);
-                work.push(*body);
-            }
-            | _ => {}
-        }
-    }
-    returns
 }
 
 fn rec_child(node: &RecNode, position: usize) -> Option<EntityId> {
@@ -1092,6 +978,50 @@ mod tests {
                 if call.procedure == step && call.stack == stack),
             "the caller must still supply its continuation"
         );
+    }
+
+    #[test]
+    fn copied_bindings_cannot_share_a_proof_about_their_exits() {
+        let mut arena = SpsArena::default();
+        let procedure = arena.admin.fresh_def();
+        // Two dup arms can share a DefId while only one has a direct return.
+        let mut arm = |direct: bool| {
+            let ambient = StackVar.build(&mut arena, None);
+            let unit = Triv.build(&mut arena, None);
+            let ret = SReturn { stack: ambient, value: unit }.build(&mut arena, None);
+            let exit = if direct {
+                ret
+            } else {
+                let binder = Triv.build(&mut arena, None);
+                let stack = Kont { binder, body: ret }.build(&mut arena, None);
+                let value = Triv.build(&mut arena, None);
+                SReturn { stack, value }.build(&mut arena, None)
+            };
+            let pat: VPatId = Triv.build(&mut arena, None);
+            let bindee = StackVar.build(&mut arena, None);
+            let body =
+                Let { binder: Cons(pat, StackVar), bindee, tail: exit }.build(&mut arena, None);
+            let ambient = StackVar.build(&mut arena, None);
+            let unit: ValueId = Triv.build(&mut arena, None);
+            let stack = Cons(unit, ambient).build(&mut arena, None);
+            let tail = CallProc { procedure, stack }.build(&mut arena, None);
+            LetProc { procedure, recursive: true, stack: StackVar, body, tail }
+                .build(&mut arena, None)
+        };
+        let when_true = arm(true);
+        let when_false = arm(false);
+        let operands =
+            [0, 1].map(|n| Literal::Integer(IntegerLiteral::Int(n)).build(&mut arena, None));
+        let root = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+            operands,
+            when_true,
+            when_false,
+        }
+        .build(&mut arena, None);
+        // The second binding matters only when it is reachable.
+        assert!(collect_tail_rec_candidates(&arena.inner, when_true).contains_key(&procedure));
+        assert!(!collect_tail_rec_candidates(&arena.inner, root).contains_key(&procedure));
     }
 
     #[test]

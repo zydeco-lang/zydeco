@@ -11,11 +11,11 @@ Keep specialized loops and physical layout policies as separate comparisons.
 The [maintenance review](maintenance.md) identifies code that could go even if the paper changed direction.
 These are recommendations for experiments and cleanup, with no change to defaults.
 
-Two findings affect what we can claim today.
+Two findings limit the conclusions at the measured revision.
 The compiler already translates CBV into CBPV during checking, so it supplies only one side of the proposed comparison.
-Also, the default `contify` pass changes a program’s output
-on both backends [in a new counterexample](#a-return-that-misses-its-caller).
-Exclude those results from performance comparisons until repaired.
+The default `contify` pass changed a program’s output
+on both backends [in the original run](#a-return-that-misses-its-caller).
+The regression now passes after a conservative fix.
 
 ## Where the routes must diverge
 
@@ -133,21 +133,28 @@ Omitting all pass, fragment, representation and inspection flags also reproduced
 | `normalize,localize,specialize,normalize,localize` | 2 / 4 | 2 / 4 |
 | `default` | **1 / 4** | 2 / 4 |
 
-The before/after dump locates the change in [contification](../../../lang/stackir/src/high/contify.rs).
-`stack_contains_ambient` stops at the inner `Kont`.
-`validate_tail_rec` admits this other procedure call in a loop with one external caller.
-`try_contify_call` removes the caller’s continuation and redirects direct ambient returns to a fresh join,
-but its return collector never enters the helper’s continuation.
-The `Done` arm reaches the join and the `Use` arm still returns `1` to its ambient stack.
+In the original dump `stack_contains_ambient` stopped at the inner `Kont`.
+`validate_tail_rec` admitted the helper call in a loop with a single external caller.
+`try_contify_call` removed the caller’s continuation and redirected direct ambient returns to a fresh join,
+but its return collector never entered the helper’s continuation.
+The `Done` arm reached the join and the `Use` arm still returned `1` to its ambient stack.
 [Continuation packaging](../../../lang/stackir/src/low/convert/fold.rs) preserves that residual stack.
 
 The [fragment suite](../../../lang/tests/tests/suite/sps_fragments.rs) runs 16 programs
 with `default`, `none` and `localize,normalize`.
 That last plan reverses the first two default passes.
 Its [harness](../../../lang/tests/src/lib.rs) checks exit status, and some programs check answers internally.
-An extra stdout assertion catches this case. Keep the suite and the structural verifier.
-[The repair task](../../todos/compiler-boundaries.md#recursive-exits-through-nested-continuations)
-records the missing condition.
+
+**After the fix.** [Contification](../../../lang/stackir/src/high/contify.rs) now requires direct ambient returns
+or tail transfers to the loop or checked local helpers.
+Both join rewrites use the exits found by the same analysis on the cloned body.
+The [stdout regression](../../../lang/tests/tests/suite/sps_fragments.rs) checks `2`
+and `4` before and after `contify` and under the default plan in every fragment.
+On rerunning the 42 probe rows, the interpreter, native and Wasm executions agreed on both inputs in every row.
+Only the four failing rows changed. Each now retains the fourth continuation package and prints `2 / 4`.
+The [recursive CBV control](../../../lib/tests/cbv/recursion.zy) still produces two `join_arm` procedures
+for `lastOpt` in `br` and `dup` immediately after the fourth pass.
+The tables above retain the original observations.
 
 ## Which passes earn a place?
 
@@ -207,8 +214,8 @@ With `none` there are no optional passes to dump.
 `passes` compares trimmed dump bodies without timing headers. `probes` counts printed sites,
 runs both inputs on each backend and collects [native telemetry](../../../runtime/clif.rs).
 The two entries in each pair follow the no-argument and `marker` runs.
-Four rows have `agreement=NO` at this revision.
-The script reports differences on stderr and continues to collect controls.
+The [archived table](probes.tsv) has four `agreement=NO` rows.
+The rerun had none. The script reports differences on stderr and continues to collect controls.
 Builds and processes must succeed.
 To inspect the [capture controls](capture.zy), read the three `work` bindings after `localize` as described
 in the [policy review](maintenance.md#capture-policy-check).
