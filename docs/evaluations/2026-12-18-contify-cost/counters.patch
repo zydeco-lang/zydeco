@@ -1,0 +1,87 @@
+--- a/lang/stackir/src/high/contify.rs
++++ b/lang/stackir/src/high/contify.rs
+@@ -537,4 +537,5 @@
+                 && let Some(rewritten) = self.try_contify_call(&cand, stack)
+             {
++                eprintln!("CONTIFY {}", self.arena.admin.def_name(&procedure).as_str());
+                 return rewritten;
+             }
+--- a/lang/cranelift/src/lower.rs
++++ b/lang/cranelift/src/lower.rs
+@@ -1221,6 +1221,8 @@
+     }
+-
++
+-    fn collect_stack_frames(&self, mut id: StackId) -> Result<Vec<StackFrame>, EmitError> {
++    fn collect_stack_frames(&mut self, mut id: StackId) -> Result<Vec<StackFrame>, EmitError> {
++        let mut first = None;
++        let mut heap_envs = 0;
+         let mut frames = Vec::new();
+         loop {
+             match &self.arena.inner.stacks[&id] {
+@@ -1247,10 +1249,34 @@
+                     code,
+                     residual,
+                 })) => {
++                    assert!(first.replace(frames.len()).is_none());
++                    let Stack::Arg(sps::Cons(env, rest)) = self.arena.inner.stacks[residual] else {
++                        panic!("expected continuation environment");
++                    };
++                    assert!(matches!(self.arena.inner.stacks[&rest], Stack::Var(_)));
++                    match self.arena.inner.values[&env] {
++                        | Value::VCons(_) if !self.plan.unboxing.continuation_values.contains(env) => {
++                            heap_envs += 1;
++                        }
++                        | Value::VCons(_) | Value::Triv(_) | Value::Var(_) => {}
++                        | _ => panic!("unexpected continuation environment"),
++                    }
+                     frames.push(StackFrame::Value(*code));
+                     id = *residual;
+                 }
+             }
+         }
++        if let Some(first) = first {
++            let base = std::mem::size_of::<zydeco_machine::clif::ClifVmCtxHeader>();
++            for (i, n) in [1, frames.len() - first, heap_envs].into_iter().enumerate() {
++                if n != 0 {
++                    let offset = (base + i * 8) as i32;
++                    let flags = MemFlagsData::trusted();
++                    let old = self.builder.ins().load(types::I64, flags, self.vmctx, offset);
++                    let next = self.builder.ins().iadd_imm_s(old, n as i64);
++                    self.builder.ins().store(flags, next, self.vmctx, offset);
++                }
++            }
++        }
+         Ok(frames)
+     }
+--- a/runtime/clif.rs
++++ b/runtime/clif.rs
+@@ -34,4 +34,5 @@
+ pub struct ClifRuntimeInstance {
+     pub header: ClifVmCtxHeader,
++    probe: [u64; 3],
+     heap: GenerationalHeap,
+     sps_storage: Box<[Word]>,
+@@ -66,3 +67,4 @@
+     fn new(guard: *const AtomicBool) -> Box<Self> {
++        assert_eq!(std::mem::offset_of!(Self, probe), std::mem::size_of::<ClifVmCtxHeader>());
+         let mut heap = GenerationalHeap::new();
+         let (alloc_ptr, alloc_limit) = heap.bump_bounds();
+@@ -79,4 +81,5 @@
+                 transfer: ClifHostTransfer::default(),
+             },
++            probe: [0; 3],
+             heap,
+             sps_storage,
+@@ -115,3 +118,4 @@
+         self.guard = ptr::null();
+         self.sps_grows = 0;
++        self.probe = [0; 3];
+         if self.sps_storage.len() > SHRINK_SPS_WORDS {
+@@ -126,5 +130,6 @@
+         let Some(path) = std::env::var_os(zydeco_abi::BENCH_METRICS_ENV) else {
+             return;
+         };
++        eprintln!("CONTINUATIONS {} {} {}", self.probe[0], self.probe[1], self.probe[2]);
+         unsafe { self.heap.sync_bump_ptr(self.header.alloc_ptr) };
+         let stats = self.heap.stats();

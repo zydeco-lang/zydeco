@@ -24,6 +24,7 @@ in [ideas](../ideas/README.md).
 | 2026-12-01 | [Cross-compiler and representation baseline benchmarks](2026-12-01-baseline-benchmarks/README.md) | Five-tier native/Wasm runtime comparisons against `ocamlopt`, `ghc`, `rustc`, and `cc`, representation policy ablations, GC/stack telemetry, and compiler phase latencies. |
 | 2026-12-16 | [Native performance optimization study](2026-12-16-native-performance/README.md) | Nine-suite comparison of generational nursery GC, inline-tuple constructors, flattened continuations, six-pass High-SPS specialization/contification, and raw-scalar Cranelift emission against `34afb763`, `rustc`, and `cc`. |
 | 2026-12-18 | [SPS compiler audit for a CBV comparison](2026-12-18-sps-compiler-audit/README.md) | Branch sharing, pass coverage, a nested-return counterexample and simplification candidates. |
+| 2026-12-18 | [Contification after the recursive exit fix](2026-12-18-contify-cost/README.md) | Paired runtime and allocation measurements across the nine workloads, with independent map controls. |
 
 Two earlier studies, the 2026-10-21 cleanup audit and the 2026-10-25 size analysis, were retired on 2026-11-05.
 The resulting six-phase architecture refactor has since landed

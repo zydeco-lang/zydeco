@@ -1,0 +1,3 @@
+source	sites	pushes	stack_words	heap_envs	allocated_bytes	collections	wasm_packages	wasm_bytes
+bench/suites/data-gc/avl-map/main.zy	14	588031	2327774	0	30689768	117	588031	32734928
+bench/suites/data-gc/persistent-map-churn/main.zy	16	3030072	13361771	0	148254696	565	3030072	179615880

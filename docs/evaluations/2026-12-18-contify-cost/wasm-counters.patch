@@ -1,0 +1,74 @@
+--- a/lang/wasm-sps/src/emit.rs
++++ b/lang/wasm-sps/src/emit.rs
+@@ -1186,8 +1186,16 @@
+                 | sps::Stack::Ext(sps::StackExt::ContinuationPackage(
+                     sps::ContinuationPackage { code, residual },
+                 )) => {
+-                    self.emit_value(code)?;
+-                    self.emit_stack(residual)?;
+-                    self.function.call(self.plan.pair_function());
++                    // Bracket only the package and its capture environment.
++                    // Both sentinel sizes exceed the Wasm32 address space in bytes.
++                    self.function.instruction(&WasmInstruction::I32Const(-1));
++                    self.function.call(self.plan.alloc_function());
++                    self.function.instruction(&WasmInstruction::Drop);
++                    self.emit_value(code)?;
++                    self.emit_stack(residual)?;
++                    self.function.call(self.plan.pair_function());
++                    self.function.instruction(&WasmInstruction::I32Const(-2));
++                    self.function.call(self.plan.alloc_function());
++                    self.function.instruction(&WasmInstruction::Drop);
+                 }
+             }
+--- a/lang/host/src/wasm.rs
++++ b/lang/host/src/wasm.rs
+@@ -95,4 +95,7 @@
+ struct WasmHostState {
++    in_package: bool,
++    packages: u64,
++    package_bytes: u64,
+     arena: WasmArena,
+     io: HostIoRuntime,
+     retained: RetainedMemory,
+@@ -104,4 +107,7 @@
+     fn new() -> Self {
+         Self {
++            in_package: false,
++            packages: 0,
++            package_bytes: 0,
+             arena: WasmArena::new(),
+             io: HostIoRuntime::new(),
+@@ -308,5 +314,23 @@
+ #[unsafe(no_mangle)]
+ pub extern "C" fn zydeco_wasm_alloc(words: u32) -> u32 {
+-    let bytes = (words as usize).checked_mul(ARENA_ALIGNMENT).expect("allocation size overflow");
+-    state().arena.alloc(bytes) as usize as u32
++    let host = state();
++    match words as i32 {
++        -1 => {
++            assert!(!host.in_package);
++            host.in_package = true;
++            host.packages += 1;
++            return 0;
++        }
++        -2 => {
++            assert!(host.in_package);
++            host.in_package = false;
++            return 0;
++        }
++        _ => {}
++    }
++    let bytes = (words as usize).checked_mul(ARENA_ALIGNMENT).expect("allocation size overflow");
++    if host.in_package {
++        host.package_bytes += bytes as u64;
++    }
++    host.arena.alloc(bytes) as usize as u32
+ }
+@@ -321,4 +345,7 @@
+ #[unsafe(no_mangle)]
+ pub extern "C" fn zydeco_exit(code: u64) -> *const WasmHostTransfer {
++    let host = state();
++    assert!(!host.in_package);
++    let _ = writeln!(io::stderr().lock(), "WASM_KONTS {} {}", host.packages, host.package_bytes);
+     std::process::exit(decode_signed(code) as i32);
+ }

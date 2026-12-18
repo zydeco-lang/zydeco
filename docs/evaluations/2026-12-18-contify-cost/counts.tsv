@@ -1,0 +1,217 @@
+source	fragment	rev	hits	procedures	sites	scale	pushes	stack_words	heap_envs	allocated_bytes	collections	sps_grows
+bench/suites/control-codata/codata-pipeline/codata.zy	br	40d83f65	1	fold_sum_spec	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	br	40d83f65	1	fold_sum_spec	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	br	40d83f65	1	fold_sum_spec	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	br	32febd61	1	fold_sum_spec	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	br	32febd61	1	fold_sum_spec	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	br	32febd61	1	fold_sum_spec	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	dup	40d83f65	1	fold_sum_spec	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	dup	40d83f65	1	fold_sum_spec	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	dup	40d83f65	1	fold_sum_spec	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	dup	32febd61	1	fold_sum_spec	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	dup	32febd61	1	fold_sum_spec	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	dup	32febd61	1	fold_sum_spec	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	full	40d83f65	0		11	smoke	4015	4551	0	253432	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	full	40d83f65	0		11	standard	4838867	5611875	0	305528472	1165	0
+bench/suites/control-codata/codata-pipeline/codata.zy	full	40d83f65	0		11	large	38388615	44785361	0	2423284064	9244	0
+bench/suites/control-codata/codata-pipeline/codata.zy	full	32febd61	0		11	smoke	4015	4551	0	253432	0	0
+bench/suites/control-codata/codata-pipeline/codata.zy	full	32febd61	0		11	standard	4838867	5611875	0	305528472	1165	0
+bench/suites/control-codata/codata-pipeline/codata.zy	full	32febd61	0		11	large	38388615	44785361	0	2423284064	9244	0
+bench/suites/control-codata/codata-streams/codata.zy	br	40d83f65	1	fold_sum_spec	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	br	40d83f65	1	fold_sum_spec	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	br	40d83f65	1	fold_sum_spec	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	br	32febd61	1	fold_sum_spec	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	br	32febd61	1	fold_sum_spec	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	br	32febd61	1	fold_sum_spec	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	dup	40d83f65	1	fold_sum_spec	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	dup	40d83f65	1	fold_sum_spec	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	dup	40d83f65	1	fold_sum_spec	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	dup	32febd61	1	fold_sum_spec	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	dup	32febd61	1	fold_sum_spec	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	dup	32febd61	1	fold_sum_spec	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/codata.zy	full	40d83f65	0		4	smoke	1254	1505	0	82216	0	0
+bench/suites/control-codata/codata-streams/codata.zy	full	40d83f65	0		4	standard	625004	750005	0	41000216	156	0
+bench/suites/control-codata/codata-streams/codata.zy	full	40d83f65	0		4	large	3750004	4500005	0	246000216	938	0
+bench/suites/control-codata/codata-streams/codata.zy	full	32febd61	0		4	smoke	1254	1505	0	82216	0	0
+bench/suites/control-codata/codata-streams/codata.zy	full	32febd61	0		4	standard	625004	750005	0	41000216	156	0
+bench/suites/control-codata/codata-streams/codata.zy	full	32febd61	0		4	large	3750004	4500005	0	246000216	938	0
+bench/suites/control-codata/codata-streams/cps.zy	br	40d83f65	1	loop	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	br	40d83f65	1	loop	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	br	40d83f65	1	loop	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	br	32febd61	1	loop	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	br	32febd61	1	loop	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	br	32febd61	1	loop	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	dup	40d83f65	1	loop	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	dup	40d83f65	1	loop	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	dup	40d83f65	1	loop	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	dup	32febd61	1	loop	0	smoke	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	dup	32febd61	1	loop	0	standard	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	dup	32febd61	1	loop	0	large	0	0	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	full	40d83f65	0		1	smoke	1	1	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	full	40d83f65	0		1	standard	1	1	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	full	40d83f65	0		1	large	1	1	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	full	32febd61	0		1	smoke	1	1	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	full	32febd61	0		1	standard	1	1	0	144	0	0
+bench/suites/control-codata/codata-streams/cps.zy	full	32febd61	0		1	large	1	1	0	144	0	0
+bench/suites/control-codata/retained-stream-query/main.zy	br	40d83f65	2	lookup_opt,fold_sum_spec	4	smoke	130	581	0	4848	0	0
+bench/suites/control-codata/retained-stream-query/main.zy	br	40d83f65	2	lookup_opt,fold_sum_spec	4	standard	65538	294917	0	1574640	6	0
+bench/suites/control-codata/retained-stream-query/main.zy	br	40d83f65	2	lookup_opt,fold_sum_spec	4	large	393218	1769477	0	9438960	36	0
+bench/suites/control-codata/retained-stream-query/main.zy	br	32febd61	2	lookup_opt,fold_sum_spec	4	smoke	130	581	0	4848	0	0
+bench/suites/control-codata/retained-stream-query/main.zy	br	32febd61	2	lookup_opt,fold_sum_spec	4	standard	65538	294917	0	1574640	6	0
+bench/suites/control-codata/retained-stream-query/main.zy	br	32febd61	2	lookup_opt,fold_sum_spec	4	large	393218	1769477	0	9438960	36	0
+bench/suites/control-codata/retained-stream-query/main.zy	dup	40d83f65	2	lookup_opt,fold_sum_spec	4	smoke	130	581	0	4848	0	0
+bench/suites/control-codata/retained-stream-query/main.zy	dup	40d83f65	2	lookup_opt,fold_sum_spec	4	standard	65538	294917	0	1574640	6	0
+bench/suites/control-codata/retained-stream-query/main.zy	dup	40d83f65	2	lookup_opt,fold_sum_spec	4	large	393218	1769477	0	9438960	36	0
+bench/suites/control-codata/retained-stream-query/main.zy	dup	32febd61	2	lookup_opt,fold_sum_spec	4	smoke	130	581	0	4848	0	0
+bench/suites/control-codata/retained-stream-query/main.zy	dup	32febd61	2	lookup_opt,fold_sum_spec	4	standard	65538	294917	0	1574640	6	0
+bench/suites/control-codata/retained-stream-query/main.zy	dup	32febd61	2	lookup_opt,fold_sum_spec	4	large	393218	1769477	0	9438960	36	0
+bench/suites/control-codata/retained-stream-query/main.zy	full	40d83f65	0		21	smoke	5260	6736	0	321608	1	0
+bench/suites/control-codata/retained-stream-query/main.zy	full	40d83f65	0		21	standard	4894726	5898268	0	303059848	1156	0
+bench/suites/control-codata/retained-stream-query/main.zy	full	40d83f65	0		21	large	40116738	48009913	0	2488730632	9494	0
+bench/suites/control-codata/retained-stream-query/main.zy	full	32febd61	0		21	smoke	5260	6736	0	321608	1	0
+bench/suites/control-codata/retained-stream-query/main.zy	full	32febd61	0		21	standard	4894726	5898268	0	303059848	1156	0
+bench/suites/control-codata/retained-stream-query/main.zy	full	32febd61	0		21	large	40116738	48009913	0	2488730632	9494	0
+bench/suites/data-gc/avl-map/main.zy	br	40d83f65	1	lookup	13	smoke	1571	5875	0	88008	0	0
+bench/suites/data-gc/avl-map/main.zy	br	40d83f65	1	lookup	13	standard	548031	2127774	0	30689768	117	0
+bench/suites/data-gc/avl-map/main.zy	br	40d83f65	1	lookup	13	large	2654311	10392894	0	148641448	567	0
+bench/suites/data-gc/avl-map/main.zy	br	32febd61	1	lookup	13	smoke	1571	5875	0	88008	0	0
+bench/suites/data-gc/avl-map/main.zy	br	32febd61	1	lookup	13	standard	548031	2127774	0	30689768	117	0
+bench/suites/data-gc/avl-map/main.zy	br	32febd61	1	lookup	13	large	2654311	10392894	0	148641448	567	0
+bench/suites/data-gc/avl-map/main.zy	dup	40d83f65	2	lookup,lookup	67	smoke	1571	5875	0	88008	0	0
+bench/suites/data-gc/avl-map/main.zy	dup	40d83f65	2	lookup,lookup	67	standard	548031	2127774	0	30689768	117	0
+bench/suites/data-gc/avl-map/main.zy	dup	40d83f65	2	lookup,lookup	67	large	2654311	10392894	0	148641448	567	0
+bench/suites/data-gc/avl-map/main.zy	dup	32febd61	2	lookup,lookup	67	smoke	1571	5875	0	88008	0	0
+bench/suites/data-gc/avl-map/main.zy	dup	32febd61	2	lookup,lookup	67	standard	548031	2127774	0	30689768	117	0
+bench/suites/data-gc/avl-map/main.zy	dup	32febd61	2	lookup,lookup	67	large	2654311	10392894	0	148641448	567	0
+bench/suites/data-gc/avl-map/main.zy	full	40d83f65	0		14	smoke	1771	6875	0	88008	0	0
+bench/suites/data-gc/avl-map/main.zy	full	40d83f65	0		14	standard	588031	2327774	0	30689768	117	0
+bench/suites/data-gc/avl-map/main.zy	full	40d83f65	0		14	large	2854311	11392894	0	148641448	567	0
+bench/suites/data-gc/avl-map/main.zy	full	32febd61	0		14	smoke	1771	6875	0	88008	0	0
+bench/suites/data-gc/avl-map/main.zy	full	32febd61	0		14	standard	588031	2327774	0	30689768	117	0
+bench/suites/data-gc/avl-map/main.zy	full	32febd61	0		14	large	2854311	11392894	0	148641448	567	0
+bench/suites/data-gc/persistent-map-churn/main.zy	br	40d83f65	2	lookup_opt,lookup_opt	14	smoke	5625	21814	0	315032	1	0
+bench/suites/data-gc/persistent-map-churn/main.zy	br	40d83f65	2	lookup_opt,lookup_opt	14	standard	2550071	10001769	0	142804008	544	0
+bench/suites/data-gc/persistent-map-churn/main.zy	br	40d83f65	2	lookup_opt,lookup_opt	14	large	6766148	26424978	0	378904320	1445	0
+bench/suites/data-gc/persistent-map-churn/main.zy	br	32febd61	2	lookup_opt,lookup_opt	14	smoke	5625	21814	0	315032	1	0
+bench/suites/data-gc/persistent-map-churn/main.zy	br	32febd61	2	lookup_opt,lookup_opt	14	standard	2550071	10001769	0	142804008	544	0
+bench/suites/data-gc/persistent-map-churn/main.zy	br	32febd61	2	lookup_opt,lookup_opt	14	large	6766148	26424978	0	378904320	1445	0
+bench/suites/data-gc/persistent-map-churn/main.zy	dup	40d83f65	2	lookup_opt,lookup_opt	69	smoke	5625	21814	0	315032	1	0
+bench/suites/data-gc/persistent-map-churn/main.zy	dup	40d83f65	2	lookup_opt,lookup_opt	69	standard	2550071	10001769	0	142804008	544	0
+bench/suites/data-gc/persistent-map-churn/main.zy	dup	40d83f65	2	lookup_opt,lookup_opt	69	large	6766148	26424978	0	378904320	1445	0
+bench/suites/data-gc/persistent-map-churn/main.zy	dup	32febd61	2	lookup_opt,lookup_opt	69	smoke	5625	21814	0	315032	1	0
+bench/suites/data-gc/persistent-map-churn/main.zy	dup	32febd61	2	lookup_opt,lookup_opt	69	standard	2550071	10001769	0	142804008	544	0
+bench/suites/data-gc/persistent-map-churn/main.zy	dup	32febd61	2	lookup_opt,lookup_opt	69	large	6766148	26424978	0	378904320	1445	0
+bench/suites/data-gc/persistent-map-churn/main.zy	full	40d83f65	0		16	smoke	7626	35816	0	315128	1	0
+bench/suites/data-gc/persistent-map-churn/main.zy	full	40d83f65	0		16	standard	3030072	13361771	0	148254696	565	0
+bench/suites/data-gc/persistent-map-churn/main.zy	full	40d83f65	0		16	large	7966149	34824980	0	407704344	1555	0
+bench/suites/data-gc/persistent-map-churn/main.zy	full	32febd61	0		16	smoke	7626	35816	0	315128	1	0
+bench/suites/data-gc/persistent-map-churn/main.zy	full	32febd61	0		16	standard	3030072	13361771	0	148254696	565	0
+bench/suites/data-gc/persistent-map-churn/main.zy	full	32febd61	0		16	large	7966149	34824980	0	407704344	1555	0
+bench/suites/effects-monads/state-exn/monadic.zy	br	40d83f65	1	run_loop	0	smoke	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	br	40d83f65	1	run_loop	0	standard	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	br	40d83f65	1	run_loop	0	large	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	br	32febd61	1	run_loop	0	smoke	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	br	32febd61	1	run_loop	0	standard	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	br	32febd61	1	run_loop	0	large	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	dup	40d83f65	1	run_loop	0	smoke	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	dup	40d83f65	1	run_loop	0	standard	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	dup	40d83f65	1	run_loop	0	large	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	dup	32febd61	1	run_loop	0	smoke	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	dup	32febd61	1	run_loop	0	standard	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	dup	32febd61	1	run_loop	0	large	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	full	40d83f65	0		1	smoke	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	full	40d83f65	0		1	standard	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	full	40d83f65	0		1	large	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	full	32febd61	0		1	smoke	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	full	32febd61	0		1	standard	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/monadic.zy	full	32febd61	0		1	large	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	br	40d83f65	1	run_loop	0	smoke	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	br	40d83f65	1	run_loop	0	standard	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	br	40d83f65	1	run_loop	0	large	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	br	32febd61	1	run_loop	0	smoke	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	br	32febd61	1	run_loop	0	standard	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	br	32febd61	1	run_loop	0	large	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	dup	40d83f65	1	run_loop	0	smoke	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	dup	40d83f65	1	run_loop	0	standard	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	dup	40d83f65	1	run_loop	0	large	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	dup	32febd61	1	run_loop	0	smoke	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	dup	32febd61	1	run_loop	0	standard	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	dup	32febd61	1	run_loop	0	large	0	0	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	full	40d83f65	0		1	smoke	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	full	40d83f65	0		1	standard	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	full	40d83f65	0		1	large	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	full	32febd61	0		1	smoke	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	full	32febd61	0		1	standard	1	1	0	144	0	0
+bench/suites/effects-monads/state-exn/direct.zy	full	32febd61	0		1	large	1	1	0	144	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	br	40d83f65	0		1	smoke	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	br	40d83f65	0		1	standard	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	br	40d83f65	0		1	large	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	br	32febd61	0		1	smoke	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	br	32febd61	0		1	standard	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	br	32febd61	0		1	large	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	dup	40d83f65	0		1	smoke	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	dup	40d83f65	0		1	standard	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	dup	40d83f65	0		1	large	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	dup	32febd61	0		1	smoke	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	dup	32febd61	0		1	standard	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	dup	32febd61	0		1	large	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	full	40d83f65	0		1	smoke	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	full	40d83f65	0		1	standard	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	full	40d83f65	0		1	large	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	full	32febd61	0		1	smoke	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	full	32febd61	0		1	standard	1	1	0	320	0	0
+bench/suites/memory-functors/functor-stencil/main.zy	full	32febd61	0		1	large	1	1	0	320	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	br	40d83f65	0		2	smoke	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	br	40d83f65	0		2	standard	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	br	40d83f65	0		2	large	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	br	32febd61	0		2	smoke	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	br	32febd61	0		2	standard	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	br	32febd61	0		2	large	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	dup	40d83f65	0		2	smoke	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	dup	40d83f65	0		2	standard	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	dup	40d83f65	0		2	large	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	dup	32febd61	0		2	smoke	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	dup	32febd61	0		2	standard	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	dup	32febd61	0		2	large	65	385	0	1296	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	full	40d83f65	0		2	smoke	65	385	0	4496	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	full	40d83f65	0		2	standard	65	385	0	4801296	18	0
+bench/suites/memory-functors/typed-array-view/main.zy	full	40d83f65	0		2	large	65	385	0	24001296	91	0
+bench/suites/memory-functors/typed-array-view/main.zy	full	32febd61	0		2	smoke	65	385	0	4496	0	0
+bench/suites/memory-functors/typed-array-view/main.zy	full	32febd61	0		2	standard	65	385	0	4801296	18	0
+bench/suites/memory-functors/typed-array-view/main.zy	full	32febd61	0		2	large	65	385	0	24001296	91	0
+bench/suites/tail-control/collatz-parity/fix.zy	br	40d83f65	1	step	1	smoke	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	br	40d83f65	1	step	1	standard	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	br	40d83f65	1	step	1	large	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	br	32febd61	1	step	1	smoke	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	br	32febd61	1	step	1	standard	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	br	32febd61	1	step	1	large	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	dup	40d83f65	1	step	1	smoke	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	dup	40d83f65	1	step	1	standard	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	dup	40d83f65	1	step	1	large	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	dup	32febd61	1	step	1	smoke	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	dup	32febd61	1	step	1	standard	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	dup	32febd61	1	step	1	large	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	full	40d83f65	0		2	smoke	201	801	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	full	40d83f65	0		2	standard	100001	400001	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	full	40d83f65	0		2	large	500001	2000001	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	full	32febd61	0		2	smoke	201	801	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	full	32febd61	0		2	standard	100001	400001	0	144	0	0
+bench/suites/tail-control/collatz-parity/fix.zy	full	32febd61	0		2	large	500001	2000001	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	br	40d83f65	1	stepper	1	smoke	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	br	40d83f65	1	stepper	1	standard	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	br	40d83f65	1	stepper	1	large	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	br	32febd61	1	stepper	1	smoke	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	br	32febd61	1	stepper	1	standard	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	br	32febd61	1	stepper	1	large	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	dup	40d83f65	1	stepper	1	smoke	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	dup	40d83f65	1	stepper	1	standard	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	dup	40d83f65	1	stepper	1	large	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	dup	32febd61	1	stepper	1	smoke	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	dup	32febd61	1	stepper	1	standard	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	dup	32febd61	1	stepper	1	large	1	1	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	full	40d83f65	0		2	smoke	201	801	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	full	40d83f65	0		2	standard	100001	400001	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	full	40d83f65	0		2	large	500001	2000001	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	full	32febd61	0		2	smoke	201	801	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	full	32febd61	0		2	standard	100001	400001	0	144	0	0
+bench/suites/tail-control/collatz-parity/codata.zy	full	32febd61	0		2	large	500001	2000001	0	144	0	0
