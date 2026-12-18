@@ -1,7 +1,7 @@
 # Zydeco CLI
 
 Use `zydeco` to check, run, test, and compile source programs.
-The examples below run from the repository root with an installed CLI;
+The installed CLI and REPL include the [standard library](../lib/std/README.md#using-the-bundled-library).
 [CONTRIBUTING](../CONTRIBUTING.md#build-the-cli) covers building and installation.
 During development, replace `zydeco` with `cargo run --bin zydeco --`.
 Use `zydeco <command> --help` for the complete option list.

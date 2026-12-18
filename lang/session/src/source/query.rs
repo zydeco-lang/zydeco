@@ -1,4 +1,5 @@
 use super::loader::{SourceGraphLoader, SourceProvider};
+use super::prelude::StandardLibrary;
 use crate::source::{
     CheckedRootSort, SourceDiagnosticSite, SourceGraph, SourceLoadError, SourceLoadErrors,
     SourcePath, SourceTemplate,
@@ -234,6 +235,7 @@ pub(crate) struct SourceInput {
 
 #[salsa::db]
 pub(super) trait SourceQueryDb: salsa::Database + zydeco_statics::query::TyckDb {
+    fn prelude_path(&self) -> PathBuf;
     fn source_input(&self, path: PathBuf) -> Result<SourceInput, SourceLoadError>;
     fn unit_def_spaces(&self) -> &Arc<KeySpaceRegistry<usize>>;
     #[cfg(test)]
@@ -245,6 +247,7 @@ pub(super) trait SourceQueryDb: salsa::Database + zydeco_statics::query::TyckDb 
 #[derive(Clone, Default)]
 pub struct CompilerSession {
     storage: Storage<Self>,
+    standard_library: StandardLibrary,
     generated_def_spaces: Arc<KeySpaceRegistry<zydeco_statics::surface_syntax::TermId>>,
     unit_def_spaces: Arc<KeySpaceRegistry<usize>>,
     next_file_id: Arc<AtomicU32>,
@@ -267,12 +270,16 @@ impl zydeco_statics::query::TyckDb for CompilerSession {
 
 #[salsa::db]
 impl SourceQueryDb for CompilerSession {
+    fn prelude_path(&self) -> PathBuf {
+        self.standard_library.prelude()
+    }
+
     fn source_input(&self, path: PathBuf) -> Result<SourceInput, SourceLoadError> {
         let canonical = Self::path_identity(&path)?;
         Ok(match self.files.entry(canonical.clone()) {
             | Entry::Occupied(entry) => *entry.get(),
             | Entry::Vacant(entry) => {
-                let disk_text = match super::prelude::DefaultPrelude::read(&canonical) {
+                let disk_text = match self.standard_library.read(&canonical) {
                     | Ok(text) => Some(text),
                     | Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
                     | Err(source) => {
@@ -304,6 +311,12 @@ impl SourceQueryDb for CompilerSession {
 }
 
 impl CompilerSession {
+    /// Resolve the standard library from this directory. Relative file imports
+    /// still resolve from the file that contains them.
+    pub fn with_working_directory(directory: &Path) -> Self {
+        Self { standard_library: StandardLibrary::in_directory(directory), ..Self::default() }
+    }
+
     fn alloc_file_id(&self) -> FileId {
         FileId(self.next_file_id.fetch_add(1, Ordering::Relaxed))
     }
@@ -325,7 +338,7 @@ impl CompilerSession {
             let template = QuerySourceProvider { db: self }.load(path)?;
             prepared.insert(template.path.clone());
             prepared.extend(
-                super::PackageDiscovery { source: &template }
+                super::PackageDiscovery { source: &template, library: &self.standard_library }
                     .paths(self.files.iter().filter_map(|entry| {
                         (*entry.value()).overlay(self).is_some().then(|| entry.key().clone())
                     }))?
@@ -462,7 +475,7 @@ impl CompilerSession {
     ) -> Result<(), SourceLoadError> {
         let canonical = Self::path_identity(path.as_ref())?;
         let input = self.files.get(&canonical).map(|entry| *entry).unwrap_or_else(|| {
-            let disk_text = super::prelude::DefaultPrelude::read(&canonical).ok();
+            let disk_text = self.standard_library.read(&canonical).ok();
             let input =
                 SourceInput::new(self, self.alloc_file_id(), canonical.clone(), disk_text, None);
             self.files.insert(canonical, input);
@@ -479,7 +492,7 @@ impl CompilerSession {
     pub fn refresh_disk(&mut self, path: impl AsRef<Path>) -> Result<(), SourceLoadError> {
         let input = self.source_input(path.as_ref().to_path_buf())?;
         let canonical = input.path(self);
-        let disk_text = match super::prelude::DefaultPrelude::read(&canonical) {
+        let disk_text = match self.standard_library.read(&canonical) {
             | Ok(text) => Some(text),
             | Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
             | Err(source) => {
@@ -498,7 +511,7 @@ impl CompilerSession {
         let canonical = Self::path_identity(path.as_ref())?;
         let mut changed = false;
         if let Some(input) = self.files.get(&canonical).map(|entry| *entry) {
-            let disk_text = super::prelude::DefaultPrelude::read(&canonical).ok();
+            let disk_text = self.standard_library.read(&canonical).ok();
             if input.disk_text(self) != disk_text {
                 input.set_disk_text(self).to(disk_text);
                 changed = true;
@@ -770,7 +783,7 @@ pub(super) fn source_graph(
     db: &dyn SourceQueryDb, root: SourceInput, package: Option<super::PackagePath>,
     project: Arc<super::Project>,
 ) -> Result<Arc<SourceGraph>, Arc<SourceLoadErrors>> {
-    SourceGraphLoader::with_provider(QuerySourceProvider { db })
+    SourceGraphLoader::with_provider(QuerySourceProvider { db }, db.prelude_path())
         .load_root(&root.path(db), package.as_ref(), project)
         .map(Arc::new)
         .map_err(Arc::new)
@@ -1317,12 +1330,8 @@ mod tests {
     #[test]
     fn coverage_facts_are_demand_driven_per_analysis() {
         let fixture = Fixture::new();
-        let library = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/std");
-        let builtin = library.join("builtin.zy").canonicalize().unwrap();
-        let primitive = library.join("primitive/package.zy").canonicalize().unwrap();
-        let source = format!(
-            r#"let Builtin = @(import("{builtin}")) in
-let (/numeric) = @(import("{primitive}")) in
+        let source = r#"let Builtin = @(import("lib/std/builtin.zy")) in
+let (/numeric) = @(import("lib/std/primitive/package.zy")) in
 param (
   /VType; /CType; /Thk; /Ret; /Unit;
   /Int8; /Int16; /Int32; /Int64; /Int;
@@ -1337,7 +1346,7 @@ let F = Ret in
 let api = (#int = int, #exit = process/exit) in
 let exit = process/exit in
 let Top : CType = codata end in
-let triv : Thk Top = {{ comatch end }} in
+let triv : Thk Top = { comatch end } in
 begin
   let Bool =
     data
@@ -1350,12 +1359,9 @@ begin
   | +True(_) => ret ()
   end
 end
-"#,
-            builtin = builtin.display(),
-            primitive = primitive.display(),
-        );
-        let root = fixture.write("root.zy", &source);
-        let session = CompilerSession::default();
+"#;
+        let root = fixture.write("root.zy", source);
+        let session = CompilerSession::with_working_directory(fixture.directory.path());
 
         let analysis = session.analyze(&root).unwrap();
         assert!(

@@ -67,8 +67,15 @@ The existing source-DAG copier prefixes a closed projection group, or preserves 
 when copying an independently selected declaration.
 This local construction uses the copier's existing schedule and shared textual child relation for provenance.
 It does not require a separate reconstruction pass.
-The bundled closed bootstrap uses the same source identities as checkout files;
-existing files and overlays remain ordinary tracked inputs.
+
+Each session fixes one `lib/std` root for the implicit prelude, explicit imports, and completion queries.
+The CLI uses its working directory and the REPL uses the directory of its numbered inputs.
+Within a Zydeco checkout, both use the checkout root, including when launched from a crate directory.
+The [session build script](../../../../lang/session/build.rs) embeds the standard library by relative path.
+When a source is missing under that root, the session reads the bundled text at the same file identity.
+Overlays take precedence over disk files, and other I/O errors still propagate.
+[Explicit library discovery](../../../../lib/std/README.md#using-the-bundled-library) can select bundled sources
+when the literal prefix of an include pattern lies at or below the library root.
 
 Source graph and analysis queries include the project and selected entry in their keys.
 Every read template remains a tracked source input, including declarations used to establish availability.

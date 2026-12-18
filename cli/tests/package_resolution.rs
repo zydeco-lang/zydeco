@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Output},
 };
 
@@ -26,13 +26,6 @@ impl Fixture {
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         output
     }
-    fn executable() -> String {
-        let builtin = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../lib/std/builtin.zy")
-            .canonicalize()
-            .unwrap();
-        format!("param (/process) : @(import({:?})) in ! process/exit 0", builtin.to_str().unwrap())
-    }
 }
 
 #[test]
@@ -55,7 +48,7 @@ fn cli_selection_uses_lexical_absolute_and_parent_package_paths() {
 #[test]
 fn normalized_package_selection_builds_distinct_named_artifacts() {
     let f = Fixture::new();
-    let executable = Fixture::executable();
+    let executable = r#"param (/process) : @(import("lib/std/builtin.zy")) in ! process/exit 0"#;
     f.write("package.zy", &format!("(@[package(binary, name(tools/one))] ({executable}), @[package(binary, name(tools/two))] ({executable}))"));
     f.success(&["run", "-p", "/tools/one"]);
     f.success(&[

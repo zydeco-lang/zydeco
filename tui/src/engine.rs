@@ -36,7 +36,8 @@ pub(crate) struct ReplEngine {
 
 impl ReplEngine {
     pub(crate) fn new(directory: PathBuf, bindings: Arc<Project>) -> Self {
-        Self { directory, session: CompilerSession::default(), bindings }
+        let session = CompilerSession::with_working_directory(&directory);
+        Self { directory, session, bindings }
     }
 
     pub(crate) fn install_entry(
@@ -367,15 +368,11 @@ mod tests {
     #[test]
     fn inputs_have_independent_defaults_and_provider_openings() {
         let directory = tempfile::tempdir().unwrap();
-        let std =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../lib/std").canonicalize().unwrap();
         let mut engine = ReplEngine::new(directory.path().to_path_buf(), Arc::default());
-        let source = format!(
-            r#"param (/process; builtin) : @(import("{}/builtin.zy")) in
+        let source = r#"param (/process; builtin) : @(import("lib/std/builtin.zy")) in
 let stop : Thk (Int -> OS) = process/exit in
-! stop 0"#,
-            std.display()
-        );
+! stop 0"#
+            .to_owned();
         let input = engine.install(SourceNumber::new(1).unwrap(), source).unwrap();
         let result = engine.evaluate(&input, ExpressionMode::Run);
         assert!(
@@ -541,12 +538,19 @@ let stop : Thk (Int -> OS) = process/exit in
 
     #[test]
     fn run_mode_supplies_builtin_to_a_declaration_free_program() {
-        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../lib/tests/builtin");
-        let mut engine = ReplEngine::new(directory, Arc::default());
+        let directory = tempfile::tempdir().unwrap();
+        let mut engine = ReplEngine::new(directory.path().to_path_buf(), Arc::default());
+        engine
+            .session
+            .set_overlay(
+                directory.path().join("lib/tests/builtin/exit.zy"),
+                include_str!("../../lib/tests/builtin/exit.zy").to_owned(),
+            )
+            .unwrap();
         let path = engine
             .install(
                 SourceNumber::new(1).unwrap(),
-                include_str!("../../lib/tests/builtin/exit.zy").to_owned(),
+                r#"@(import("lib/tests/builtin/exit.zy"))"#.to_owned(),
             )
             .unwrap();
 

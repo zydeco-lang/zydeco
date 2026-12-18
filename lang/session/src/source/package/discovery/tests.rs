@@ -11,7 +11,7 @@ impl Fixture {
         let source =
             SourceTemplate::parse(self.path(path), format!("@[discover({rules})] ()")).unwrap();
         let mut queries = BTreeSet::new();
-        let paths = PackageDiscovery { source: &source }
+        let paths = PackageDiscovery { source: &source, library: &StandardLibrary::default() }
             .walk(std::iter::empty(), |path| {
                 queries.insert(path.strip_prefix(self.directory.path()).unwrap().to_path_buf());
             })
@@ -39,7 +39,7 @@ fn absent_rules_excludes_and_literal_files_never_enumerate_directories() {
     )
     .unwrap();
     assert!(
-        PackageDiscovery { source: &source }
+        PackageDiscovery { source: &source, library: &StandardLibrary::default() }
             .paths(std::iter::from_fn(|| panic!("no includes need no overlay inventory")))
             .unwrap()
             .is_empty()
@@ -53,7 +53,9 @@ fn discovered_paths_retain_the_winning_include_span_for_disk_and_overlays() {
     let text = r#"@[discover(include("tests/*.zy"), exclude("tests/skip.zy"), include("tests/one.zy"))] ()"#;
     let source = SourceTemplate::parse(fixture.path("workspace.zy"), text.into()).unwrap();
     let overlays = ["tests/one.zy", "tests/new.zy", "tests/skip.zy"].map(|path| fixture.path(path));
-    let paths = PackageDiscovery { source: &source }.paths(overlays.into_iter()).unwrap();
+    let paths = PackageDiscovery { source: &source, library: &StandardLibrary::default() }
+        .paths(overlays.into_iter())
+        .unwrap();
     assert_eq!(paths.len(), 2);
     for (path, pattern) in
         [("tests/one.zy", r#""tests/one.zy""#), ("tests/new.zy", r#""tests/*.zy""#)]
@@ -104,7 +106,9 @@ fn parent_prefixes_match_disk_and_overlay_paths_with_the_same_winning_rule() {
     let overlays =
         ["lib/tests/one.zy", "lib/tests/new.zy", "lib/tests/skip.zy", "lib/std/tests/no.zy"]
             .map(|path| fixture.path(path));
-    let paths = PackageDiscovery { source: &source }.paths(overlays.into_iter()).unwrap();
+    let paths = PackageDiscovery { source: &source, library: &StandardLibrary::default() }
+        .paths(overlays.into_iter())
+        .unwrap();
     assert_eq!(paths.len(), 2);
     for (path, pattern) in [
         ("lib/tests/one.zy", r#""../../lib/tests/one.zy""#),
@@ -131,7 +135,9 @@ fn directory_errors_point_to_the_authored_include_pattern() {
     fixture.write("file.zy", "1");
     let text = r#"@[discover(include("file.zy/child/*.zy"))] ()"#;
     let source = SourceTemplate::parse(fixture.path("workspace.zy"), text.into()).unwrap();
-    let error = PackageDiscovery { source: &source }.paths(std::iter::empty()).unwrap_err();
+    let error = PackageDiscovery { source: &source, library: &StandardLibrary::default() }
+        .paths(std::iter::empty())
+        .unwrap_err();
     let SourceLoadError::Package(error) = error else { panic!("discovery error") };
     let PackageError::Discovery { path, site, source } = *error else { panic!("directory error") };
     assert_eq!(source.kind(), io::ErrorKind::NotADirectory);

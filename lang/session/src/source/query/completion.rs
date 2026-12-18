@@ -157,7 +157,7 @@ fn complete_source(
         })?;
     let provider =
         CompletionSourceProvider { root: Arc::new(template), ordinary: QuerySourceProvider { db } };
-    let graph = SourceGraphLoader::with_provider(provider)
+    let graph = SourceGraphLoader::with_provider(provider, db.prelude_path())
         .load_root(&path, None, project)
         .map_err(|error| AnalysisError::Source { error: Arc::new(error) })?;
     let root_file = &graph.sources[&graph.root];

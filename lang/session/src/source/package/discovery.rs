@@ -1,4 +1,5 @@
 use super::{PackageError, SourceDiagnosticSite, SourceLoadError, SourceTemplate};
+use crate::source::prelude::StandardLibrary;
 use std::{
     collections::BTreeMap,
     io,
@@ -10,9 +11,25 @@ use zydeco_surface::metadata::DiscoveryRuleKind;
 /// Explicit discovery expands a project's source inputs before resolution starts.
 pub(crate) struct PackageDiscovery<'a> {
     pub source: &'a SourceTemplate,
+    pub(in crate::source) library: &'a StandardLibrary,
 }
 
 impl PackageDiscovery<'_> {
+    // A wildcard can match a symlink below the literal prefix. Stop at the
+    // first missing component without following links into another directory.
+    fn missing_source(base: &Path, path: &Path) -> bool {
+        let mut prefix = base.to_path_buf();
+        for part in path.strip_prefix(base).expect("discovery path under its anchor") {
+            prefix.push(part);
+            match prefix.symlink_metadata() {
+                | Ok(metadata) if metadata.is_dir() => {}
+                | Ok(_) => return false,
+                | Err(error) => return error.kind() == io::ErrorKind::NotFound,
+            }
+        }
+        false
+    }
+
     pub(crate) fn paths(
         &self, overlays: impl Iterator<Item = PathBuf>,
     ) -> Result<BTreeMap<PathBuf, Span>, SourceLoadError> {
@@ -46,6 +63,12 @@ impl PackageDiscovery<'_> {
             });
             if symlink {
                 continue;
+            }
+            for path in self.library.paths_under(&start) {
+                if pattern.matches(base, &path) && Self::missing_source(pattern.anchor(base), &path)
+                {
+                    paths.insert(path, rule.info);
+                }
             }
             let mut pending = vec![(start, pattern.max_depth())];
             while let Some((path, depth)) = pending.pop() {

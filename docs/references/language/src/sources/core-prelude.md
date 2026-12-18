@@ -143,8 +143,9 @@ The primitive leaf, three bootstrap data definitions, prelude itself, and raw Bu
 with `@[prelude(none)]`, keeping the dependency graph acyclic.
 Other provider-independent libraries use the implicit vocabulary rather than repeating primitive imports.
 The default requires neither a project declaration nor a runtime provider.
-Ordinary dependency refresh and source sharing apply; the compiler bundles the closed bootstrap for installations
-without the source checkout.
+Ordinary dependency refresh and source sharing apply.
+The [bundled standard library](../../../../../lib/std/README.md#using-the-bundled-library) includes the closed view
+and providers that programs can import explicitly.
 
 ## Source Boundaries and Results
 

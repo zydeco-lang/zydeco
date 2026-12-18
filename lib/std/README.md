@@ -98,6 +98,25 @@ The optional `memory/package.zy` builder is imported directly, like the effect l
 It supplies fixed and dynamic layouts, typed pointers, and explicit allocation operations.
 See [explicit storage](#explicit-storage).
 
+## Using the bundled library
+
+The CLI and terminal REPL include the complete standard library.
+Outside a Zydeco checkout, start the tool in your project root.
+The compiler supplies missing sources under `lib/std` there without writing files to disk.
+Quoted imports resolve relative to their source file, so a root-level program imports `@(import("lib/std/builtin.zy"))`
+and `src/main.zy` imports `@(import("../lib/std/builtin.zy"))`.
+The [quick start](../../README.md#quick-start) runs with the interpreter in an empty directory.
+
+To select a bundled package by name, explicitly include its sources in `workspace.zy`.
+For example, `@[discover(include("lib/std/builtin.zy"))] ()` enables `@(import(/std/builtin))`
+and `zydeco check -p /std/builtin`.
+A project-wide glob such as `**/*.zy` does not register bundled packages.
+
+Inside a Zydeco checkout, the compiler uses the checkout's `lib/std` tree.
+Local files take precedence, so use sources from the same compiler release or revision
+and preserve their relative imports.
+There is no separate version resolver or hosted registry.
+
 ## Source packages and tests
 
 [`std.zy`](std.zy) declares the whole-file package `std`.
@@ -131,9 +150,6 @@ Support programs that need supplied arguments, fixtures, or input live under `li
 they have no standalone package test.
 Their leading directives declare the execution setup,
 and the [std_directives runner](../../lang/tests/tests/directives.rs) supplies it.
-
-Use std from the same compiler release or revision, preserving its internal relative imports.
-There is no separate version resolver or hosted registry.
 
 ## Source layout
 

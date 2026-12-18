@@ -36,6 +36,7 @@ pub(crate) struct SourceGraphLoader<Provider> {
     root: Option<SourceId>,
     errors: Vec<SourceLoadError>,
     provider: Provider,
+    prelude: PathBuf,
     templates: HashMap<PathBuf, TemplateState>,
     definitions: Vec<super::Definition>,
     indexed: std::collections::HashSet<(PathBuf, super::PackageContext)>,
@@ -166,7 +167,7 @@ impl From<SourceLoadError> for LoadFailure {
 }
 
 impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
-    pub(crate) fn with_provider(provider: Provider) -> Self {
+    pub(crate) fn with_provider(provider: Provider, prelude: PathBuf) -> Self {
         Self {
             sources: ArenaDense::new(),
             imports: ArenaDense::new(),
@@ -175,6 +176,7 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
             root: None,
             errors: Vec::new(),
             provider,
+            prelude,
             templates: HashMap::new(),
             definitions: Vec::new(),
             indexed: Default::default(),
@@ -516,7 +518,7 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
         if super::prelude::DefaultPrelude::enabled(&template.arena, template.unit.root)
             && super::prelude::DefaultPrelude::enabled(&template.arena, root)
         {
-            let path = super::prelude::DefaultPrelude::path();
+            let path = self.prelude.clone();
             match self.load_selection(&path, None, self.sources[&source].context.clone()) {
                 | Ok(prelude) => self.sources[&source].prelude = Some(prelude),
                 | Err(error) => self.report(error),

@@ -1,30 +1,72 @@
-//! The implicit source dependency, independent of runtime provider selection.
+//! The standard library backs explicit imports and the implicit, closed prelude.
 
 use super::SourcePath;
-use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 use zydeco_surface::{metadata::PreludeMeta, textual::syntax as t};
+
+const SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/stdlib.rs"));
+
+/// The root is fixed for the lifetime of the session, including its snapshots.
+#[derive(Clone)]
+pub(super) struct StandardLibrary {
+    root: PathBuf,
+}
+
+impl Default for StandardLibrary {
+    fn default() -> Self {
+        Self::in_directory(Path::new("."))
+    }
+}
+
+impl StandardLibrary {
+    pub(super) fn in_directory(directory: &Path) -> Self {
+        let directory = SourcePath::identity(directory).unwrap_or_else(|_| directory.to_owned());
+        // From a checkout subdirectory, share the live prelude with explicit imports.
+        let base = directory
+            .ancestors()
+            .find(|base| {
+                base.join("lang/session/Cargo.toml").is_file()
+                    && base.join("lib/std/prelude.zy").is_file()
+            })
+            .unwrap_or(&directory);
+        let root = base.join("lib/std");
+        Self { root: SourcePath::identity(&root).unwrap_or(root) }
+    }
+
+    pub(super) fn prelude(&self) -> PathBuf {
+        self.root.join("prelude.zy")
+    }
+
+    /// Only prefixes inside the library opt in to discovery of bundled sources.
+    pub(super) fn paths_under(&self, prefix: &Path) -> impl Iterator<Item = PathBuf> {
+        prefix.strip_prefix(&self.root).into_iter().flat_map(move |relative| {
+            SOURCES
+                .iter()
+                .filter(move |(name, _)| Path::new(name).starts_with(relative))
+                .map(|(name, _)| self.root.join(name))
+        })
+    }
+
+    pub(super) fn read(&self, path: &Path) -> io::Result<String> {
+        match std::fs::read_to_string(path) {
+            | Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Ok(relative) = path.strip_prefix(&self.root) else { return Err(error) };
+                SOURCES
+                    .binary_search_by(|(name, _)| Path::new(name).cmp(relative))
+                    .map(|index| SOURCES[index].1.to_owned())
+                    .map_err(|_| error)
+            }
+            | result => result,
+        }
+    }
+}
 
 pub(super) struct DefaultPrelude;
 
 impl DefaultPrelude {
-    pub(super) fn root() -> &'static Path {
-        static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("lib/std");
-            SourcePath::identity(&path).expect("the standard library has an absolute identity")
-        });
-        &ROOT
-    }
-
-    pub(super) fn path() -> PathBuf {
-        Self::root().join("prelude.zy")
-    }
-
     /// A file-level opt-out also applies to declarations selected from that file.
     /// An opt-out inside a declaration applies when that declaration is selected.
     pub(super) fn enabled(arena: &t::TextArena, mut root: t::TermId) -> bool {
@@ -42,31 +84,6 @@ impl DefaultPrelude {
             };
         }
     }
-
-    /// Installed binaries retain the closed bootstrap even without the build checkout.
-    /// Existing files and editor overlays still use the ordinary revisioned source path.
-    pub(super) fn read(path: &Path) -> std::io::Result<String> {
-        std::fs::read_to_string(path).or_else(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Self::bundled(path).map(str::to_owned).ok_or(error)
-            } else {
-                Err(error)
-            }
-        })
-    }
-
-    fn bundled(path: &Path) -> Option<&'static str> {
-        let relative = path.strip_prefix(Self::root()).ok()?;
-        [
-            ("prelude.zy", include_str!("../../../../lib/std/prelude.zy")),
-            ("primitive.zy", include_str!("../../../../lib/std/primitive.zy")),
-            ("data/bool.zy", include_str!("../../../../lib/std/data/bool.zy")),
-            ("data/option.zy", include_str!("../../../../lib/std/data/option.zy")),
-            ("data/either.zy", include_str!("../../../../lib/std/data/either.zy")),
-        ]
-        .into_iter()
-        .find_map(|(name, source)| (relative == Path::new(name)).then_some(source))
-    }
 }
 
 #[cfg(test)]
@@ -74,15 +91,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bundle_contains_only_the_opted_out_closed_bootstrap() {
-        for name in
-            ["prelude.zy", "primitive.zy", "data/bool.zy", "data/option.zy", "data/either.zy"]
-        {
-            let source = DefaultPrelude::bundled(&DefaultPrelude::root().join(name)).unwrap();
-            assert!(source.contains("@[prelude(none)]"), "{name}");
+    fn default_and_explicit_imports_share_a_local_prelude() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let prelude = root.join("lib/std/prelude.zy");
+        let main = root.join("main.zy");
+        let mut session = crate::CompilerSession::with_working_directory(&root);
+        session.set_overlay(&main, r#"@(import("lib/std/prelude.zy"))"#.into()).unwrap();
+        let graph = session.graph(&main).unwrap();
+        let file = &graph.sources[&graph.root];
+        assert_eq!(file.prelude, Some(graph.imports[&file.imports[0]].imported));
+        assert_eq!(graph.sources[&file.prelude.unwrap()].path, prelude);
+        assert!(graph.source_inputs().all(|file| file.path.starts_with(&root)));
+    }
+
+    #[test]
+    fn overlays_and_disk_refresh_share_the_bundled_file_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = crate::CompilerSession::with_working_directory(directory.path());
+        let file = directory.path().join("lib/std/builtin.zy");
+        let id = session.file_id(&file).unwrap();
+        let original = session.source_text(&file).unwrap().unwrap();
+        assert!(original.contains("name(std/builtin)"));
+        session.set_overlay(&file, "1".into()).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "2").unwrap();
+        session.refresh_disk(&file).unwrap();
+        assert_eq!(session.source_text(&file).unwrap().as_deref(), Some("1"));
+        session.clear_overlay(&file).unwrap();
+        assert_eq!(session.source_text(&file).unwrap().as_deref(), Some("2"));
+        std::fs::remove_file(&file).unwrap();
+        session.refresh_disk(&file).unwrap();
+        assert_eq!(session.source_text(&file).unwrap().as_ref(), Some(&original));
+        assert_eq!(id, session.file_id(&file).unwrap());
+    }
+
+    #[test]
+    fn bundled_sources_are_scoped_to_the_session_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = StandardLibrary::in_directory(dir.path());
+        for &(name, text) in SOURCES {
+            assert_eq!(library.read(&library.root.join(name)).unwrap(), text, "{name}");
         }
-        assert!(DefaultPrelude::bundled(&DefaultPrelude::root().join("builtin.zy")).is_none());
-        assert!(DefaultPrelude::bundled(Path::new("prelude.zy")).is_none());
-        assert!(DefaultPrelude::bundled(&DefaultPrelude::root().join("data/missing.zy")).is_none());
+        for name in
+            ["builtin.zy", "builtin/system/stdio.zy", "primitive/package.zy", "memory/package.zy"]
+        {
+            assert!(library.read(&library.root.join(name)).is_ok(), "{name}");
+        }
+        assert!(library.read(&dir.path().join("builtin.zy")).is_err());
+        assert!(library.read(&library.root.join("data/missing.zy")).is_err());
+        assert!(!library.root.exists());
     }
 }

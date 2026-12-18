@@ -22,11 +22,8 @@ impl Fixture {
         std::fs::write(&path, source).unwrap();
         path
     }
-    fn executable(code: i32) -> String {
-        let builtin = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../lib/std/builtin.zy")
-            .canonicalize()
-            .unwrap();
+    fn executable(&self, code: i32) -> String {
+        let builtin = self.directory.path().join("lib/std/builtin.zy");
         format!(
             "param (/process) : @(import({:?})) in ! process/exit {code}",
             builtin.to_str().unwrap()
@@ -132,15 +129,15 @@ fn declared_discovery_preserves_subjects_and_runs_explicit_test_files() {
         &format!(
             r#"@[package(test(of(/lib)))]
         let lib = @(import(/lib)) in ({})"#,
-            Fixture::executable(0)
+            fixture.executable(0)
         ),
     );
     fixture.write(
         "tests/fixtures/keep.zy",
-        &format!(r#"@[package(test(of(/lib)))] ({})"#, Fixture::executable(0)),
+        &format!(r#"@[package(test(of(/lib)))] ({})"#, fixture.executable(0)),
     );
     fixture.write("tests/fixtures/invalid.zy", "(");
-    fixture.write("tests/plain.zy", &format!("@[package(test)] ({})", Fixture::executable(7)));
+    fixture.write("tests/plain.zy", &format!("@[package(test)] ({})", fixture.executable(7)));
     let show = fixture.success(&["show"]);
     let show = String::from_utf8_lossy(&show.stdout);
     assert!(show.contains("of /lib") && show.contains("tests/plain.zy"));
@@ -181,8 +178,8 @@ fn declared_discovery_preserves_subjects_and_runs_explicit_test_files() {
 fn concluding_files_register_existing_files_and_named_binaries_build_distinct_artifacts() {
     let fixture = Fixture::new();
     fixture.write("lib.zy", "1");
-    fixture.write("first.zy", &Fixture::executable(3));
-    fixture.write("second.zy", &Fixture::executable(9));
+    fixture.write("first.zy", &fixture.executable(3));
+    fixture.write("second.zy", &fixture.executable(9));
     fixture.write(
         "workspace.zy",
         r#"@[discover(include("testing.zy"))]
@@ -193,10 +190,8 @@ fn concluding_files_register_existing_files_and_named_binaries_build_distinct_ar
         (library, one, two, broken)"#,
     );
     fixture.write("testing.zy", r#"{ @[package(test, name(smoke))] @(import("smoke.zy")) }"#);
-    fixture.write(
-        "smoke.zy",
-        &format!(r#"let lib = @(import(/lib)) in ({})"#, Fixture::executable(0)),
-    );
+    fixture
+        .write("smoke.zy", &format!(r#"let lib = @(import(/lib)) in ({})"#, fixture.executable(0)));
     let show = fixture.success(&["show"]);
     let show = String::from_utf8(show.stdout).unwrap();
     assert!(show.contains("library /lib (") && show.contains("test /smoke ("));
@@ -266,7 +261,7 @@ fn repeated_explicit_test_selection_runs_each_package_once() {
         "tests.zy",
         &format!(
             "{{ @[package(test(of(/example/one, /example/two)), name(example/smoke))] {} }}",
-            Fixture::executable(0)
+            fixture.executable(0)
         ),
     );
     for packages in [
@@ -304,7 +299,7 @@ fn whole_files_need_no_names_and_library_tests_import_the_library_normally() {
         "smoke.zy",
         &format!(
             r#"@[package(test)] let lib = @(import("lib.zy")) in ({})"#,
-            Fixture::executable(0)
+            fixture.executable(0)
         ),
     );
     fixture.success(&["check", "lib.zy"]);
@@ -317,7 +312,7 @@ fn whole_files_need_no_names_and_library_tests_import_the_library_normally() {
     assert!(
         String::from_utf8_lossy(&library_test.stderr).contains("has role library; expected test")
     );
-    fixture.write("main.zy", &format!("@[package(binary)] ({})", Fixture::executable(0)));
+    fixture.write("main.zy", &format!("@[package(binary)] ({})", fixture.executable(0)));
     fixture.success(&["check", "main.zy"]);
     fixture.success(&["run", "main.zy"]);
     fixture.success(&["build", "main.zy", "--target", "wasm-sps", "--build-dir", "build"]);
@@ -334,7 +329,8 @@ fn whole_files_need_no_names_and_library_tests_import_the_library_normally() {
 #[test]
 fn nested_package_annotations_preserve_normal_execution_and_scope() {
     let fixture = Fixture::new().with_discovery(&["main.zy"]);
-    let source = Fixture::executable(7)
+    let source = fixture
+        .executable(7)
         .replace("! process/exit", r#"@[package(test, name(nested))] ! process/exit"#);
     fixture.write("main.zy", &format!("@[package(binary, name(main))] {source}"));
     fixture.success(&["check", "main.zy"]);
@@ -360,8 +356,8 @@ fn inline_same_file_tests_are_not_cyclic_and_unrelated_packages_are_not_loaded()
         #unrelated = @[package(test, name(unrelated))] ({}),
         #broken = @[package(binary, name(broken))] missing
     )"#,
-            Fixture::executable(0),
-            Fixture::executable(8)
+            fixture.executable(0),
+            fixture.executable(8)
         ),
     );
     fixture.success(&["check", "lib"]);
@@ -400,7 +396,7 @@ fn preflight_checks_every_role_and_executable_before_running_any_test() {
             #a_valid = @[package(test, name(a_valid))] ({}),
             #z_invalid = @[package({role}, name(z_invalid))] {term}
         )"#,
-                Fixture::executable(0)
+                fixture.executable(0)
             ),
         );
         let output = fixture.command(&["test", "-p", "a_valid", "-p", "z_invalid"]);
@@ -425,8 +421,8 @@ fn nonzero_tests_are_reported_and_the_selected_suite_continues() {
         #fail = @[package(test, name(fail))] ({}),
         #pass = @[package(test, name(pass))] ({})
     )"#,
-            Fixture::executable(7),
-            Fixture::executable(0)
+            fixture.executable(7),
+            fixture.executable(0)
         ),
     );
     let output = fixture.command(&["test", "-p", "fail", "-p", "pass"]);
@@ -503,7 +499,7 @@ fn either_conventional_root_is_detected_and_both_are_combined_without_precedence
     fixture.write("workspace.zy", r#"@[discover(include("package.zy", "tests/*.zy"))] ()"#);
     fixture.write(
         "tests/smoke.zy",
-        &format!(r#"@[package(test(of(/example)))] ({})"#, Fixture::executable(0)),
+        &format!(r#"@[package(test(of(/example)))] ({})"#, fixture.executable(0)),
     );
     let show = fixture.success(&["show"]);
     assert_eq!(String::from_utf8_lossy(&show.stdout).matches("library /example (").count(), 1);
@@ -605,7 +601,7 @@ fn check_validates_declared_executable_roles_for_both_names_and_paths() {
     for role in ["binary", "test"] {
         fixture.write(
             "entry.zy",
-            &format!("@[package({role}, name(example))] ({})", Fixture::executable(7)),
+            &format!("@[package({role}, name(example))] ({})", fixture.executable(7)),
         );
         for source in ["example", "entry.zy"] {
             let checked = fixture.success(&["check", source]);
@@ -727,7 +723,7 @@ fn test_packages_accept_explicit_name_and_file_selection() {
         "tests/smoke.zy",
         &format!(
             r#"@[package(test(of(/lib, "../lib.zy")), name(smoke))] ({})"#,
-            Fixture::executable(0)
+            fixture.executable(0)
         ),
     );
     for source in ["smoke", "tests/smoke.zy", "./tests/smoke.zy"] {
@@ -747,7 +743,7 @@ fn registration_wrapper_tests_keep_distinct_subjects_and_explicit_selection() {
     for (subject, name) in [("core", "core-test"), ("wrapped", "wrapper-test")] {
         fixture.write(
             &format!("tests/{name}.zy"),
-            &format!("@[package(test(of(/{subject})), name({name}))] ({})", Fixture::executable(0)),
+            &format!("@[package(test(of(/{subject})), name({name}))] ({})", fixture.executable(0)),
         );
     }
     for (source, selected, excluded) in [
@@ -777,7 +773,7 @@ fn explicit_tests_do_not_activate_dependency_or_test_relationships() {
     ] {
         fixture.write(
             &format!("tests/{name}.zy"),
-            &format!("@[package({role}, name({name}){relations})] ({})", Fixture::executable(code)),
+            &format!("@[package({role}, name({name}){relations})] ({})", fixture.executable(code)),
         );
     }
     let output = fixture.success(&["test", "smoke"]);
@@ -807,14 +803,14 @@ fn code_cycles_reject_before_execution_or_replacing_existing_build_artifacts() {
         "smoke.zy",
         &format!(
             "@[package(test, name(smoke))] let lib = @(import(/lib)) in ({})",
-            Fixture::executable(0)
+            fixture.executable(0)
         ),
     );
     fixture.write(
         "main.zy",
         &format!(
             "@[package(binary, name(main))] let lib = @(import(/lib)) in ({})",
-            Fixture::executable(0)
+            fixture.executable(0)
         ),
     );
     fixture.success(&["test", "smoke"]);
@@ -869,7 +865,7 @@ fn declaration_discovery_order_preserves_resolution_and_explicit_test_order() {
     for name in ["z-last", "a-first"] {
         fixture.write(
             &format!("tests/{name}.zy"),
-            &format!("@[package(test(of(/provider)), name({name}))] ({})", Fixture::executable(0)),
+            &format!("@[package(test(of(/provider)), name({name}))] ({})", fixture.executable(0)),
         );
     }
     let patterns =
@@ -919,18 +915,75 @@ fn discovery_ignores_symlinked_files_and_directories_until_explicitly_selected()
 }
 
 #[test]
+fn installed_cli_loads_providers_without_a_checkout() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.zy",
+        r#"param (/process; /stdio) : @(import("lib/std/builtin.zy")) in
+let (/numeric) = @(import("lib/std/primitive/package.zy")) in
+do sum <- ! numeric/int/add (1 : Int) 2;
+do text <- ! numeric/int/to_string sum;
+! stdio/write_line text { ! process/exit 0 }"#,
+    );
+    fixture.success(&["check", "lib/std/std.zy"]);
+    fixture.success(&["check", "main.zy"]);
+    assert_eq!(fixture.success(&["run", "main.zy"]).stdout, b"3\n");
+    assert!(!fixture.directory.path().join("lib").exists());
+}
+
+#[test]
+fn installed_providers_are_available_through_explicit_project_discovery() {
+    let fixture = Fixture::new().with_discovery(&["lib/std/builtin.zy", "lib/std/primitive/*.zy"]);
+    fixture.write(
+        "entry.zy",
+        r#"param (/process) : @(import(/std/builtin)) in
+let (/numeric) = @(import(/std/primitive/ops)) in
+do status <- ! numeric/int/sub 2 2;
+! process/exit status"#,
+    );
+    fixture.success(&["check", "-p", "/std/builtin"]);
+    fixture.success(&["run", "entry.zy"]);
+    fixture.write("workspace.zy", r#"@[discover(include("**/*.zy"))] ()"#);
+    let unknown = fixture.command(&["check", "-p", "/std/builtin"]);
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("unknown package"));
+}
+
+#[cfg(unix)]
+#[test]
+fn bundled_discovery_skips_symlinked_subdirectories() {
+    let fixture = Fixture::new().with_discovery(&["lib/std/*/system.zy"]);
+    fixture.success(&["check", "-p", "/std/builtin/system"]);
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(fixture.directory.path().join("lib/std")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), fixture.directory.path().join("lib/std/builtin"))
+        .unwrap();
+    assert!(fixture.success(&["show"]).stdout.is_empty());
+}
+
+#[test]
+fn local_sources_take_precedence_and_unrelated_missing_files_stay_missing() {
+    let fixture = Fixture::new();
+    fixture.write("lib/std/builtin.zy", "41");
+    fixture.write("local.zy", r#"(@(import("lib/std/builtin.zy")) : Int)"#);
+    fixture.success(&["check", "local.zy"]);
+    for path in ["lib/std/unknown.zy", "other/builtin.zy", "other/lib/std/builtin.zy"] {
+        fixture.write("missing.zy", &format!("@(import({path:?}))"));
+        let output = fixture.command(&["check", "missing.zy"]);
+        assert!(!output.status.success(), "{path}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(path));
+    }
+}
+
+#[test]
 fn prelude_package_check_run_and_rejected_build_share_one_frontend() {
     let fixture = Fixture::new();
-    let std = repository_root().join("lib/std");
-    let source = format!(
-        r#"@[package(binary, name(example/prelude))]
-param (/process; builtin) : @(import("{}/builtin.zy")) in
+    let source = r#"@[package(binary, name(example/prelude))]
+param (/process; builtin) : @(import("lib/std/builtin.zy")) in
 let stop : Thk (Int -> OS) = process/exit in
 ! stop 0
-"#,
-        std.display()
-    );
-    fixture.write("main.zy", &source);
+"#;
+    fixture.write("main.zy", source);
     fixture.success(&["check", "main.zy"]);
     fixture.success(&["run", "main.zy"]);
     fixture.success(&["build", "main.zy", "--target", "wasm-sps", "--build-dir", "accepted"]);

@@ -14,15 +14,14 @@ and `x86_64` executables (and WebAssembly/WASI), and editor support through the 
 
 Use the Rust toolchain required by [Cargo.toml](Cargo.toml), currently Rust 1.97 or newer.
 On Unix, building the interpreter also requires a C toolchain and `make` for its bundled libffi dependency.
-The commands and import paths below assume a checkout of this repository.
-
-From the repository root, install the CLI:
+From the repository root, install the CLI with Cargo.
 
 ```sh
 cargo install --path cli
 ```
 
-Create `hello-world.zy` in the repository root:
+The CLI includes the [standard library](lib/std/README.md#using-the-bundled-library).
+In an empty directory, create `hello-world.zy` with this program.
 
 ```zydeco
 param (/stdio; /process) : @(import("lib/std/builtin.zy")) in
@@ -42,7 +41,7 @@ The program prints:
 hello, world!
 ```
 
-During development, `cargo run --bin zydeco -- run hello-world.zy` runs the CLI directly from the checkout.
+For development, save `hello-world.zy` at the checkout root and run `cargo run --bin zydeco -- run hello-world.zy`.
 See [CONTRIBUTING.md](CONTRIBUTING.md#build-the-cli) for release builds and additional tooling requirements.
 
 ## Source Files and Libraries
