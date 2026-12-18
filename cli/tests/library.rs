@@ -165,11 +165,6 @@ fn shared_library_c_harness_round_trips_integer_payloads_and_has_only_declared_e
     fields.push(
         r#"
 #wide = ({ fn a b c d e f =>
-  let fix churn (n : Int) : Ret Unit =
-    ! numeric/int/eq (Ret Unit) n 0 { ret () }
-      { do next <- ! numeric/int/sub n 1; ! churn next }
-  in
-  do () <- ! churn 50000;
   do ab <- ! numeric/uint64/add a b;
   do abc <- ! numeric/uint64/add ab c;
   do abcd <- ! numeric/uint64/add abc d;
@@ -424,6 +419,49 @@ let (/numeric) = @(import({primitive:?})) in
         ),
         Err("Builtin"),
     );
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn c_export_preserves_wide_integer_arguments_across_gc() {
+    let fixture = Fixture::new();
+    let source = fixture.write(
+        "library.zy",
+        &format!(
+            r#"
+@[package(library(c, export(root, symbol("after_gc"))), name(example/wide))]
+param val (/Thk; /Ret; /Int; /Int64; /UInt64; /String; /Unit) : @(import({:?})) in
+let (/numeric; /text) = @(import({:?})) in
+({{ fn signed unsigned =>
+  -- The 64 KiB string goes directly to tenured space, collecting the nursery.
+  let fix grow (s : String) : Ret Unit =
+    do len <- ! text/string/byte_length s;
+    ! numeric/int/eq (Ret Unit) len 65536 {{ ret () }}
+      {{ do next <- ! text/string/append s s; ! grow next }}
+  in
+  do () <- ! grow "x";
+  ! numeric/int64/eq (Ret UInt64) signed -9223372036854775808 {{ ret unsigned }} {{ ret 0 }}
+}} : Thk (Int64 -> UInt64 -> Ret UInt64))
+"#,
+            Fixture::builtin(),
+            Fixture::primitive(),
+        ),
+    );
+    Fixture::success(&fixture.build(&source, "sharedlib", "build", &[]));
+    let manifest = fixture.manifest("build", "example.wide", "sharedlib");
+    let executable = fixture.harness(
+        &manifest,
+        "int main(void) { assert(after_gc(INT64_MIN, UINT64_MAX) == UINT64_MAX); }",
+    );
+    let metrics_path = fixture.directory.path().join("metrics.json");
+    let output = Command::new(executable)
+        .env(zydeco_abi::BENCH_METRICS_ENV, &metrics_path)
+        .output()
+        .unwrap();
+    Fixture::success(&output);
+    let metrics: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(metrics_path).unwrap()).unwrap();
+    assert!(metrics["collections"].as_u64().unwrap() > 0, "{metrics}");
 }
 
 #[test]

@@ -13,8 +13,8 @@ use cranelift_module::Module;
 use cranelift_object::ObjectModule;
 use zydeco_abi::{HostCallMode, RuntimeFailure, SpareBox};
 use zydeco_machine::clif::{
-    ALLOC_KIND_OPAQUE, VMCTX_ALLOC_LIMIT, VMCTX_ALLOC_PTR, VMCTX_SPS_LIMIT, VMCTX_SPS_SP,
-    VMCTX_TRANSFER_ARITY, VMCTX_TRANSFER_CLOSURE, VMCTX_TRANSFER_FIRST, VMCTX_TRANSFER_SECOND,
+    ALLOC_KIND_OPAQUE, VMCTX_SPS_LIMIT, VMCTX_SPS_SP, VMCTX_TRANSFER_ARITY, VMCTX_TRANSFER_CLOSURE,
+    VMCTX_TRANSFER_FIRST, VMCTX_TRANSFER_SECOND,
 };
 use zydeco_machine::closure::ClosureField;
 use zydeco_machine::word::ScalarRepresentation;
@@ -352,7 +352,7 @@ pub(crate) fn emit_c_export_wrapper(
         let word = match param {
             | ForeignParameter::Address => c_params[idx],
             | ForeignParameter::Integer(ty) => {
-                wrapper_encode_c_param(&mut builder, vmctx, sp_var, &helper, ty, c_params[idx])
+                wrapper_encode_c_param(&mut builder, vmctx, &helper, ty, c_params[idx])
             }
         };
         wrapper_push_word(&mut builder, vmctx, sp_var, word);
@@ -425,8 +425,8 @@ fn wrapper_ensure_sps(
 }
 
 fn wrapper_encode_c_param(
-    builder: &mut FunctionBuilder<'_>, vmctx: ClifValue, sp_var: Variable, helper: &WrapperHelper,
-    ty: IntegerType, val: ClifValue,
+    builder: &mut FunctionBuilder<'_>, vmctx: ClifValue, helper: &WrapperHelper, ty: IntegerType,
+    val: ClifValue,
 ) -> ClifValue {
     let raw_i64 = match ty {
         | IntegerType::Int8 | IntegerType::Int16 | IntegerType::Int32 => {
@@ -460,39 +460,12 @@ fn wrapper_encode_c_param(
         return builder.ins().bor_imm_u(shifted, 1);
     }
 
-    let bump = builder.ins().load(types::I64, MemFlagsData::trusted(), vmctx, VMCTX_ALLOC_PTR);
-    let limit = builder.ins().load(types::I64, MemFlagsData::trusted(), vmctx, VMCTX_ALLOC_LIMIT);
-    let avail = builder.ins().isub(limit, bump);
-    let has_room = builder.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, avail, 24);
-    let fast = builder.create_block();
-    let slow = builder.create_block();
-    let merge = builder.create_block();
-    builder.append_block_param(merge, types::I64);
-    builder.set_cold_block(slow);
-    builder.ins().brif(has_room, fast, &[], slow, &[]);
-
-    builder.switch_to_block(fast);
-    let w1 = builder.ins().iconst(types::I64, 1);
-    let k = builder.ins().iconst(types::I64, ALLOC_KIND_OPAQUE as i64);
-    builder.ins().store(MemFlagsData::trusted(), w1, bump, 0);
-    builder.ins().store(MemFlagsData::trusted(), k, bump, 8);
-    let next_bump = builder.ins().iadd_imm_s(bump, 24);
-    builder.ins().store(MemFlagsData::trusted(), next_bump, vmctx, VMCTX_ALLOC_PTR);
-    let f_payload = builder.ins().iadd_imm_s(bump, 16);
-    builder.ins().jump(merge, &[BlockArg::Value(f_payload)]);
-
-    builder.switch_to_block(slow);
-    let sp = builder.use_var(sp_var);
-    builder.ins().store(MemFlagsData::trusted(), sp, vmctx, VMCTX_SPS_SP);
-    let w1s = builder.ins().iconst(types::I64, 1);
-    let ks = builder.ins().iconst(types::I64, ALLOC_KIND_OPAQUE as i64);
-    let z = builder.ins().iconst(types::I64, 0);
-    let call = builder.ins().call(helper.alloc_slow, &[vmctx, w1s, ks, z, z]);
-    let s_payload = builder.inst_results(call)[0];
-    builder.ins().jump(merge, &[BlockArg::Value(s_payload)]);
-
-    builder.switch_to_block(merge);
-    let payload = builder.block_params(merge)[0];
+    // Earlier arguments are already rooted on the SPS stack by `wrapper_push_word`.
+    let words = builder.ins().iconst(types::I64, 1);
+    let kind = builder.ins().iconst(types::I64, ALLOC_KIND_OPAQUE as i64);
+    let zero = builder.ins().iconst(types::I64, 0);
+    let call = builder.ins().call(helper.alloc_slow, &[vmctx, words, kind, zero, zero]);
+    let payload = builder.inst_results(call)[0];
     builder.ins().store(MemFlagsData::trusted(), raw_i64, payload, 0);
     payload
 }

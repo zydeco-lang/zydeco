@@ -196,24 +196,6 @@ After a judgment failure the query preserves static facts, while `run_source` re
   or consolidating their orchestration with the query.
   Retain the rejected outcome and its facts.
 
-## C export parameter inline allocator uses stale two-word GC header
-
-Observed at `52633062` on 2026-12-18. [C12](../references/compiler/src/native-runtime.md)
-and [`zydeco-host::gc`](../../lang/host/src/gc.rs) define a one-word (8-byte) `BlockHeader` packed as
-`(size_words << 8) | tag` (`BLOCK_HEADER_BYTES = 8`, `encode_block_header(1, ALLOC_KIND_OPAQUE)`),
-with bit 0 reserved as `FORWARDED_BIT`. The duplicated inline fast-path allocator
-in [`wrapper_encode_c_param`](../../lang/cranelift/src/externs.rs) (`externs.rs:463-482`)
-for `OpaqueBox` (`Int64` and `UInt64`) C export parameters still emits the retired two-word header layout:
-it checks `avail >= 24`, stores `[bump + 0] = 1` (setting `FORWARDED_BIT`) and `[bump + 8] = ALLOC_KIND_OPAQUE`,
-advances `alloc_ptr` by 24, and returns `bump + 16`.
-Any collection encountering a fast-path-allocated `Int64`/`UInt64` C export argument reads a malformed header
-and misinterprets `[bump + 0]` as a forwarding pointer.
-
-- [ ] Update `wrapper_encode_c_param` to share the one-word header encoding (`BLOCK_HEADER_BYTES`,
-  `encode_block_header(1, ALLOC_KIND_OPAQUE)`, `avail >= 16`, payload at `bump + 8`) used
-  by [`lower.rs`](../../lang/cranelift/src/lower.rs).
-- [ ] Add a native C-export regression passing `Int64`/`UInt64` parameters through a GC cycle.
-
 ## Orphaned `ContinuationEntry` metadata inflates scalar-region use counts
 
 Observed at `52633062` on 2026-12-18. [C12](../references/compiler/src/native-runtime.md) records
