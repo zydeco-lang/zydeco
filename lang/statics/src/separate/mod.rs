@@ -5,8 +5,8 @@ use crate::check::judgment::Tyck;
 use crate::check::source::InferenceRegion;
 use crate::check::{
     Action, CheckedExport, CheckedLibrary, CheckedSource, CheckedUnit, CompletionTyping,
-    IntrinsicStatics, LibraryCheckError, PreloadedState, RejectedSource, ReportedError,
-    SourceCheckOutcome, TyckDiagnostics, TyckError, Tycker,
+    LibraryCheckError, PreloadedState, RejectedSource, ReportedError, SourceCheckOutcome,
+    TyckDiagnostics, TyckError, Tycker,
 };
 use crate::query::{ScopedData, TyckDb, TyckOutput};
 use crate::surface_syntax as su;
@@ -402,9 +402,7 @@ pub fn prepare_assembled_library(
     db: &dyn TyckDb, spans: Arc<SpanArena>, scoped: Arc<ScopedArena>, statics: &StaticsArena,
     root_term: su::TermId, root: TermAnnId, contract: &LibraryContract,
 ) -> std::result::Result<CheckedLibrary, LibraryCheckError> {
-    let data = ScopedData::new(db, spans.clone(), scoped.clone(), root_term);
-    let intrinsics = IntrinsicStatics::from_existing(statics);
-    let mut tycker = Tycker::from_assembled(db, data, &spans, &scoped, statics.clone(), intrinsics);
+    let mut tycker = Tycker::for_export(db, &spans, &scoped, statics, root_term);
     let exports: Vec<CheckedExport> = tycker.prepare_library(root, contract)?;
     tycker.strip_checker_state();
     Ok(CheckedLibrary { exports })
@@ -415,9 +413,7 @@ pub fn prepare_assembled_unit(
     db: &dyn TyckDb, spans: Arc<SpanArena>, scoped: Arc<ScopedArena>, statics: &StaticsArena,
     root_term: su::TermId, root: TermAnnId,
 ) -> std::result::Result<CheckedUnit, LibraryCheckError> {
-    let data = ScopedData::new(db, spans.clone(), scoped.clone(), root_term);
-    let intrinsics = IntrinsicStatics::from_existing(statics);
-    let mut tycker = Tycker::from_assembled(db, data, &spans, &scoped, statics.clone(), intrinsics);
+    let mut tycker = Tycker::for_export(db, &spans, &scoped, statics, root_term);
     let initializer = tycker.prepare_unit(root)?;
     tycker.strip_checker_state();
     Ok(CheckedUnit { initializer })
@@ -528,6 +524,85 @@ mod tests {
     #[salsa::input]
     struct SeparateTestCase {
         id: u32,
+    }
+
+    #[salsa::input]
+    struct FactorySource {
+        text: String,
+    }
+
+    #[salsa::tracked(returns(clone), no_eq, unsafe(non_salsa_values))]
+    fn checked_factory(
+        db: &dyn TyckDb, source: FactorySource,
+    ) -> (Arc<SpanArena>, Arc<ScopedArena>, su::TermId, CheckedUnitOutput) {
+        check_standalone(db, source.text(db))
+    }
+
+    // Keep the checked unit across eviction, as the session does. Inspect the
+    // generated definitions before the export checker drops its private arena.
+    #[salsa::tracked(returns(clone), no_eq, unsafe(non_salsa_values), lru = 1)]
+    fn factory_definitions(
+        db: &dyn TyckDb, source: FactorySource, contract: Option<LibraryContract>,
+    ) -> Arc<Vec<(DefId, VarName)>> {
+        let (spans, scoped, root, unit) = checked_factory(db, source);
+        let input =
+            AssembledUnitInput { interface: &unit.interface, body: &unit.body, dep_to_global: &[] };
+        let assembled = assemble_program(db, spans.clone(), scoped.clone(), root, &[input]);
+        let checked = assembled.outcome.into_result().unwrap();
+        let mut tycker = Tycker::for_export(db, &spans, &scoped, &checked.statics, root);
+        if let Some(contract) = contract {
+            tycker.prepare_library(checked.root, &contract).unwrap();
+        } else {
+            tycker.prepare_unit(checked.root).unwrap();
+        }
+        let mut definitions: Vec<_> =
+            tycker.statics.generated_defs.iter().map(|(&id, &name)| (id, name)).collect();
+        definitions.sort_unstable();
+        Arc::new(definitions)
+    }
+
+    #[test]
+    fn factory_definitions_replay_after_eviction() {
+        use zydeco_foundation::arena::derived_id;
+        use zydeco_surface::metadata::{ExportSelector, LibraryExport};
+
+        let mut db = TestDb::default();
+        let contract = LibraryContract {
+            abi: ForeignAbi::C,
+            exports: vec![LibraryExport {
+                selector: ExportSelector::Root,
+                symbol: ForeignSymbolName::parse("f").unwrap(),
+            }],
+        };
+        let factory = |bindings: &str| {
+            let text = format!(
+                "{PREAMBLE}let Int = @(intrinsic(int)) in
+                 param val (() : Unit) in {bindings}
+                 ({{ fn x => ret x }} : Thk (Int -> Ret Int))"
+            );
+            FactorySource::new(&db, text)
+        };
+        let add = factory("let add = @(intrinsic(val/int/add)) in");
+        let plain = factory("");
+        let names = ["left", "right", "__library_builtin__"];
+        for role in [Some(contract), None] {
+            for (current, other, expected) in [(add, plain, &names[..]), (plain, add, &names[2..])]
+            {
+                let before = factory_definitions(&db, current, role.clone());
+                let root = checked_factory(&db, current).2;
+                let space = db.generated_def_spaces().intern(root);
+                assert_eq!(before.len(), expected.len());
+                for (slot, &name) in expected.iter().enumerate() {
+                    assert_eq!(before[slot], (derived_id(space, slot as u32), VarName::new(name)));
+                }
+
+                factory_definitions(&db, other, role.clone());
+                salsa::Database::trigger_lru_eviction(&mut db);
+                let after = factory_definitions(&db, current, role.clone());
+                assert!(!Arc::ptr_eq(&before, &after), "expected fresh export preparation");
+                assert_eq!(before, after);
+            }
+        }
     }
 
     #[salsa::tracked]

@@ -34,6 +34,20 @@ impl Fixture {
         assert!(!diagnostic.contains("panicked"), "{diagnostic}");
         assert!(!self.directory.path().join("build").exists());
     }
+    fn check_factory(&self, role: &str) {
+        let source = |parameter: &str, bindings: &str| {
+            format!(
+                "@[package({role}, name(example/identity))]
+param val {parameter} in
+{bindings}
+({{ fn x => ret x }} : Thk (Int -> Ret Int))"
+            )
+        };
+        let add = "let add = @(intrinsic(val/int/add)) in";
+        self.checked(&source("(() : Unit)", ""), Ok(()));
+        self.checked(&source("(n : Int)", add), Err("Builtin"));
+        self.checked(&source("(() : Unit)", add), Ok(()));
+    }
     fn source(role: &str, body: &str) -> String {
         format!(
             "@[package({role}, name(example/math))]\nlet Thk = @(intrinsic(thk)) in let Ret = @(intrinsic(ret)) in let I = @(intrinsic(int)) in let Unit = @(intrinsic(unit)) in {body}"
@@ -381,6 +395,16 @@ impl Fixture {
         Self::success(&command.output().unwrap());
         executable
     }
+}
+
+#[test]
+fn c_factory_preserves_generated_definitions() {
+    Fixture::new().check_factory(r#"library(c, export(root, symbol("f")))"#);
+}
+
+#[test]
+fn zydeco_factory_preserves_generated_definitions() {
+    Fixture::new().check_factory("library(zydeco)");
 }
 
 #[test]

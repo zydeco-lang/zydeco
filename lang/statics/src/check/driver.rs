@@ -7,6 +7,7 @@ use crate::check::source::{
     CheckedSource, CheckedTermRepository, InferenceRegion, RejectedSource, SourceCheckOutcome,
     TyckDiagnostics, TyckObservation,
 };
+use std::sync::Arc;
 
 impl<'a> Tycker<'a> {
     /// Create a type checker with fresh statics arenas.
@@ -44,7 +45,7 @@ impl<'a> Tycker<'a> {
         db: &'a dyn crate::query::TyckDb, data: crate::query::ScopedData<'a>, spans: &'a SpanArena,
         scoped: &'a ScopedArena, statics: StaticsArena, intrinsics: IntrinsicStatics,
     ) -> Self {
-        Self::build_tycker(
+        let mut tycker = Self::build_tycker(
             db,
             data,
             spans,
@@ -53,7 +54,19 @@ impl<'a> Tycker<'a> {
             intrinsics,
             TermContexts::default(),
             PreloadedState::default(),
-        )
+        );
+        tycker.allocator.resume_after(&tycker.statics);
+        tycker
+    }
+
+    /// Prepare a library entry in a private copy of the assembled arena.
+    pub(crate) fn for_export(
+        db: &'a dyn crate::query::TyckDb, spans: &'a Arc<SpanArena>, scoped: &'a Arc<ScopedArena>,
+        statics: &StaticsArena, root: su::TermId,
+    ) -> Self {
+        let data = crate::query::ScopedData::new(db, spans.clone(), scoped.clone(), root);
+        let intrinsics = IntrinsicStatics::from_existing(statics);
+        Self::from_assembled(db, data, spans, scoped, statics.clone(), intrinsics)
     }
 
     #[allow(clippy::too_many_arguments)]

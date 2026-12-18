@@ -8,7 +8,7 @@ Remove resolved entries once their repair and durable rationale have reached the
 - [Reference drift](reference-drift.md) covers formal calculus, `DESIGN.md` overlap, Cajun relationships,
   pass descriptions, and stale backend terminology.
 - [Compiler boundaries](compiler-boundaries.md) covers inference, diagnostics, monadic closure validation,
-  formatting scope, packages, checker entry points, generated definitions, SPS traversals, labels, and bounded GC.
+  formatting scope, packages, checker entry points, SPS traversals, labels, and bounded GC.
 - [Tooling boundaries](tooling-boundaries.md) covers installed standard-library resolution,
   completion across package contexts, and target-specific benchmark counts.
 

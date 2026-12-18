@@ -218,32 +218,6 @@ The following differences matter when consolidating the implementations.
 - [ ] Share common predicates and test both matchers with recursive prefixes, repeated stack bindings,
   duplicate tags and potentially trapping operands before changing their accepted shapes.
 
-## Generated definitions in library factories
-
-On 2026-12-18, `zydeco check` panicked with `duplicate key in sparse arena` (exit 101) for this C library.
-The same failure occurs with `library(zydeco)` in place of `library(c, export(root, symbol("f")))`.
-Deleting the `let add` line makes both variants pass.
-
-```zydeco
-@[package(library(c, export(root, symbol("f"))), name(example/identity))]
-param val (() : Unit) in
-let add = @(intrinsic(val/int/add)) in
-({ fn x => ret x } : Thk (Int -> Ret Int))
-```
-
-[C2](../references/compiler/src/compiler-data.md) requires replay-stable generated definitions.
-The [integer intrinsic](../../lang/statics/src/check/intrinsics.rs) allocates `left` and `right`.
-[Assembly](../../lang/statics/src/separate/mod.rs) preserves the definitions,
-but [`Tycker::from_assembled`](../../lang/statics/src/check/driver.rs) starts a new
-[`DefGenAllocator`](../../lang/statics/src/alloc.rs) at slot zero for the same root.
-[Preparing the factory parameter](../../lang/statics/src/check/library.rs) then reissues a live key.
-
-- [ ] Resume allocation after the retained definitions or give export preparation a distinct replay-stable space.
-- [ ] Cover both [C exports](../references/language/src/foreign-interfaces.md#compiled-libraries-and-c-exports)
-  and [native units](../references/language/src/foreign-interfaces.md#native-zydeco-units) with
-  and without generated binders, including a repeat after query eviction.
-  Retain rejection of invalid factory domains.
-
 ## Repeated checks of externally resolved trees
 
 On 2026-12-18, two calls to [`CompilerSession::check_resolved`](../../lang/session/src/source/query.rs)

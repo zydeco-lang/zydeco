@@ -4,7 +4,7 @@
 //! which provides a type-safe approach to allocate in a post-type-check arena.
 
 use crate::*;
-use zydeco_foundation::arena::{KeySpaceId, KeySpaceRegistry, derived_id};
+use zydeco_foundation::arena::{ArenaId, KeySpaceId, KeySpaceRegistry, derived_id};
 
 /// Per-root sequential issuer for synthesized [`DefId`]s.
 ///
@@ -20,6 +20,21 @@ pub struct DefGenAllocator {
 impl DefGenAllocator {
     pub fn new(spaces: &KeySpaceRegistry<su::TermId>, root: su::TermId) -> Self {
         Self { key_space: spaces.intern(root), next: 0 }
+    }
+
+    /// Resume past the highest retained slot for this root. Assembly also
+    /// carries definitions from dependencies in their own key spaces.
+    pub(crate) fn resume_after(&mut self, statics: &StaticsArena) {
+        if let Some(last) = statics
+            .generated_defs
+            .iter()
+            .filter(|(id, _)| id.key_space() == self.key_space)
+            .map(|(id, _)| id.raw().into_u32())
+            .max()
+        {
+            // The exhausted cursor stays at u32::MAX until fresh_def reports it.
+            self.next = self.next.max(last.saturating_add(1));
+        }
     }
 
     pub fn fresh_def(&mut self) -> DefId {
@@ -305,6 +320,28 @@ where
 mod tests {
     use super::*;
     use zydeco_foundation::arena::IdAllocator;
+
+    #[test]
+    fn resumed_definitions_follow_the_last_slot_of_their_own_root() {
+        let mut ids = IdAllocator::<zydeco_surface::scoped::arena::ScopedScope>::new();
+        let root = ids.alloc();
+        let dependency = ids.alloc();
+        let spaces = KeySpaceRegistry::default();
+        let mut statics = StaticsArena::default();
+        statics
+            .generated_defs
+            .insert_new(derived_id(spaces.intern(dependency), 11), VarName::new("dep"));
+        let mut allocator = DefGenAllocator::new(&spaces, root);
+        allocator.resume_after(&statics);
+        assert_eq!(allocator.fresh_def(), derived_id(spaces.intern(root), 0));
+
+        statics
+            .generated_defs
+            .insert_new(derived_id(spaces.intern(root), 5), VarName::new("local"));
+        let mut resumed = DefGenAllocator::new(&spaces, root);
+        resumed.resume_after(&statics);
+        assert_eq!(resumed.fresh_def(), derived_id(spaces.intern(root), 6));
+    }
 
     #[test]
     fn def_gen_allocator_exhaustion_preserves_counter() {
