@@ -2,11 +2,11 @@
 
 /// Arenas and builders for high Stack IR nodes.
 pub mod arena;
-/// Validation of lexical ownership, placement in the compiling scheme's fragment, and procedure scope.
+/// Validation of lexical ownership, placement in the selected fragment, and procedure scope.
 pub mod check;
 /// Local join-point contification and Case-of-Join factoring.
 pub mod contify;
-/// Deep copies of SPS subtrees for the duplicating scheme.
+/// Deep copies of SPS subtrees for the duplicating fragment.
 mod copy;
 /// Consumer demands used by normalization.
 pub mod demand;

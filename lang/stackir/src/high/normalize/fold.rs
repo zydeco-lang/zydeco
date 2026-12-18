@@ -261,11 +261,11 @@ impl<'a> NormalizationFolder<'a> {
     }
 
     /// The stack a consumer or a pushed frame receives, the frames to name above it, and the
-    /// stack's demands. Under the full scheme a consumer receives the ambient stack, so a rebuilt
+    /// stack's demands. Under the full fragment a consumer receives the ambient stack, so a rebuilt
     /// frame moves onto the spine.
     fn consumed(&mut self, stack: StackResidual) -> (StackId, Vec<StackId>, Demands) {
         let StackResidual { node, mut spine, demands } = stack;
-        if self.norm.scheme.names_frames()
+        if self.norm.fragment == SpsFragment::Full
             && !matches!(self.norm.arena.inner.stacks[&node], Stack::Var(_))
         {
             spine.push(node);
@@ -604,7 +604,7 @@ impl<'a> NormalizationFolder<'a> {
                 })
             }
             | Computation::LetStack(Let { bindee, tail, .. }) => {
-                if self.norm.scheme.names_frames() {
+                if self.norm.fragment == SpsFragment::Full {
                     self.stack_let(bindee, tail, scope, site)
                 } else {
                     self.branch(tail, scope, Some(bindee), site)
@@ -795,7 +795,7 @@ impl<'a> NormalizationFolder<'a> {
         Step::TailCall(Work::BranchArms { source: branch, position: 0, known, arms, join, site })
     }
 
-    /// Normalize a full-scheme stack let-binding, which names one frame. A movable frame is
+    /// Normalize a stack let that names one frame in full SPS. A movable frame is
     /// delayed, so reductions see through the let; a frame whose argument may trap keeps its let,
     /// and the frames delayed beneath it are named above it, so the trap stays where it was pushed.
     fn stack_let(
@@ -843,15 +843,15 @@ impl<'a> NormalizationFolder<'a> {
     }
 
     /// The scope unknown arms run in, and the stack a rebuilt branch names above it. The arms of
-    /// a guarded branch consume the guard's `•`. The full scheme names a bare branch's delayed
-    /// consumer above it, while the duplicating scheme lets every arm rebuild that consumer.
+    /// a guarded branch consume the guard's `•`. In full SPS we name a bare branch's delayed
+    /// consumer above it. In duplicating SPS each arm rebuilds that consumer.
     fn unknown(&mut self, guard: Option<StackId>, scope: Scope) -> (Scope, BranchJoin) {
         match guard {
             | Some(bindee) => (
                 Scope { values: scope.values, stack: None },
                 BranchJoin::Stack(ScopedStack { node: bindee, scope }),
             ),
-            | None if self.norm.scheme.names_frames() => {
+            | None if self.norm.fragment == SpsFragment::Full => {
                 let join = scope
                     .stack
                     .map(|id| self.norm.delayed_stacks[id.0].clone())
@@ -1448,9 +1448,9 @@ impl<'a> NormalizationFolder<'a> {
         &mut self, tail: CompuId, demands: Demands, site: Option<crate::ir::TermId>,
     ) -> Step<Self> {
         let stack = self.stack();
-        // Under the full scheme the delayed consumer of a bare branch is named frame by
-        // frame above it; a branch-join guard names the whole stack its arms share.
-        let (node, stack_demands) = if self.norm.scheme.names_frames() {
+        // Full SPS names each delayed frame above a bare branch. A branch-join guard
+        // names the entire waiting stack once.
+        let (node, stack_demands) = if self.norm.fragment == SpsFragment::Full {
             let (spine, stack_demands) = self.spine_of(stack);
             (self.norm.arena.name_frames(spine, tail, site), stack_demands)
         } else {

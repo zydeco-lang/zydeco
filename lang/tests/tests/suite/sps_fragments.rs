@@ -1,8 +1,8 @@
-//! Every stack-passing scheme compiles the same programs to the same observable behavior,
+//! Compiling into any of the three SPS fragments preserves observable behavior,
 //! with and without the optional passes, on each compiled backend.
 
 use std::path::PathBuf;
-use zydeco_cli::{CommandCompiler, SpsPass, SpsPlan, SpsScheme};
+use zydeco_cli::{CommandCompiler, SpsFragment, SpsPass, SpsPlan};
 use zydeco_tests::utils::{ExecutionTarget, SourceProgram};
 
 struct Fixture;
@@ -16,11 +16,11 @@ impl Fixture {
             SpsPlan::None,
             SpsPlan::Custom(vec![SpsPass::Localize, SpsPass::Normalize]),
         ];
-        for &scheme in SpsScheme::ALL {
+        for &fragment in SpsFragment::ALL {
             for plan in plans.clone() {
                 for backend in [ExecutionTarget::Exe, ExecutionTarget::WasmSps] {
                     SourceProgram::setup(format!("tests/core/{name}"))
-                        .with_sps_scheme(scheme)
+                        .with_sps_fragment(fragment)
                         .with_sps_passes(plan.clone())
                         .test(backend);
                 }
@@ -28,21 +28,21 @@ impl Fixture {
         }
     }
 
-    /// SPSLow of a core program lowered under `scheme` without optional passes.
-    fn unnormalized(name: &str, scheme: SpsScheme) -> String {
+    /// SPSLow of a core program lowered under `fragment` without optional passes.
+    fn unnormalized(name: &str, fragment: SpsFragment) -> String {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/tests/core").join(name);
         let program = CommandCompiler::default()
-            .with_sps_scheme(scheme)
+            .with_sps_fragment(fragment)
             .with_sps_passes(SpsPlan::None)
             .lower(&path)
             .unwrap_or_else(|error| panic!("fixture {name}: {error}"));
-        assert_eq!(program.sps_scheme(), scheme);
+        assert_eq!(program.sps_fragment(), fragment);
         program.render_sps_low()
     }
 }
 
-macro_rules! schemes_agree {
+macro_rules! fragments_agree {
     ($($name:ident => $file:literal),* $(,)?) => {
         $(
             #[test]
@@ -53,7 +53,7 @@ macro_rules! schemes_agree {
     };
 }
 
-schemes_agree! {
+fragments_agree! {
     codata_order => "codata-order.zy",
     comatch => "comatch.zy",
     constructor_fallback_sharing => "constructor-fallback-sharing.zy",
@@ -74,8 +74,8 @@ schemes_agree! {
 
 #[test]
 fn full_compilation_names_every_frame_and_consumes_only_the_ambient_stack() {
-    let branch_join = Fixture::unnormalized("dispatch.zy", SpsScheme::BranchJoin);
-    let full = Fixture::unnormalized("dispatch.zy", SpsScheme::Full);
+    let branch_join = Fixture::unnormalized("dispatch.zy", SpsFragment::BranchJoin);
+    let full = Fixture::unnormalized("dispatch.zy", SpsFragment::Full);
     let continuations = |low: &str| low.matches("pack-continuation(").count();
     assert_eq!(continuations(&full), continuations(&branch_join), "{full}");
     // Branch-join guards tail-position branches with `let • = • in`; full names frames instead.
@@ -92,8 +92,8 @@ fn full_compilation_names_every_frame_and_consumes_only_the_ambient_stack() {
 
 #[test]
 fn duplicating_compilation_copies_the_consumer_that_branch_join_names_once() {
-    let branch_join = Fixture::unnormalized("dispatch.zy", SpsScheme::BranchJoin);
-    let duplicating = Fixture::unnormalized("dispatch.zy", SpsScheme::Duplicating);
+    let branch_join = Fixture::unnormalized("dispatch.zy", SpsFragment::BranchJoin);
+    let duplicating = Fixture::unnormalized("dispatch.zy", SpsFragment::Duplicating);
     assert!(branch_join.contains("let • = "), "{branch_join}");
     assert!(!duplicating.contains("let • = "), "{duplicating}");
     let continuations = |low: &str| low.matches("pack-continuation(").count();

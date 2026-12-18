@@ -3,19 +3,19 @@
 use super::syntax::*;
 use super::traverse::{Edge, Node, Occurrence, Scopes, Together, Traversal, Visitor};
 use super::variables::Variables;
-use crate::scheme::{FrameShape, PlacementError, SpsScheme, StackConsumer, StackShape};
+use crate::fragment::{FrameShape, PlacementError, SpsFragment, StackConsumer, StackShape};
 
-/// A lexical first-order SPS tree that keeps the stack placement of its scheme's fragment.
+/// A first-order SPS tree preserving its input fragment's stack placement rules.
 #[derive(Debug)]
 pub struct SpsLowProgram {
     arena: FrozenArena<SpsLowArena>,
     root: CompuId,
-    scheme: SpsScheme,
+    fragment: SpsFragment,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum SpsLowValidationError {
-    #[error("computation {compu:?} leaves its scheme's fragment: {error}")]
+    #[error("computation {compu:?} leaves its SPS fragment: {error}")]
     Placement { compu: CompuId, error: PlacementError },
     #[error("computation node {compu:?} occurs more than once in lexical SPSLow")]
     SharedComputation { compu: CompuId },
@@ -49,34 +49,34 @@ pub enum SpsLowValidationError {
 
 impl SpsLowProgram {
     pub fn try_new(
-        arena: SpsLowArena, root: CompuId, scheme: SpsScheme,
+        arena: SpsLowArena, root: CompuId, fragment: SpsFragment,
     ) -> Result<Self, SpsLowValidationError> {
-        Self::validate_parts(&arena.inner, root, scheme)?;
-        Ok(Self { arena: FrozenArena::new(arena), root, scheme })
+        Self::validate_parts(&arena.inner, root, fragment)?;
+        Ok(Self { arena: FrozenArena::new(arena), root, fragment })
     }
 
     /// Recheck ownership, labels, entry contracts, and source protocols.
     pub fn validate(&self) -> Result<(), SpsLowValidationError> {
-        Self::validate_parts(&self.arena.inner, self.root, self.scheme)
+        Self::validate_parts(&self.arena.inner, self.root, self.fragment)
     }
 
     /// Construct an [`SpsLowProgram`] produced by a compiler pass, validating in debug builds.
-    pub(crate) fn from_pass(arena: SpsLowArena, root: CompuId, scheme: SpsScheme) -> Self {
+    pub(crate) fn from_pass(arena: SpsLowArena, root: CompuId, fragment: SpsFragment) -> Self {
         #[cfg(debug_assertions)]
         {
-            Self::try_new(arena, root, scheme)
+            Self::try_new(arena, root, fragment)
                 .expect("closure conversion produces closed first-order SPSLow")
         }
         #[cfg(not(debug_assertions))]
         {
-            Self { arena: FrozenArena::new(arena), root, scheme }
+            Self { arena: FrozenArena::new(arena), root, fragment }
         }
     }
 
     fn validate_parts(
-        arena: &SpsLowInnerArena, root: CompuId, scheme: SpsScheme,
+        arena: &SpsLowInnerArena, root: CompuId, fragment: SpsFragment,
     ) -> Result<(), SpsLowValidationError> {
-        let facts = SpsLowValidator::validate(arena, root, scheme)?;
+        let facts = SpsLowValidator::validate(arena, root, fragment)?;
         let mut variables = facts
             .free_variables(root.into())
             .expect("validated syntax")
@@ -93,9 +93,9 @@ impl SpsLowProgram {
         Ok(())
     }
 
-    /// The scheme whose converted fragment contains this program.
-    pub fn scheme(&self) -> SpsScheme {
-        self.scheme
+    /// The SPS fragment preserved by closure conversion.
+    pub fn fragment(&self) -> SpsFragment {
+        self.fragment
     }
 
     pub fn arena(&self) -> &SpsLowArena {
@@ -118,7 +118,7 @@ impl AsRef<SpsLowArena> for SpsLowProgram {
 }
 
 struct SpsLowValidator<'a> {
-    scheme: SpsScheme,
+    fragment: SpsFragment,
     arena: &'a SpsLowInnerArena,
     error: Option<SpsLowValidationError>,
     labels: IdBitSet<DefId>,
@@ -140,10 +140,10 @@ enum LabelScope {
 
 impl<'a> SpsLowValidator<'a> {
     fn validate(
-        arena: &'a SpsLowInnerArena, root: CompuId, scheme: SpsScheme,
+        arena: &'a SpsLowInnerArena, root: CompuId, fragment: SpsFragment,
     ) -> Result<Variables, SpsLowValidationError> {
         let validator = Self {
-            scheme,
+            fragment,
             arena,
             error: None,
             labels: IdBitSet::new(),
@@ -231,7 +231,7 @@ impl<'a> SpsLowValidator<'a> {
                     }
                     | _ => {}
                 }
-                if let Some(error) = self.scheme.check(computation.stack_use(edge, self.arena)) {
+                if let Some(error) = self.fragment.check(computation, edge, self.arena) {
                     return Err(SpsLowValidationError::Placement { compu: id, error });
                 }
             }
@@ -309,7 +309,7 @@ mod tests {
         fn program(
             arena: SpsLowArena, root: CompuId,
         ) -> Result<SpsLowProgram, SpsLowValidationError> {
-            SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin)
+            SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin)
         }
 
         fn argument(arena: &mut SpsLowArena) -> EntryArgument {
@@ -421,8 +421,8 @@ mod tests {
         let mut arena = SpsLowArena::default();
         let scrut = Triv.build(&mut arena, None);
         let branch = SCoprodMatch { scrut, arms: vec![] }.build(&mut arena, None);
-        let scheme = SpsScheme::BranchJoin;
-        let error = SpsLowValidator::validate(&arena.inner, branch, scheme).err();
+        let fragment = SpsFragment::BranchJoin;
+        let error = SpsLowValidator::validate(&arena.inner, branch, fragment).err();
         assert_eq!(
             error,
             Some(SpsLowValidationError::Placement {
@@ -451,14 +451,14 @@ mod tests {
         let mut arena = SpsLowArena::default();
         let scrut = Triv.build(&mut arena, None);
         let branch = SCoprodMatch { scrut, arms: vec![] }.build(&mut arena, None);
-        let scheme = SpsScheme::Duplicating;
-        let result = SpsLowValidator::validate(&arena.inner, branch, scheme).err();
+        let fragment = SpsFragment::Duplicating;
+        let result = SpsLowValidator::validate(&arena.inner, branch, fragment).err();
         assert_eq!(result, None);
         let stack = StackVar.build(&mut arena, None);
         let root =
             LetStack { binder: StackVar, bindee: stack, tail: branch }.build(&mut arena, None);
         assert_eq!(
-            SpsLowProgram::try_new(arena, root, scheme).unwrap_err(),
+            SpsLowProgram::try_new(arena, root, fragment).unwrap_err(),
             SpsLowValidationError::Placement {
                 compu: root,
                 error: PlacementError::UnexpectedStackLet,
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn full_programs_name_continuation_packages_and_jump_with_the_ambient_stack() {
-        let full = SpsScheme::Full;
+        let full = SpsFragment::Full;
         let mut arena = SpsLowArena::default();
         let label = arena.admin.fresh_def();
         let result = Hole.build(&mut arena, None);
@@ -515,8 +515,8 @@ mod tests {
             when_false,
         }
         .build(&mut arena, None);
-        let scheme = SpsScheme::BranchJoin;
-        let error = SpsLowValidator::validate(&arena.inner, branch, scheme).err();
+        let fragment = SpsFragment::BranchJoin;
+        let error = SpsLowValidator::validate(&arena.inner, branch, fragment).err();
         assert_eq!(
             error,
             Some(SpsLowValidationError::Placement {
@@ -578,7 +578,7 @@ mod tests {
                 let stack = Cons(block, ambient).build(&mut arena, None);
                 let root = SHole(stack).build(&mut arena, None);
                 let variables =
-                    SpsLowValidator::validate(&arena.inner, root, SpsScheme::BranchJoin).unwrap();
+                    SpsLowValidator::validate(&arena.inner, root, SpsFragment::BranchJoin).unwrap();
                 assert!(variables.free_variables(root.into()).unwrap().is_empty());
             })
             .unwrap()

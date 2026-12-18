@@ -8,6 +8,7 @@
 //! self-pull, fusing multi-stage pull-`codata` pipelines into a single local register loop.
 
 use super::{check::FragmentProgram, syntax::*, traverse::EntityId};
+use crate::SpsFragment;
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -28,8 +29,8 @@ impl CompilerPass<FragmentProgram> for Specializer {
     type Error = Infallible;
 
     fn run(&mut self, program: FragmentProgram) -> Result<Self::Output, Self::Error> {
-        let scheme = program.scheme();
-        if scheme.names_frames() {
+        let fragment = program.fragment();
+        if fragment == SpsFragment::Full {
             return Ok(program);
         }
         let (mut arena, mut root) = program.into_program().into_parts();
@@ -40,7 +41,7 @@ impl CompilerPass<FragmentProgram> for Specializer {
             };
             root = apply_specialization(&mut arena, root, opportunity);
         }
-        Ok(FragmentProgram::from_pass(SpsProgram::new(arena, root), scheme))
+        Ok(FragmentProgram::from_pass(SpsProgram::new(arena, root), fragment))
     }
 }
 
@@ -2119,7 +2120,7 @@ fn set_spec_compu_child(compu: &mut Computation, position: usize, child: EntityI
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SpsScheme, high::normalize::Normalizer};
+    use crate::high::normalize::Normalizer;
 
     fn build_stream_pipeline(escape_stream: bool) -> FragmentProgram {
         let mut arena = SpsArena::default();
@@ -2284,7 +2285,7 @@ mod tests {
         let s0_pat: VPatId = s0_def.build(&mut arena, None);
         let root = Let { binder: s0_pat, bindee: s0_clos, tail: let_fold }.build(&mut arena, None);
 
-        FragmentProgram::try_new(SpsProgram::new(arena, root), SpsScheme::BranchJoin).unwrap()
+        FragmentProgram::try_new(SpsProgram::new(arena, root), SpsFragment::BranchJoin).unwrap()
     }
 
     #[test]

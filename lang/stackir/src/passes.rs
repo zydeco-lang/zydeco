@@ -1,7 +1,7 @@
 //! Built-in SPS plans.
 
 use crate::{
-    FragmentError, FragmentProgram, SpsScheme,
+    FragmentError, FragmentProgram, SpsFragment,
     high::{
         contify::Contifier, fmt::Pretty, localize::Localizer, normalize::Normalizer,
         specialize::Specializer, syntax::DefId,
@@ -153,17 +153,17 @@ impl fmt::Display for SpsPlan {
     }
 }
 
-/// The configuration that defines an SPS product: the lowering scheme and the optional passes.
+/// The target SPS fragment and the optional optimizations that preserve it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SpsSelection {
-    pub scheme: SpsScheme,
+    pub fragment: SpsFragment,
     pub plan: SpsPlan,
 }
 
 impl SpsSelection {
-    /// Explain the lowering scheme and the expanded passes with their required phase boundaries.
+    /// Show the chosen fragment and the passes between required phase boundaries.
     pub fn explain(&self) -> String {
-        let Self { scheme, plan } = self;
+        let Self { fragment, plan } = self;
         let stages = plan
             .passes()
             .iter()
@@ -171,8 +171,8 @@ impl SpsSelection {
             .map(|(index, pass)| format!("  {}\n", pass.location(index)))
             .collect::<String>();
         format!(
-            "SPS scheme: {scheme} ({})\nSPS selection: {plan}\n  check closed root (required)\n{stages}  check closed root (required)\n  closure conversion (required)\n",
-            scheme.description()
+            "SPS fragment: {fragment} ({})\nSPS selection: {plan}\n  check closed root (required)\n{stages}  check closed root (required)\n  closure conversion (required)\n",
+            fragment.description()
         )
     }
 }
@@ -261,10 +261,10 @@ impl<W: Write> SpsObserver<W> {
                 traverse::{Together, Traversal},
                 variables::Variables,
             };
-            let scheme = program.scheme();
+            let fragment = program.fragment();
             let program = program.as_program();
             let mut analyses = Together {
-                first: FragmentValidator::new(scheme, &program.arena().inner),
+                first: FragmentValidator::new(fragment, &program.arena().inner),
                 second: Variables::default(),
             };
             Traversal { arena: &program.arena().inner }.run(program.root().into(), &mut analyses);

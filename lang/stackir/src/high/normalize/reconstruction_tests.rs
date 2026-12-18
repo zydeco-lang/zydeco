@@ -19,7 +19,7 @@ impl Fixture {
 
     // Bounded semantic fixtures can copy immutable inputs. Each run receives a
     // fresh allocator, preserving source IDs without duplicating allocation rights.
-    fn input(source: &SpsArena, root: CompuId, scheme: SpsScheme) -> FragmentProgram {
+    fn input(source: &SpsArena, root: CompuId, fragment: SpsFragment) -> FragmentProgram {
         let arena = SpsArena {
             admin: AdminArena {
                 defs: source.admin.defs.clone(),
@@ -40,11 +40,11 @@ impl Fixture {
                 compus: source.inner.compus.clone(),
             },
         };
-        FragmentProgram::try_new(SpsProgram::new(arena, root), scheme).unwrap()
+        FragmentProgram::try_new(SpsProgram::new(arena, root), fragment).unwrap()
     }
 
-    pub(super) fn normalize(source: &SpsArena, root: CompuId, scheme: SpsScheme) -> SpsProgram {
-        Normalizer.run_infallible(Self::input(source, root, scheme)).into_program()
+    pub(super) fn normalize(source: &SpsArena, root: CompuId, fragment: SpsFragment) -> SpsProgram {
+        Normalizer.run_infallible(Self::input(source, root, fragment)).into_program()
     }
 }
 
@@ -84,7 +84,7 @@ fn normalization_folds_comparisons_and_preserves_unknown_operands_and_movement_b
             bindee = Cons(value, bindee).build(&mut arena, None);
         }
         let root = Let { binder: StackVar, bindee, tail }.build(&mut arena, None);
-        let output = Fixture::normalize(&arena, root, SpsScheme::BranchJoin);
+        let output = Fixture::normalize(&arena, root, SpsFragment::BranchJoin);
         let inner = &output.arena().inner;
         match case {
             | Case::True | Case::False => {
@@ -201,7 +201,7 @@ fn normalization_preserves_reconstruction_sites_and_protocols() {
     );
     arena.inner.compu_protocols.insert_new(root, protocol.clone());
 
-    let normalized = Fixture::normalize(&arena, root, SpsScheme::BranchJoin);
+    let normalized = Fixture::normalize(&arena, root, SpsFragment::BranchJoin);
     let snapshot = Snapshot::of(&normalized);
     assert_eq!(snapshot.pattern_protocols.len(), 1);
     assert_eq!(snapshot.value_protocols.len(), 1);
@@ -267,7 +267,7 @@ fn normalization_preserves_empty_and_wide_child_sequences() {
                     (root, [count * 2, count + 1, count + 1, count + 2])
                 }
             };
-            let normalized = Fixture::normalize(&arena, root, SpsScheme::BranchJoin);
+            let normalized = Fixture::normalize(&arena, root, SpsFragment::BranchJoin);
             assert_eq!(Snapshot::of(&normalized).counts, expected);
         }
     }
@@ -331,7 +331,7 @@ fn constructor_alias_payload_elides_variable_binder_over_product() {
     let root =
         Let { binder: Cons(a_pat, StackVar), bindee: s0, tail: arg_b }.build(&mut arena, None);
 
-    let normalized = Fixture::normalize(&arena, root, SpsScheme::BranchJoin);
+    let normalized = Fixture::normalize(&arena, root, SpsFragment::BranchJoin);
     let inner = &normalized.arena().inner;
     assert!(
         !inner.compus.iter().any(|(_, c)| matches!(c, Computation::CoprodMatch(_))),

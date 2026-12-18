@@ -97,8 +97,9 @@ impl CheckedProgram {
             }));
         };
         let core = self.statics.core.as_ref().expect("checked computation must carry CoreProgram");
-        let stackir = zydeco_stackir::RootLowerer { scheme: zydeco_stackir::SpsScheme::BranchJoin }
-            .run_infallible(core);
+        let stackir =
+            zydeco_stackir::RootLowerer { fragment: zydeco_stackir::SpsFragment::BranchJoin }
+                .run_infallible(core);
         Ok(SourceStack { stackir })
     }
 
@@ -121,8 +122,9 @@ impl CheckedProgram {
         let plan = zydeco_statics::BuiltinPackagePlanner::new(&self.statics)
             .for_executable(&signature)
             .map_err(TestPipelineError::Builtin)?;
-        let stackir = zydeco_stackir::RootLowerer { scheme: zydeco_stackir::SpsScheme::BranchJoin }
-            .run_with_builtin(core, Some(&plan));
+        let stackir =
+            zydeco_stackir::RootLowerer { fragment: zydeco_stackir::SpsFragment::BranchJoin }
+                .run_with_builtin(core, Some(&plan));
         Ok(SourceStack { stackir })
     }
 }

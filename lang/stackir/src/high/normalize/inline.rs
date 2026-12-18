@@ -126,7 +126,7 @@ pub(super) fn is_small_closure(arena: &SpsInnerArena, body: CompuId) -> bool {
     }
 }
 
-/// Measure the scheme-invariant cost and free definitions of `root`, returning `None` as soon as
+/// Measure cost and free definitions of `root` independently of stack placement. Return `None` as soon as
 /// recursion (`SFix` or recursive `LetProc`) is encountered or `cost` exceeds `limit`.
 pub(super) fn analyze_small_body(
     arena: &SpsInnerArena, root: CompuId, limit: usize,
@@ -285,7 +285,7 @@ fn visit_compu(
             work.push(WorkItem::Enter((*bindee).into()));
         }
         | Computation::LetStack(Let { bindee, tail, .. }) => {
-            // Administrative stack naming is scheme-specific and costs zero.
+            // Naming a frame or guarding a branch costs nothing in any fragment.
             work.push(WorkItem::Enter((*tail).into()));
             work.push(WorkItem::Enter((*bindee).into()));
         }

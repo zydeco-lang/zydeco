@@ -40,9 +40,9 @@ _arguments "${_arguments_options[@]}" : \
 (passes)
 _arguments "${_arguments_options[@]}" : \
 '--sps-passes=[Explain \`default\`, \`none\`, or a comma-separated list such as normalize,normalize]:PLAN:_default' \
-'--sps-scheme=[Explain the selection under this stack-passing scheme]:SCHEME:((dup\:"Copy the consumer stack into every arm of a branch"
-br\:"Name the consumer stack once at each branch (default)"
-full\:"Name every frame as it is pushed"))' \
+'--sps-fragment=[Explain the plan for this SPS fragment]:FRAGMENT:((full\:"Name each pushed frame with a stack let"
+br\:"Branch-join shares the waiting stack across all arms of a split (default)"
+dup\:"Copy the waiting stack into each arm without stack lets"))' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -114,9 +114,9 @@ _arguments "${_arguments_options[@]}" : \
 '--target=[Target backend]:TARGET:(zir object staticlib sharedlib wasm-sps exe)' \
 '--representation=[Local representation policy for native, ZASM, and Wasm targets]:REPRESENTATION:(boxed direct local shared)' \
 '--sps-passes=[SPS passes\: default, none, or a comma-separated list; order and duplicates are preserved]:PLAN:_default' \
-'--sps-scheme=[Where SPS lowering names the current stack]:SCHEME:((dup\:"Copy the consumer stack into every arm of a branch"
-br\:"Name the consumer stack once at each branch (default)"
-full\:"Name every frame as it is pushed"))' \
+'--sps-fragment=[Select the SPS fragment produced by lowering]:FRAGMENT:((full\:"Name each pushed frame with a stack let"
+br\:"Branch-join shares the waiting stack across all arms of a split (default)"
+dup\:"Copy the waiting stack into each arm without stack lets"))' \
 '-b+[Build Directory]:BUILD_DIR:_files' \
 '--build-dir=[Build Directory]:BUILD_DIR:_files' \
 '-r+[Runtime directory]:RUNTIME_DIR:_files' \
@@ -193,7 +193,7 @@ esac
 _zydeco_commands() {
     local commands; commands=(
 'show:List the project'\''s packages and relationships without checking or executing code' \
-'passes:List optional compiler passes and SPS schemes, or explain a selected SPS plan' \
+'passes:List optional compiler passes and SPS fragments, or explain a selected SPS plan' \
 'fmt:Format Zydeco source files in place' \
 'run:Run a zydeco program' \
 'check:Check a source package and its code dependencies, including its declared executable role' \
@@ -223,7 +223,7 @@ _zydeco__subcmd__fmt_commands() {
 _zydeco__subcmd__help_commands() {
     local commands; commands=(
 'show:List the project'\''s packages and relationships without checking or executing code' \
-'passes:List optional compiler passes and SPS schemes, or explain a selected SPS plan' \
+'passes:List optional compiler passes and SPS fragments, or explain a selected SPS plan' \
 'fmt:Format Zydeco source files in place' \
 'run:Run a zydeco program' \
 'check:Check a source package and its code dependencies, including its declared executable role' \

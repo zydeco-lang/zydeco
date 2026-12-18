@@ -22,9 +22,9 @@ cargo bench-zydeco verify --scale smoke
 cargo bench-zydeco run --scale standard --warmup 3 --samples 10 \
   --save build/bench/standard.json
 
-# Sweep Zydeco representation policies and SPS schemes on a tier or workload
+# Sweep Zydeco representation policies and SPS fragments on a tier or workload
 cargo bench-zydeco ablate --workload memory-functors/functor-stencil \
-  --representations boxed,direct,local,shared --sps-schemes branch-join,dup
+  --representations boxed,direct,local,shared --sps-fragments br,dup,full
 
 # Profile in-process Zydeco compiler phases (check, SPS lowering, Cranelift emission)
 cargo bench-zydeco compiler --iterations 10
@@ -57,6 +57,14 @@ Each benchmark workload lives under `bench/suites/<tier>/<name>/` with a `bench.
 | `memory-functors` | Static `val` functor elimination and raw `Int64` `ScalarKernel` regions | `memory-functors/functor-stencil` |
 
 ## Telemetry and Reproducibility
+
+`ablate` keeps the default SPS pass sequence. Use the
+[stream allocation experiment](../docs/evaluations/2026-12-16-native-performance/README.md#stream-allocation-by-sps-fragment)
+to vary individual passes independently of the fragment. The
+[four representation strategies](../docs/references/compiler/src/representation-and-scalar-regions.md#policy-selection)
+give Wasm only two scalar boxing modes. Its
+[current unboxing counts](../docs/todos/tooling-boundaries.md#target-specific-benchmark-counts) estimate native
+opportunities. Only the native Zydeco runtime reports allocated bytes through exit telemetry.
 
 - Child executions run directly under Unix `wait4` without intermediate shell or Python processes,
   recording wall time, user/system CPU time, peak RSS, and page faults.

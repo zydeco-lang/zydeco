@@ -1,6 +1,6 @@
 //! Deep copies of SPS subtrees into fresh nodes of the same arena.
 //!
-//! The duplicating scheme compiles every arm of a branch against its own copy of the consumer stack,
+//! The duplicating fragment compiles every arm of a branch against its own copy of the consumer stack,
 //! and lexical ownership requires each copy to own its nodes. A copy keeps definition identities,
 //! which stay lexically scoped because copies land in disjoint arms, and carries each node's source
 //! site, protocol evidence, and builtin provenance.

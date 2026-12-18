@@ -31,17 +31,19 @@ Four coordinated layers were added across `zydeco-host`, `zydeco-machine`, `zyde
 
 1. **Generational nursery GC (`GenerationalHeap`)**: replaces single-generation `CheneyHeap`
    in the native Cranelift runtime with a 256 KiB nursery, a growing tenured space (starting
-   at 512 KiB with 4x growth headroom), and a 64 KiB direct-tenuring threshold.
-   Because `Scanned` heap blocks are immutable after initialization, minor collections promote nursery survivors
-   into tenured space with zero write barriers while preserving interior product pointers via `BlockStartIndex`.
+   at 512 KiB with 4x growth headroom), and a 64 KiB direct-tenuring threshold in the Rust allocator.
+   Because `Scanned` heap blocks are immutable after initialization,
+   minor collections promote nursery survivors into tenured space with zero write barriers.
+   The measured revision used `BlockStartIndex` for interior pointers.
+   The [current collector](../../references/compiler/src/native-runtime.md#managed-allocation) requires payload bases.
 2. **Flattened continuations and single-block inline-tuple constructors**: keeps zero-capture
    and multi-capture continuation environments directly on `sps_storage` without allocating a heap capture product,
    and packs non-escaping multi-field constructor payloads into a single `Scanned` heap cell marked
    with `RuntimeWord::HEAP_CTOR_INLINE_BIT`.
 3. **Six-pass High-SPS pipeline (`normalize`, `localize`, `specialize`, `contify`, `normalize`, `localize`) and exact exit-`Kont` label placement**:
    adds `Specializer` (forwarding unwrap/hoist plus coinductive stream/call-pattern specialization up to 24 stages and
-   16 parameters), `Contifier` (branch-guarded join points, Case-of-Join constructor factoring, and unified
-   plain/`CoCase` prefix plus nested-helper tail-recursive contification), CPS combinator inlining
+   16 parameters), branch-guarded join contraction during localization, and `Contifier` for Case-of-Join factoring and
+   tail-recursive procedures with plain or `CoCase` prefixes and nested helpers. It also adds CPS combinator inlining
    (`MAX_CPS_INLINE_COST = 44`), straight-line prefix commutation, constructor alias payload recovery, and `non_tail`
    call tracking in `low::convert::procedures` so cold exit continuations do not demote enclosing tail-recursive loops
    to `Closed`.
@@ -52,7 +54,7 @@ Four coordinated layers were added across `zydeco-host`, `zydeco-machine`, `zyde
    via intra-case `RawScalarPlan` (decoding protocol-typed preheader inputs once and excluding promoted definitions
    from GC root spills), lowers `AddrOffset` displacements directly in raw `Int`,
    elides redundant narrowing on `Int`/`UInt` decodes and overflow-free `Mod`/positive-`Div`,
-   and strength-reduces constant signed and unsigned `div`/`mod` via Hacker's Delight `smulhi` and shifts/masks.
+   and uses shifts and masks for power-of-two divisors and `smulhi` for other positive signed divisors above one.
 
 ## Large-scale runtime and allocation comparison
 
@@ -107,9 +109,9 @@ where shorter workloads approach the ~1.1 ms macOS child-process startup floor:
 
 ## Attribution and reference-compiler ceilings
 
-Comparing `zydeco-exe` against both `34afb763`
-and the `rustc -O3` / `cc -O3` reference ceilings clarifies what each optimization layer contributed and
-where remaining margins come from:
+The comparisons against `34afb763`, `rustc -O3` and `cc -O3` measure the combined changes.
+The mechanisms below help interpret those results.
+Individual contributions require [separate pass comparisons](#stream-allocation-by-sps-fragment).
 
 - **Compositional `codata` pipelines (`retained-stream-query`, `codata-pipeline`, `codata-streams`)**:
   `Specializer` fuses all 16 stages of `retained-stream-query`, all 10 stages of `codata-pipeline`,
@@ -175,3 +177,63 @@ cargo bench-zydeco compare \
 # Compiler phase latency profile
 cargo bench-zydeco compiler --iterations 5
 ```
+
+## Stream allocation by SPS fragment
+
+A follow-up on 2026-12-18 isolated the two middle passes of the default plan
+on [`codata.zy`](../../../bench/suites/control-codata/codata-streams/codata.zy).
+Each cell below gives `allocated_bytes` for one native process at input `500`, with `--representation local`.
+All 18 processes printed `188500` and reported zero collections.
+The runs used macOS arm64, Rust 1.100.0, and the debug CLI with verification enabled.
+Use `git ls-tree HEAD lang cli/src runtime lib/std bench/suites/control-codata/codata-streams`
+to identify the relevant source trees.
+The measured IDs were `b5d8ee5aee3e` (`lang`), `2166a21f779c` (`cli/src`), `92d28a11da85` (`runtime`),
+`5252ae698d3b` (`lib/std`), and `bc6aba32cf4b` (workload).
+
+| SPS plan | Branch join (`br`) | Duplicating (`dup`) | Full (`full`) |
+| --- | ---: | ---: | ---: |
+| `none` | 240,864 | 240,864 | 240,864 |
+| `normalize` | 146,312 | 146,312 | 146,312 |
+| Two rounds of `normalize,localize` | 82,216 | 82,216 | 82,216 |
+| Insert `specialize` between rounds | 144 | 144 | 82,216 |
+| Insert `contify` between rounds | 82,216 | 82,216 | 82,216 |
+| `default` (insert both, in that order) | 144 | 144 | 82,216 |
+
+In `br` and `dup`, inserting `specialize` alone reproduced the default plan's allocation reduction. Both
+[middle passes](../../references/compiler/src/sps/normalization-and-demand.md#coinductive-call-pattern-specialization)
+leave `full` unchanged.
+Comparing fragments only under `default` therefore mixes stack placement with eligibility for specialization.
+The counts describe allocations for this input only.
+The earlier tables remain measurements of the December 16 implementation.
+
+To repeat the comparison, run the following commands at the repository root and inspect `allocated_bytes`
+and `collections` in each generated JSON file.
+
+```sh
+set -eu
+cargo build --locked --bin zydeco
+src=bench/suites/control-codata/codata-streams/codata.zy
+out=$(mktemp -d target/codata.XXXXXXXX)
+for fragment in br dup full; do
+  for plan in none normalize normalize,localize,normalize,localize \
+    normalize,localize,specialize,normalize,localize \
+    normalize,localize,contify,normalize,localize default; do
+    dir="$out/$fragment-$plan"
+    target/debug/zydeco build "$src" --target exe --build-dir "$dir" --representation local \
+      --sps-fragment "$fragment" --sps-passes "$plan" --verify-passes
+    answer=$(ZYDECO_BENCH_METRICS_PATH="$dir.json" "$dir/codata.exe" 500)
+    test "$answer" = 188500
+  done
+done
+printf 'Metrics in %s\n' "$out"
+```
+
+For scope, on the same 2026-12-18 checkout, tracked Rust files contained 169,794 lines
+including tests, comments, and blanks.
+`lang/statics/src` accounted for 36,892 and `lang/stackir/src` for 27,620.
+The 633 lines under `lang/ir/src` outside `protocol.rs` and `protocol/` include syntax,
+formatting, traversal, and validation.
+These source sizes describe what each count includes.
+Use the phase timings above to assess cost.
+To reproduce a count, pipe `git ls-files -z -- '*.rs'` into `xargs -0 wc -l`,
+restricting the path pattern for a particular subtree.

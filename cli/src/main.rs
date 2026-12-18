@@ -6,7 +6,7 @@ use zydeco_cli::{
     BuildOptions, BuildTarget, Cli, CommandCompiler, Commands, CompileError, DiagnosticRenderer,
     Executable, ExecutionError, ExecutionRunner, ExecutionTarget, NativeError,
     RepresentationStrategy, SourceFormatError, SourceFormatOutcome, SourceFormatter,
-    SourceSelection, SpsInspection, SpsPass, SpsPlan, SpsPlanError, SpsScheme, SpsSelection,
+    SourceSelection, SpsFragment, SpsInspection, SpsPass, SpsPlan, SpsPlanError, SpsSelection,
     TargetArchitecture, TargetOs, TestTarget,
 };
 use zydeco_session::source::{
@@ -54,11 +54,11 @@ impl Application {
                 self.show_packages(packages)?;
                 Ok(0)
             }
-            | Commands::Passes { sps_passes, sps_scheme } => {
-                if sps_passes.is_some() || sps_scheme.is_some() {
+            | Commands::Passes { sps_passes, sps_fragment } => {
+                if sps_passes.is_some() || sps_fragment.is_some() {
                     let plan = sps_passes.as_deref().map(str::parse).transpose()?;
                     let selection = SpsSelection {
-                        scheme: sps_scheme.map(Into::into).unwrap_or_default(),
+                        fragment: sps_fragment.map(Into::into).unwrap_or_default(),
                         plan: plan.unwrap_or_default(),
                     };
                     print!("{}", selection.explain());
@@ -68,12 +68,12 @@ impl Application {
                         println!("  {pass}: {}", pass.description());
                     }
                     println!("Selections: default, none, or a comma-separated pass list.");
-                    println!("Stack-passing schemes:");
-                    for scheme in SpsScheme::ALL {
-                        println!("  {scheme}: {}", scheme.description());
+                    println!("SPS fragments ({} by default):", SpsFragment::default());
+                    for fragment in SpsFragment::ALL {
+                        println!("  {fragment}: {}", fragment.description());
                     }
                     println!(
-                        "Use --sps-passes PLAN and --sps-scheme SCHEME to explain a selection."
+                        "Use --sps-passes PLAN and --sps-fragment FRAGMENT to explain a selection."
                     );
                 }
                 Ok(0)
@@ -130,7 +130,7 @@ impl Application {
                     .compiler
                     .with_representation(representation.map(Into::into).unwrap_or_default())
                     .with_sps_passes(plan)
-                    .with_sps_scheme(pipeline.sps_scheme.map(Into::into).unwrap_or_default())
+                    .with_sps_fragment(pipeline.sps_fragment.map(Into::into).unwrap_or_default())
                     .with_pass_inspection(SpsInspection {
                         trace: pipeline.trace_passes,
                         verify: pipeline.verify_passes,

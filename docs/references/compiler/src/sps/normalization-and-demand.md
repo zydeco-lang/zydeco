@@ -82,13 +82,12 @@ Each invocation starts with a multi-use inlining budget of `max(6 × reachable c
 A directly forced closure literal reduces, and a variable-bound general closure moves
 into its force when it has one syntactic occurrence.
 Recursion (`SFix` and recursive `LetProc`) is never unfolded.
-Small non-recursive closures and known-tag comatch arms within a conservative,
-scheme-invariant cost budget (`MAX_INLINE_COST = 12`, ignoring administrative `LetStack` frames) may also inline
-across multiple force sites, bounded by a nesting depth cap (`MAX_INLINE_DEPTH`) and a program-wide growth budget.
-Closures and non-recursive procedures
-whose body forces a leading `LetArg`-bound parameter (higher-order CPS combinators such
-as checked memory view accessors) receive a dedicated cost ceiling (`MAX_CPS_INLINE_COST = 44`),
-enabling multi-use CPS helpers to inline on both normalization passes.
+Small non-recursive closures and known-tag comatch arms can inline at multiple force sites.
+All three fragments use the same cost limit (`MAX_INLINE_COST = 12`), ignoring administrative `LetStack` frames.
+The nesting limit is `MAX_INLINE_DEPTH = 8`. Higher-order CPS combinators such
+as checked memory view accessors qualify for a higher limit (`MAX_CPS_INLINE_COST = 44`).
+The [cost analysis](../../../../../lang/stackir/src/high/normalize/inline.rs) grants this limit
+when it finds a direct force of a leading `LetArg` parameter within `4 × MAX_CPS_INLINE_COST` computation visits.
 Bodies containing string literals (`Literal::String`), direct host external calls (`ExternCall`),
 or captures resolving to host externals (`KnownValue::External`) or string literals are excluded from multi-use inlining
 so shared I/O and error handlers stay bound for localization without duplicating host calls or string data.
@@ -100,9 +99,8 @@ or product tags while demoting exclusive closures, procedures, strings,
 and host externals back to their outer binding—and freshens every `ValuePattern`,
 `LetProc`, and `SFix` binder in the inlined scope with fresh `DefId`s from `arena.admin`,
 propagating both freshening and inline depth across entered single-use closures and procedures.
-Under `SpsScheme::Duplicating`, duplicating a delayed continuation
-across residual branch arms likewise freshens binders inside the duplicated continuation chain
-so output definition IDs remain unique.
+In `SpsFragment::Duplicating`, each residual arm gets a fresh copy of the delayed continuation chain,
+including fresh definition IDs for its binders.
 A comatch dictionary inlines at a force site only when the call stack exposes a known destructor tag,
 measuring and expanding solely the selected arm; if all uses inline, `Demand::Absent` drops the original binding,
 whereas surviving value-position or unknown-tag uses keep it bound once.
@@ -137,7 +135,7 @@ on the stack and enclosing blocks capture them directly.
 The [fragment validator](../../../../../lang/stackir/src/high/check.rs) checks this scope alongside ownership
 and placement.
 It rejects a call outside its procedure's lexical scope and any procedure used as a value.
-A call consumes its stack, so under the full scheme it receives `•`.
+In full SPS, a procedure call receives `•` like any other stack consumer.
 
 The source language has no procedures.
 The [`localize` pass](../../../../../lang/stackir/src/high/localize.rs) introduces them across three forms:
@@ -151,6 +149,8 @@ under `BranchJoin` and `Full`, removing `Kont` barriers so enclosing closures an
 - **Case-of-Join contraction** fires when `M` (after any leading `LetProc`s
   that do not mention `p`) matches constructors on `p` and at least one branch arm returns a direct
   or let-bound nullary constructor through a straight-line prefix of `LetValue`, `ProductMatch`, or `MemoryStep` nodes.
+  The direct-return scans inspect at most `MAX_PREFIX_STEPS = 16` computations, including the return.
+  They recognize nullary constructors by shape and tag, independently of library names.
   Arms reached by a single direct leaf with no residual dispatch consumer inline directly
   at that leaf (binding non-empty payloads via `LetValue`), while arms reached multiple times
   or alongside a residual non-direct arm factor into shared `LetProc`s (0-arg
@@ -169,38 +169,40 @@ and contifies non-escaping `SFix` fixed points into recursive `LetProc` bindings
 A single traversal records first-class value escapes, lexically resolved procedure dependencies
 and free value variables, and enclosing closure or fixed-point barriers
 for every candidate binding and existing procedure.
-A fixed-point pass then computes the sound set of localized procedures: a candidate
-whose binder never escapes as a first-class value (and, for `LetValue`, is called at least once
-in its tail) localizes whenever either no call lies under a remaining un-localized closure or fixed-point body,
-or its transitive lifted free value count stays within the cross-closure capture budget (`MAX_CROSS_CLOSURE_CAPTURES`).
+The fixed-point analysis excludes binders that escape as first-class values
+and `LetValue` candidates with no calls in their tail.
+If a call crosses a remaining closure, fixed-point, or continuation boundary, the candidate can still localize
+when it captures at most two distinct free values transitively (`MAX_CROSS_CLOSURE_CAPTURES = 2`).
 Value-closed and small-capture helper chains and recursive fixed points called from inner closures
 therefore localize together, while procedures with large capture sets called under remaining closures stay bound
 to avoid duplicating many captured values across escaping environments.
-The rewrite replaces the eligible bindings and their calls in place,
-and the result is revalidated in the program's scheme.
-The default plan runs `normalize,localize,specialize,contify,normalize,localize`,
-so initial normalization and localization expose second-class procedures to specialization and contification,
-and the second round folds newly introduced local joins and CPS helpers; `localize,normalize` hands procedures
-to the normalizer instead.
+The rewrite replaces eligible bindings and calls in place, preserving the program's fragment.
+The [default plan](../architecture.md#built-in-plans-and-phase-boundaries) first exposes second-class procedures
+to specialization and contification, then folds the resulting local joins and CPS helpers.
+The custom plan `localize,normalize` hands localized procedures directly to the normalizer.
 
 Normalization keeps procedures as it keeps shared closures.
 A procedure called exactly once moves its body to that call, the paper's procedure β at a single site.
 Small multi-use non-recursive CPS procedures within `MAX_CPS_INLINE_COST`
 that force a leading argument also inline into their call sites.
-A procedure whose rebuilt tail no longer calls it is dropped, and the others stay bound with their bodies rebuilt
-over a fresh `•`; under the full scheme a call names the frames it receives, as other consumers do.
+A procedure whose rebuilt tail no longer calls it is dropped, and the others stay bound
+with their bodies rebuilt over a fresh `•`.
+In full SPS, stack lets name each frame supplied to a call.
 Closure conversion lowers procedures to [labels](../closure-conversion.md#correspondence-with-sps_l).
 
 ## Coinductive Call-Pattern Specialization
 
 The [`specialize` pass](../../../../../lang/stackir/src/high/specialize.rs) eliminates intermediate closures,
 return continuations, and step constructors across multi-stage pull-`codata` pipelines.
-Under `SpsScheme::Full`, it returns the program unchanged.
-On `Duplicating` and `BranchJoin` programs, it runs two resumable stages built on `Explicit` folders:
+Specialization looks for explicit frames on call stacks.
+In `SpsFragment::Full` every call receives `•`, so the pass leaves the program unchanged.
+In `Duplicating` and `BranchJoin` it runs two resumable stages built on `Explicit` folders.
 
 - **Stage S1 (unwrap and hoist)** removes forwarding wrappers (`letproc p • = letproc rec q • = ... in q ! •`)
   and hoists value-closed `LetProc` chains out of closure wrappers
   so downstream stages observe each producer procedure directly.
+  When unwrapping, the implementation keeps the inner definition if only the outer name starts with `__`.
+  Otherwise it keeps the outer definition and freshens the inner body.
 - **Stage S2 (iterative call-pattern specialization)** specializes recursive consumer procedures
   against argument slots supplied by closure wrappers (`{ • -> q ! arg(...) :: • }`)
   whose `CoCase` arms yield constructor pairs `(elem, { • -> q ! next_args :: • })` or self-pull.
@@ -215,13 +217,16 @@ While the [`localize` pass](../../../../../lang/stackir/src/high/localize.rs) ha
 intraprocedural branch-guarded continuations and Case-of-Join contraction,
 the [`contify` pass](../../../../../lang/stackir/src/high/contify.rs) lowers trailing return continuations (`Kont`)
 on tail-recursive procedures into local second-class `LetProc` join points before closure conversion.
-Under `SpsScheme::Full`, it returns the program unchanged.
+In `SpsFragment::Full` every call receives `•`, so there is no trailing continuation on the call to contify.
 On `Duplicating` and `BranchJoin` programs, it clones an eligible recursive `LetProc` called
 with a trailing `Kont` (either at a single external call site or at up to four call sites
 for small value-closed leaf loops) into a local `LetProc` whose ambient `Ret` leaves jump directly to a hoisted `join`
 (or, when `Kont` immediately matches constructors returned by every recursive exit, Case-of-Join `join_arm` procedures).
 Eligible procedures match a unified call prefix—either `1..=16` leading `LetArg`s (`Plain`) or a `CoCase` over `•`
 whose arms each peel `0..=16` `LetArg`s (`CoCase`)—and may contain nested helper `LetProc`s that forward `•`.
+For procedures with several external calls, the pass limits the body to `MAX_CLONE_COMPU_NODES = 24` computation nodes
+and spends at most `MAX_CONTIFIED_CLONES = 8` clones across the program.
+Single-site rewrites do not consume this budget.
 Every 1-arg join procedure records `StackProtocol::Argument(pat_proto, StackProtocol::Unknown)` in `compu_protocols`
 from the continuation binder's `pattern_protocols`, preserving source protocol evidence across closure conversion.
 

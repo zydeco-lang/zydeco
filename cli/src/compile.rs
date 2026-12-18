@@ -10,7 +10,7 @@ use zydeco_session::{
     ProgramAnalysis,
 };
 use zydeco_stackir::{
-    FragmentProgram, RootLowerer, SpsLowPipeline, SpsLowProgram, SpsScheme,
+    FragmentProgram, RootLowerer, SpsFragment, SpsLowPipeline, SpsLowProgram,
     passes::{SpsFailure, SpsInspection, SpsObserver, SpsPlan, SpsSelection},
 };
 
@@ -69,9 +69,9 @@ impl CommandCompiler {
         self
     }
 
-    /// Select where subsequent SPS lowering names the current stack.
-    pub fn with_sps_scheme(mut self, scheme: SpsScheme) -> Self {
-        self.sps.scheme = scheme;
+    /// Select the SPS fragment for subsequent compilations.
+    pub fn with_sps_fragment(mut self, fragment: SpsFragment) -> Self {
+        self.sps.fragment = fragment;
         self
     }
 
@@ -256,7 +256,7 @@ pub struct BackendProgram {
 }
 
 impl BackendProgram {
-    /// Lower and freeze an executable under the selected scheme and pass plan.
+    /// Lower and freeze an executable under the selected fragment and pass plan.
     pub fn lower_with_selection(
         executable: ExecutableProgram, selection: &SpsSelection, inspection: SpsInspection,
     ) -> Result<Self, CompileError> {
@@ -267,7 +267,7 @@ impl BackendProgram {
         core: &CoreProgram, builtin: Option<&BuiltinPackagePlan>, selection: &SpsSelection,
         inspection: SpsInspection,
     ) -> Result<Self, CompileError> {
-        let SpsSelection { scheme, plan } = selection;
+        let SpsSelection { fragment, plan } = selection;
         let lower_sps = |program: FragmentProgram| {
             if inspection.enabled() {
                 let mut observer = SpsObserver { inspection, output: std::io::stderr().lock() };
@@ -281,7 +281,7 @@ impl BackendProgram {
         };
         let sps_low = pipeline![
             |core| Ok::<_, CompileError>(
-                RootLowerer { scheme: *scheme }.run_with_builtin(core, builtin),
+                RootLowerer { fragment: *fragment }.run_with_builtin(core, builtin),
             ),
             lower_sps,
         ]
@@ -301,9 +301,9 @@ impl BackendProgram {
         &self.sps_passes
     }
 
-    /// The scheme whose fragment this backend input lies in.
-    pub fn sps_scheme(&self) -> SpsScheme {
-        self.sps_low.scheme()
+    /// The SPS fragment preserved by lowering.
+    pub fn sps_fragment(&self) -> SpsFragment {
+        self.sps_low.fragment()
     }
 
     /// Reconfigure native/Wasm lowering representation policy.

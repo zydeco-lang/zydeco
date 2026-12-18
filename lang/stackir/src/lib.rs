@@ -18,9 +18,9 @@ pub mod arena;
 pub mod builtin;
 pub use builtin::*;
 
-/// Stack-passing compilation schemes and their fragments' placement rules.
-pub mod scheme;
-pub use scheme::{PlacementError, SpsScheme};
+/// SPS fragments and their stack placement rules.
+pub mod fragment;
+pub use fragment::{PlacementError, SpsFragment};
 
 mod pipeline;
 pub use pipeline::SpsLowPipeline;

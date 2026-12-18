@@ -1,10 +1,10 @@
-use crate::SpsScheme;
+use crate::SpsFragment;
 use crate::high::syntax::*;
 pub use zydeco_abi::HostCallMode;
 
 impl ExternalFunction {
-    /// Wrap an external call in an SPS closure compiled under `scheme`.
-    pub fn make_function<Arena>(self, scheme: SpsScheme, arena: &mut Arena) -> ValueId
+    /// Wrap an external call in an SPS closure compiled under `fragment`.
+    pub fn make_function<Arena>(self, fragment: SpsFragment, arena: &mut Arena) -> ValueId
     where
         Arena: AsMut<SpsArena>,
     {
@@ -16,7 +16,7 @@ impl ExternalFunction {
         if let ExternalFunction::Host(op) = self
             && let Some(operation) = ComparisonOp::from_host(op)
         {
-            return CompareBranch::make_function(arena, operation, scheme);
+            return CompareBranch::make_function(arena, operation, fragment);
         }
         if matches!(self, ExternalFunction::Host(HostOp::Builtin(BuiltinValueRole::MemoryOffset))) {
             return AddrOffset::make_function(arena);
@@ -24,7 +24,7 @@ impl ExternalFunction {
         if let ExternalFunction::Host(op) = self
             && let Some(access) = memory::MemoryAccess::from_host(op)
         {
-            return MemoryStep::make_function(arena, access, scheme);
+            return MemoryStep::make_function(arena, access, fragment);
         }
         let stack = StackVar.build(arena, None);
         let body = ExternCall { function: self, stack }.build(arena, None);
@@ -67,7 +67,7 @@ impl CompareBranch {
     /// Keep primitive selection in the builtin body, including at escaping uses
     /// and when optional normalization is disabled.
     fn make_function<Arena: AsMut<SpsArena>>(
-        arena: &mut Arena, operation: ComparisonOp, scheme: SpsScheme,
+        arena: &mut Arena, operation: ComparisonOp, fragment: SpsFragment,
     ) -> ValueId {
         use crate::protocol::ValueProtocol;
         let [first, second, when_true, when_false] =
@@ -86,8 +86,8 @@ impl CompareBranch {
             when_false: when_false_body,
         }
         .build(arena, None);
-        // Both successors consume the ambient stack, which only the branch-join scheme names.
-        let body = if scheme.shares_branch_stack() {
+        // Both successors consume the ambient stack, which only the branch-join fragment names.
+        let body = if fragment == SpsFragment::BranchJoin {
             let bindee = StackVar.build(arena, None);
             Let { binder: StackVar, bindee, tail: branch }.build(arena, None)
         } else {
@@ -116,7 +116,7 @@ impl CompareBranch {
 
 impl MemoryStep {
     fn make_function<Arena: AsMut<SpsArena>>(
-        arena: &mut Arena, access: memory::MemoryAccess, scheme: SpsScheme,
+        arena: &mut Arena, access: memory::MemoryAccess, fragment: SpsFragment,
     ) -> ValueId {
         use crate::protocol::ValueProtocol;
         use memory::AccessKind;
@@ -129,8 +129,8 @@ impl MemoryStep {
         let next = if access.kind == AccessKind::Load {
             let value: ValueId = value.build(arena, None);
             let frame = Cons(value, stack).build(arena, None);
-            // The full scheme names the loaded value's frame before resuming the success thunk.
-            if scheme.names_frames() {
+            // The full fragment names the loaded value's frame before resuming the success thunk.
+            if fragment == SpsFragment::Full {
                 let ambient = StackVar.build(arena, None);
                 let tail = SForce { thunk, stack: ambient }.build(arena, None);
                 Let { binder: StackVar, bindee: frame, tail }.build(arena, None)

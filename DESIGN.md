@@ -542,11 +542,11 @@ Monad operations are supplied at runtime, and there is no general specialization
 ## Implementation Architecture
 
 The [compiler reference's phase map](docs/references/compiler/src/architecture.md) connects source loading and checking
-to interpretation, SPS lowering, and native or WebAssembly emission. SPS is stack-passing style: calls and continuations
-become explicit in the intermediate representation. SPS names the stack where its compilation scheme does, at branch
-joins by default; normalization simplifies known producers and consumers, and localization turns closures that are only
-called into second-class procedures, before closure conversion constructs first-order SPSLow with labels for them.
-SPSLow checks explicit environment/result entry roles and closure/continuation record provenance under the
+to interpretation, SPS lowering, and native or WebAssembly emission. Stack-passing style (SPS) makes the waiting call
+site explicit. The default [branch-join fragment](docs/references/compiler/src/sps.md#correspondence-with-sps) shares
+that stack across the arms of each split. Normalization simplifies known producers and consumers. Localization turns
+closures used only for calls into second-class procedures, which closure conversion lowers to labels in first-order
+SPSLow. SPSLow checks explicit environment/result entry roles and closure/continuation record provenance under the
 [word entry contract](docs/references/compiler/src/closure-conversion/word-contracts-and-protocols.md#word-entry-contracts).
 It also preserves and checks
 [partial source protocols](docs/references/compiler/src/closure-conversion/word-contracts-and-protocols.md#partial-source-protocols)

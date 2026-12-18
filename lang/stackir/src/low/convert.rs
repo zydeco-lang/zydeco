@@ -1,6 +1,7 @@
 //! Closure conversion from lexical SPS to first-order SPSLow.
 
 use super::{check::SpsLowProgram, syntax as low};
+use crate::SpsFragment;
 use crate::arena::{Construct as _, DefinitionNames as _};
 use crate::high::{
     check::FragmentProgram,
@@ -10,7 +11,6 @@ use crate::high::{
 };
 use crate::ir;
 use crate::protocol::{StackProtocol, ValueProtocol};
-use crate::scheme::SpsScheme;
 use derive_more::{AsMut, AsRef};
 use std::{collections::HashMap, convert::Infallible};
 use zydeco_foundation::{context::Context, dense::SecondaryMap, pass::CompilerPass};
@@ -68,12 +68,12 @@ struct ClosureConversion {
     /// The variables that every jump to a converted label pushes, in order; none for a local label.
     labels: SecondaryMap<high::DefId, Vec<high::DefId>>,
     /// Conversion is homomorphic on stack lets, so the output keeps the input's fragment.
-    scheme: SpsScheme,
+    fragment: SpsFragment,
 }
 
 impl ClosureConversion {
     fn new(program: FragmentProgram) -> Self {
-        let scheme = program.scheme();
+        let fragment = program.fragment();
         let high::SpsRebuild { source, target, root } = program.into_program().into_rebuild();
         let mut analyses =
             Together { first: Variables::default(), second: procedures::Placement::default() };
@@ -94,14 +94,14 @@ impl ClosureConversion {
             variables,
             procedures: placement.kinds,
             labels: SecondaryMap::new(),
-            scheme,
+            fragment,
         }
     }
 
     fn convert(mut self) -> SpsLowProgram {
         let source = self.root;
         let root = fold::ConversionFolder::new(&mut self).run(source);
-        SpsLowProgram::from_pass(self.arena, root, self.scheme)
+        SpsLowProgram::from_pass(self.arena, root, self.fragment)
     }
 
     fn extend_env(
@@ -447,7 +447,7 @@ mod tests {
         let low::ValuePattern::Var(def) = arena.inner.vpats[result] else { unreachable!() };
         arena.inner.vpats[result] = low::ValuePattern::Hole(low::Hole);
         assert_eq!(
-            SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap_err(),
+            SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap_err(),
             crate::low::SpsLowValidationError::ImplicitBlockCapture { label, captures: vec![def] }
         );
     }

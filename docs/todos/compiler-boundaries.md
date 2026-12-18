@@ -182,7 +182,7 @@ This difference is not reported.
 
 ## Unused non-query source lifecycle
 
-Observed at `e2dd8979` on 2026-11-05 and still present at `815a10bc`.
+Observed at `e2dd8979` on 2026-11-05 and still present on 2026-12-18.
 [C3 query and checker ownership](../references/compiler/src/sessions-and-queries.md#query-and-checker-ownership)
 assigns checking to a mutable `Tycker` run within the per-unit pipeline.
 The public [checker methods](../../lang/statics/src/check/driver.rs) also expose a separate entry point.
@@ -198,24 +198,103 @@ After a judgment failure the query preserves static facts, while `run_source` re
 
 ## Duplicated High-SPS traversals and helpers
 
-Observed at `52633062` on 2026-12-18. [AGENTS.local.md](../../AGENTS.local.md#compiler-work)
-and [C2](../references/compiler/src/compiler-data.md#choosing-and-composing-traversals)
-require reusing shared traversals across compiler passes.
-The remaining duplication concerns how the passes visit and classify syntax.
+[C2](../references/compiler/src/compiler-data.md#choosing-and-composing-traversals) calls
+for shared traversal where the syntax and traversal rules agree.
+The following differences matter when consolidating the implementations.
 
-- Six separate hand-written mutable child-dispatch tables exist
-  across [`high/copy.rs`](../../lang/stackir/src/high/copy.rs),
-  [`high/localize/branch_joins.rs`](../../lang/stackir/src/high/localize/branch_joins.rs),
-  [`high/specialize.rs`](../../lang/stackir/src/high/specialize.rs),
-  and [`high/contify.rs`](../../lang/stackir/src/high/contify.rs)
-  (including a copy-paste panic string `"mismatched bj compu child"` at `contify.rs:1035`).
-- `is_discardable` and `mentions_def` are triplicated across `normalize.rs`, `branch_joins.rs`,
-  `specialize.rs`, and `contify.rs`.
-- `match_case_of_join` is duplicated between `branch_joins.rs:502` and `contify.rs:105`
-  and has already drifted (`contify.rs` checks `recursive: false` and a single `if let LetStack`,
-  whereas `branch_joins.rs` accepts any `LetProc` and a `while let LetStack` loop).
-- Scheme coverage across passes is asymmetric: `Specializer` and `Contifier` return early under `SpsScheme::Full`,
-  while `localize::branch_joins` returns early under `SpsScheme::Duplicating`.
+- [Copying](../../lang/stackir/src/high/copy.rs), [branch joins](../../lang/stackir/src/high/localize/branch_joins.rs),
+  [specialization](../../lang/stackir/src/high/specialize.rs),
+  and [contification](../../lang/stackir/src/high/contify.rs) each dispatch on mutable children.
+  The contification helper `rec_set_compu_child` even reports `mismatched bj compu child`.
+- Branch joins, specialization, and contification repeat `mentions_def`.
+  Branch joins and contification also repeat the recursive discardability test used
+  by [normalization](../../lang/stackir/src/high/normalize.rs).
+  Specialization's `is_simple_discardable` accepts only variables, literals, and unit.
+- Both `match_case_of_join` implementations check tag uniqueness and references to the scrutinee binder.
+  Contification skips only nonrecursive procedures and at most one ambient stack binding.
+  Branch contraction permits recursive procedures and skips a chain of ambient stack bindings.
 
-- [ ] Share predicate and case-of-join helpers where their preconditions agree.
-- [ ] Consolidate mutable High-SPS child traversal while preserving each transformation's stack rules.
+- [ ] Share structural child updates while keeping binder freshening, scope and stack rules explicit.
+- [ ] Share common predicates and test both matchers with recursive prefixes, repeated stack bindings,
+  duplicate tags and potentially trapping operands before changing their accepted shapes.
+
+## Generated definitions in library factories
+
+On 2026-12-18, `zydeco check` panicked with `duplicate key in sparse arena` (exit 101) for this C library.
+The same failure occurs with `library(zydeco)` in place of `library(c, export(root, symbol("f")))`.
+Deleting the `let add` line makes both variants pass.
+
+```zydeco
+@[package(library(c, export(root, symbol("f"))), name(example/identity))]
+param val (() : Unit) in
+let add = @(intrinsic(val/int/add)) in
+({ fn x => ret x } : Thk (Int -> Ret Int))
+```
+
+[C2](../references/compiler/src/compiler-data.md) requires replay-stable generated definitions.
+The [integer intrinsic](../../lang/statics/src/check/intrinsics.rs) allocates `left` and `right`.
+[Assembly](../../lang/statics/src/separate/mod.rs) preserves the definitions,
+but [`Tycker::from_assembled`](../../lang/statics/src/check/driver.rs) starts a new
+[`DefGenAllocator`](../../lang/statics/src/alloc.rs) at slot zero for the same root.
+[Preparing the factory parameter](../../lang/statics/src/check/library.rs) then reissues a live key.
+
+- [ ] Resume allocation after the retained definitions or give export preparation a distinct replay-stable space.
+- [ ] Cover both [C exports](../references/language/src/foreign-interfaces.md#compiled-libraries-and-c-exports)
+  and [native units](../references/language/src/foreign-interfaces.md#native-zydeco-units) with
+  and without generated binders, including a repeat after query eviction.
+  Retain rejection of invalid factory domains.
+
+## Repeated checks of externally resolved trees
+
+On 2026-12-18, two calls to [`CompilerSession::check_resolved`](../../lang/session/src/source/query.rs)
+in one session returned the first result twice.
+Supply separate scoped arenas and fresh roots for `Triv` and `Hole` without an intervening revision.
+In this order both calls succeed. In reverse order both fail.
+In either order the second output lacks its input root.
+Each tree checked in a fresh session gets the expected result.
+
+Writing `PendingParts` into the session mutex does not change a tracked input
+of [`intern_pending`](../../lang/statics/src/query/source.rs). Ordinary source analysis uses the
+[per-unit queries](../references/compiler/src/sessions-and-queries.md#query-and-checker-ownership).
+
+- [ ] Give the external request an input identity or pass the supplied parts directly to the checker.
+  Assert acceptance of `Triv`, rejection of `Hole`, and ownership of the returned root in both orders.
+  Preserve the rejected facts when consolidating the [checker entry points](#unused-non-query-source-lifecycle).
+
+## Jumps from closed labels to outer local labels
+
+[C9](../references/compiler/src/closure-conversion.md#correspondence-with-sps_l) confines `Local` jumps
+to the binding frame.
+On 2026-12-18, both `SpsLowProgram::try_new` and `validate` accepted a hand-built `BranchJoin` program shaped
+as `local L = hole in (closed C = jump L in jump C)`.
+Use distinct ambient stack nodes for the hole and both jumps.
+[Cranelift](../../lang/cranelift/src/lower.rs) returned `MissingLabel(L)`
+and [Wasm](../../lang/wasm-sps/src/emit.rs) returned `MissingBlock(L)`.
+The other three combinations of `Local` and `Closed` for `L` and `C` passed validation and both emitters.
+
+The [validator](../../lang/stackir/src/low/check.rs) opens a frame for a `Block`
+but only checks free value variables for a `Closed` label.
+[Placement](../../lang/stackir/src/low/convert/procedures.rs) already treats that body as enclosed.
+The reproducer constructs SPSLow directly.
+
+- [ ] Check the body of a `Closed` label in its own frame and the tail in the enclosing frame.
+  Require `LocalLabelAcrossBlock` for the failing combination and retain the three controls and recursive self-jumps.
+
+## Bounded major collection
+
+[C12](../references/compiler/src/native-runtime.md#managed-allocation) requires collection
+to preserve live data when the pending allocation cannot fit.
+In the [collector test](../../lang/host/src/gc.rs), use `GenerationalHeap::with_capacities(48, 32, Some(64))`
+and keep three one-word scanned blocks rooted.
+They occupy 48 bytes including headers. On 2026-12-18 a fourth one-word block fit exactly.
+Repeating from the three-block state with a three-word request panicked with `live data does not fit in to-space`.
+With an initial tenured capacity of 64 bytes, the same request returned `OutOfMemory` and preserved all three roots.
+
+`collect_major` asks for 80 bytes including the pending cell.
+`grown_capacity` rejects that size, leaving only 32 bytes to copy 48 bytes of live data.
+This case needs an explicit ceiling.
+The [native runtime](../../runtime/clif.rs) uses `GenerationalHeap::new()` without one.
+
+- [ ] Reserve enough space to evacuate the existing graph within the ceiling before deciding whether the new cell fits.
+  Check the exact fit and the failed request at both initial capacities, including the relocated payloads.
+  For failure assert `requested_words = 3`, `live_bytes = 48`, and `capacity_bytes = 64`.

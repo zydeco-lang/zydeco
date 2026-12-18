@@ -2,7 +2,7 @@ use std::{
     path::PathBuf,
     process::{Command, Output},
 };
-use zydeco_cli::{CommandCompiler, SpsPlan, SpsScheme, SpsSelection};
+use zydeco_cli::{CommandCompiler, SpsFragment, SpsPlan, SpsSelection};
 
 struct Fixture {
     directory: tempfile::TempDir,
@@ -92,8 +92,8 @@ fn discovery_and_expansion_need_no_source_file() {
     assert!(text.contains("localize:"));
     assert!(text.contains("specialize:"));
     assert!(text.contains("contify:"));
-    for scheme in SpsScheme::ALL {
-        assert!(text.contains(&format!("{scheme}: {}", scheme.description())), "{text}");
+    for fragment in SpsFragment::ALL {
+        assert!(text.contains(&format!("{fragment}: {}", fragment.description())), "{text}");
     }
     for plan in
         ["default", "none", "normalize,normalize", "normalize,localize", "specialize,contify"]
@@ -107,14 +107,14 @@ fn discovery_and_expansion_need_no_source_file() {
         let plan = plan.parse::<SpsPlan>().unwrap();
         assert_eq!(text, SpsSelection { plan, ..SpsSelection::default() }.explain());
     }
-    for &scheme in SpsScheme::ALL {
+    for &fragment in SpsFragment::ALL {
         let output = Command::new(env!("CARGO_BIN_EXE_zydeco"))
-            .args(["passes", "--sps-scheme", scheme.name()])
+            .args(["passes", "--sps-fragment", fragment.name()])
             .output()
             .unwrap();
         Fixture::assert_success(&output);
         let text = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(text, SpsSelection { scheme, plan: SpsPlan::Default }.explain());
+        assert_eq!(text, SpsSelection { fragment, plan: SpsPlan::Default }.explain());
     }
 }
 
@@ -138,13 +138,13 @@ fn rejected_selections_stop_before_source_loading_or_artifact_creation() {
         assert!(!text.contains("No such file"));
         assert!(!fixture.build_dir().exists());
     }
-    let output = fixture.build("default", "exe", &["--sps-scheme", "cps"]);
+    let output = fixture.build("default", "exe", &["--sps-fragment", "cps"]);
     assert!(!output.status.success());
     let text = String::from_utf8_lossy(&output.stderr);
-    assert!(text.contains("invalid value 'cps' for '--sps-scheme <SCHEME>'"), "{text}");
+    assert!(text.contains("invalid value 'cps' for '--sps-fragment <FRAGMENT>'"), "{text}");
     assert!(!fixture.build_dir().exists());
     for command in ["run", "check"] {
-        for (option, value) in [("--sps-passes", "none"), ("--sps-scheme", "dup")] {
+        for (option, value) in [("--sps-passes", "none"), ("--sps-fragment", "dup")] {
             let output = Command::new(env!("CARGO_BIN_EXE_zydeco"))
                 .arg(command)
                 .arg(fixture.source())
@@ -164,8 +164,8 @@ fn rejected_selections_stop_before_source_loading_or_artifact_creation() {
 #[test]
 fn inspection_preserves_the_selected_program_and_pass_order() {
     let fixture = Fixture::with_source("lib/tests/core/dispatch.zy");
-    for &scheme in SpsScheme::ALL {
-        let options = ["--sps-scheme", scheme.name()];
+    for &fragment in SpsFragment::ALL {
+        let options = ["--sps-fragment", fragment.name()];
         for selection in ["default", "none", "localize,normalize,normalize"] {
             let normal = fixture.build(selection, "zir", &options);
             Fixture::assert_success(&normal);
@@ -173,15 +173,15 @@ fn inspection_preserves_the_selected_program_and_pass_order() {
                 selection,
                 "zir",
                 &[
-                    "--sps-scheme",
-                    scheme.name(),
+                    "--sps-fragment",
+                    fragment.name(),
                     "--trace-passes",
                     "--verify-passes",
                     "--dump-passes",
                 ],
             );
             Fixture::assert_success(&observed);
-            assert_eq!(observed.stdout, normal.stdout, "{scheme} {selection}");
+            assert_eq!(observed.stdout, normal.stdout, "{fragment} {selection}");
 
             let plan = selection.parse::<SpsPlan>().unwrap();
             let trace = String::from_utf8(observed.stderr).unwrap();
@@ -259,13 +259,13 @@ fn changing_command_selection_produces_independent_frozen_backend_products() {
     assert_eq!(again.sps_passes(), &SpsPlan::Default);
     assert_eq!(again.sps_low.arena().inner.compus.len(), original_size);
     assert_eq!(original.sps_low.arena().inner.compus.len(), original_size);
-    for &scheme in SpsScheme::ALL {
-        compiler = compiler.with_sps_scheme(scheme);
+    for &fragment in SpsFragment::ALL {
+        compiler = compiler.with_sps_fragment(fragment);
         let lowered = compiler.lower(&fixture.source()).unwrap();
-        assert_eq!(lowered.sps_scheme(), scheme);
-        assert_eq!(lowered.sps_low.scheme(), scheme);
+        assert_eq!(lowered.sps_fragment(), fragment);
+        assert_eq!(lowered.sps_low.fragment(), fragment);
     }
-    assert_eq!(original.sps_scheme(), SpsScheme::BranchJoin);
+    assert_eq!(original.sps_fragment(), SpsFragment::BranchJoin);
 }
 
 #[test]
@@ -273,9 +273,9 @@ fn every_build_target_accepts_the_sps_selection() {
     let fixture = Fixture::arithmetic();
     for target in ["zir", "wasm-sps"] {
         Fixture::assert_success(&fixture.build("none", target, &[]));
-        for scheme in SpsScheme::ALL {
-            let scheme = scheme.to_string();
-            Fixture::assert_success(&fixture.build("none", target, &["--sps-scheme", &scheme]));
+        for fragment in SpsFragment::ALL {
+            let fragment = fragment.to_string();
+            Fixture::assert_success(&fixture.build("none", target, &["--sps-fragment", &fragment]));
         }
     }
 }
@@ -302,13 +302,13 @@ fn selected_sequences_preserve_sharing_effects_and_results_across_backends() {
         .unwrap();
     Fixture::assert_success(&reference);
     assert_eq!(reference.stdout, b"before\n42\n42\n");
-    for scheme in SpsScheme::ALL.iter().map(ToString::to_string) {
+    for fragment in SpsFragment::ALL.iter().map(ToString::to_string) {
         for plan in ["default", "none", "normalize,normalize"] {
             // Both executable targets run the lowered program with host effects.
             for target in ["wasm-sps", "exe"] {
-                let output = fixture.execute_options(plan, target, &["--sps-scheme", &scheme]);
+                let output = fixture.execute_options(plan, target, &["--sps-fragment", &fragment]);
                 Fixture::assert_success(&output);
-                assert_eq!(output.stdout, reference.stdout, "{scheme}/{plan}/{target}");
+                assert_eq!(output.stdout, reference.stdout, "{fragment}/{plan}/{target}");
             }
         }
     }
@@ -327,15 +327,15 @@ do wrapped <- ret (+Wrap(37) : Wrapped);
 ! process/exit (unwrap wrapped)
 "#,
     );
-    for scheme in SpsScheme::ALL.iter().map(ToString::to_string) {
+    for fragment in SpsFragment::ALL.iter().map(ToString::to_string) {
         for plan in ["none", "default", "normalize,normalize"] {
             for target in ["wasm-sps", "exe"] {
-                let extra = ["--verify-passes", "--sps-scheme", &scheme];
+                let extra = ["--verify-passes", "--sps-fragment", &fragment];
                 let output = fixture.execute_options(plan, target, &extra);
                 assert_eq!(
                     output.status.code(),
                     Some(37),
-                    "{scheme}/{plan}/{target}: {}",
+                    "{fragment}/{plan}/{target}: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
             }
@@ -347,13 +347,13 @@ do wrapped <- ret (+Wrap(37) : Wrapped);
 #[test]
 fn nested_constructor_patterns_work_with_and_without_normalization() {
     let fixture = Fixture::with_source("lib/tests/core/nested-constructor-patterns.zy");
-    for scheme in SpsScheme::ALL.iter().map(ToString::to_string) {
+    for fragment in SpsFragment::ALL.iter().map(ToString::to_string) {
         for plan in ["none", "default", "normalize,normalize"] {
             for target in ["wasm-sps", "exe"] {
-                let extra = ["--verify-passes", "--sps-scheme", &scheme];
+                let extra = ["--verify-passes", "--sps-fragment", &fragment];
                 let output = fixture.execute_options(plan, target, &extra);
                 Fixture::assert_success(&output);
-                assert!(output.stdout.is_empty(), "{scheme}/{plan}/{target}");
+                assert!(output.stdout.is_empty(), "{fragment}/{plan}/{target}");
             }
         }
     }
@@ -372,11 +372,11 @@ let fix divide (x : Int) (y : Int) : Ret Int = ! numeric/int/div x y in
 
 "#,
     );
-    for scheme in SpsScheme::ALL.iter().map(ToString::to_string) {
+    for fragment in SpsFragment::ALL.iter().map(ToString::to_string) {
         for plan in ["default", "none", "normalize,normalize"] {
             for target in ["wasm-sps", "exe"] {
-                let output = fixture.execute_options(plan, target, &["--sps-scheme", &scheme]);
-                let case = format!("{scheme}/{plan}/{target}");
+                let output = fixture.execute_options(plan, target, &["--sps-fragment", &fragment]);
+                let case = format!("{fragment}/{plan}/{target}");
                 assert!(!output.status.success(), "{case}");
                 assert_eq!(output.stdout, b"before\n", "{case}");
                 let error = String::from_utf8_lossy(&output.stderr);
@@ -1296,7 +1296,7 @@ fn typed_memory_kernels_preserve_checked_header_updates() {
 }
 
 #[test]
-fn multi_use_inlining_and_closed_localization_preserve_verification_across_schemes() {
+fn multi_use_inlining_and_closed_localization_preserve_verification_across_fragments() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let builtin = workspace.join("lib/std/builtin.zy");
@@ -1373,11 +1373,11 @@ fn multi_use_inlining_and_closed_localization_preserve_verification_across_schem
     .unwrap();
 
     for source in [&repro1, &repro2] {
-        for &scheme in SpsScheme::ALL {
+        for &fragment in SpsFragment::ALL {
             let output = Command::new(env!("CARGO_BIN_EXE_zydeco"))
                 .current_dir(&workspace)
-                .args(["build", "--target", "zir", "--verify-passes", "--sps-scheme"])
-                .arg(scheme.to_string())
+                .args(["build", "--target", "zir", "--verify-passes", "--sps-fragment"])
+                .arg(fragment.to_string())
                 .arg(source)
                 .output()
                 .unwrap();

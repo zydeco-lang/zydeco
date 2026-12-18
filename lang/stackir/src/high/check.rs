@@ -1,24 +1,24 @@
 //! Sanity checks for the stack-passing style ZIR.
 //!
 //! The closed-root check is intended for debugging. [`FragmentProgram`](crate::high::check::FragmentProgram)
-//! additionally exposes the compiling scheme's stack placement as a checked boundary.
+//! additionally exposes stack placement in the selected fragment as a checked boundary.
 
 use super::syntax::*;
 use super::traverse::{Edge, Node, Occurrence, Scopes, Traversal, Visitor};
 use super::variables::FreeVars;
-use crate::scheme::{FrameShape, PlacementError, SpsScheme, StackConsumer, StackShape};
+use crate::fragment::{FrameShape, PlacementError, SpsFragment, StackConsumer, StackShape};
 use zydeco_foundation::diagnostic::Diagnostics;
 
-/// A lexical Stack IR tree that lies in the fragment of the scheme that compiled it.
+/// A lexical SPS tree checked against its fragment's stack placement rules.
 #[derive(Debug)]
 pub struct FragmentProgram {
     program: SpsProgram,
-    scheme: SpsScheme,
+    fragment: SpsFragment,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum FragmentError {
-    #[error("computation {compu:?} leaves its scheme's fragment: {error}")]
+    #[error("computation {compu:?} leaves its SPS fragment: {error}")]
     Placement { compu: CompuId, error: PlacementError },
     #[error("computation node {compu:?} occurs more than once in lexical Stack IR")]
     SharedComputation { compu: CompuId },
@@ -37,30 +37,30 @@ pub enum FragmentError {
 impl FragmentProgram {
     /// Recheck lexical ownership and stack placement without rebuilding the program.
     pub fn validate(&self) -> Result<(), FragmentErrors> {
-        FragmentValidator::validate(&self.program, self.scheme)
+        FragmentValidator::validate(&self.program, self.fragment)
     }
 
-    pub fn try_new(program: SpsProgram, scheme: SpsScheme) -> Result<Self, FragmentErrors> {
-        FragmentValidator::validate(&program, scheme)?;
-        Ok(Self { program, scheme })
+    pub fn try_new(program: SpsProgram, fragment: SpsFragment) -> Result<Self, FragmentErrors> {
+        FragmentValidator::validate(&program, fragment)?;
+        Ok(Self { program, fragment })
     }
 
     /// Construct a [`FragmentProgram`] produced by a compiler pass, validating in debug builds.
-    pub(crate) fn from_pass(program: SpsProgram, scheme: SpsScheme) -> Self {
+    pub(crate) fn from_pass(program: SpsProgram, fragment: SpsFragment) -> Self {
         #[cfg(debug_assertions)]
         {
-            Self::try_new(program, scheme)
-                .expect("compiler pass preserves lexical ownership and its scheme's fragment")
+            Self::try_new(program, fragment)
+                .expect("compiler pass preserves lexical ownership and its SPS fragment")
         }
         #[cfg(not(debug_assertions))]
         {
-            Self { program, scheme }
+            Self { program, fragment }
         }
     }
 
-    /// The scheme whose fragment contains this program.
-    pub fn scheme(&self) -> SpsScheme {
-        self.scheme
+    /// The SPS fragment of this program.
+    pub fn fragment(&self) -> SpsFragment {
+        self.fragment
     }
 
     pub fn as_program(&self) -> &SpsProgram {
@@ -86,9 +86,9 @@ impl From<FragmentProgram> for SpsProgram {
 
 pub type FragmentErrors = Diagnostics<FragmentError>;
 
-/// Independent observer of ownership, stack placement in one scheme's fragment, and procedure scope.
+/// Independent observer of ownership, stack placement in the selected fragment, and procedure scope.
 pub struct FragmentValidator<'a> {
-    scheme: SpsScheme,
+    fragment: SpsFragment,
     arena: &'a SpsInnerArena,
     errors: Vec<FragmentError>,
     /// The lexically active procedure bindings around the current node.
@@ -96,13 +96,13 @@ pub struct FragmentValidator<'a> {
 }
 
 impl<'a> FragmentValidator<'a> {
-    pub fn new(scheme: SpsScheme, arena: &'a SpsInnerArena) -> Self {
-        Self { scheme, arena, errors: Vec::new(), scopes: Scopes::default() }
+    pub fn new(fragment: SpsFragment, arena: &'a SpsInnerArena) -> Self {
+        Self { fragment, arena, errors: Vec::new(), scopes: Scopes::default() }
     }
 
-    fn validate(program: &SpsProgram, scheme: SpsScheme) -> Result<(), FragmentErrors> {
+    fn validate(program: &SpsProgram, fragment: SpsFragment) -> Result<(), FragmentErrors> {
         let arena = &program.arena().inner;
-        let mut validator = FragmentValidator::new(scheme, arena);
+        let mut validator = FragmentValidator::new(fragment, arena);
         Traversal { arena }.run(program.root().into(), &mut validator);
         validator.into_result()
     }
@@ -188,7 +188,7 @@ impl Visitor<Sps> for FragmentValidator<'_> {
             self.errors.push(error);
         }
         if let Node::Computation(compu, computation) = node
-            && let Some(error) = self.scheme.check(computation.stack_use(edge, self.arena))
+            && let Some(error) = self.fragment.check(computation, edge, self.arena)
         {
             self.errors.push(FragmentError::Placement { compu, error });
         }
@@ -273,7 +273,7 @@ mod tests {
         let root = Let { binder: StackVar, bindee, tail: body }.build(&mut fixture.arena, None);
 
         let program = SpsProgram::new(fixture.arena, root);
-        assert!(FragmentProgram::try_new(program, SpsScheme::BranchJoin).is_ok());
+        assert!(FragmentProgram::try_new(program, SpsFragment::BranchJoin).is_ok());
     }
 
     #[test]
@@ -283,7 +283,7 @@ mod tests {
         let program = SpsProgram::new(fixture.arena, root);
 
         assert_eq!(
-            FragmentProgram::try_new(program, SpsScheme::BranchJoin).unwrap_err(),
+            FragmentProgram::try_new(program, SpsFragment::BranchJoin).unwrap_err(),
             FragmentError::Placement { compu: root, error: PlacementError::UnguardedBranch }.into()
         );
     }
@@ -292,7 +292,7 @@ mod tests {
     fn comparisons_require_a_join_and_distinct_successor_occurrences() {
         let mut fixture = Fixture::new();
         let branch = fixture.comparison();
-        let mut validator = FragmentValidator::new(SpsScheme::BranchJoin, &fixture.arena.inner);
+        let mut validator = FragmentValidator::new(SpsFragment::BranchJoin, &fixture.arena.inner);
         Traversal { arena: &fixture.arena.inner }.run(branch.into(), &mut validator);
         assert_eq!(
             validator.into_result().unwrap_err(),
@@ -302,7 +302,7 @@ mod tests {
         let mut arena = fixture.arena;
         let bindee = StackVar.build(&mut arena, None);
         let root = Let { binder: StackVar, bindee, tail: branch }.build(&mut arena, None);
-        let mut validator = FragmentValidator::new(SpsScheme::BranchJoin, &arena.inner);
+        let mut validator = FragmentValidator::new(SpsFragment::BranchJoin, &arena.inner);
         Traversal { arena: &arena.inner }.run(root.into(), &mut validator);
         validator.into_result().unwrap();
         let Computation::Compare(compare) = &mut arena.inner.compus[&branch] else {
@@ -310,7 +310,7 @@ mod tests {
         };
         compare.when_false = compare.when_true;
         assert_eq!(
-            FragmentProgram::try_new(SpsProgram::new(arena, root), SpsScheme::BranchJoin)
+            FragmentProgram::try_new(SpsProgram::new(arena, root), SpsFragment::BranchJoin)
                 .unwrap_err(),
             FragmentError::SharedComputation { compu: fixture.branch }.into()
         );
@@ -325,7 +325,7 @@ mod tests {
         let program = SpsProgram::new(fixture.arena, root);
 
         assert_eq!(
-            FragmentProgram::try_new(program, SpsScheme::BranchJoin).unwrap_err(),
+            FragmentProgram::try_new(program, SpsFragment::BranchJoin).unwrap_err(),
             FragmentError::Placement { compu: root, error: PlacementError::NonBranchStackLet }
                 .into()
         );
@@ -336,7 +336,7 @@ mod tests {
         let mut fixture = Fixture::new();
         let root = fixture.coprod_match();
         let program = SpsProgram::new(fixture.arena, root);
-        assert!(FragmentProgram::try_new(program, SpsScheme::Duplicating).is_ok());
+        assert!(FragmentProgram::try_new(program, SpsFragment::Duplicating).is_ok());
 
         let mut fixture = Fixture::new();
         let body = fixture.coprod_match();
@@ -344,7 +344,7 @@ mod tests {
         let root = Let { binder: StackVar, bindee, tail: body }.build(&mut fixture.arena, None);
         let program = SpsProgram::new(fixture.arena, root);
         assert_eq!(
-            FragmentProgram::try_new(program, SpsScheme::Duplicating).unwrap_err(),
+            FragmentProgram::try_new(program, SpsFragment::Duplicating).unwrap_err(),
             FragmentError::Placement { compu: root, error: PlacementError::UnexpectedStackLet }
                 .into()
         );
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn full_accepts_single_frame_lets_and_rejects_other_stack_shapes() {
-        let full = SpsScheme::Full;
+        let full = SpsFragment::Full;
         let program = |arena: SpsArena, root| {
             FragmentProgram::try_new(SpsProgram::new(arena, root), full)
                 .map(drop)
@@ -438,8 +438,8 @@ mod tests {
             self.bind_with(false, body, tail)
         }
 
-        fn check(self, root: CompuId, scheme: SpsScheme) -> Result<(), FragmentError> {
-            FragmentProgram::try_new(SpsProgram::new(self.arena, root), scheme)
+        fn check(self, root: CompuId, fragment: SpsFragment) -> Result<(), FragmentError> {
+            FragmentProgram::try_new(SpsProgram::new(self.arena, root), fragment)
                 .map(drop)
                 .map_err(|errors| errors.into_iter().next().unwrap())
         }
@@ -454,7 +454,7 @@ mod tests {
         let tail = procedures.call_with(kont);
         let body = procedures.returns_unit();
         let root = procedures.bind(body, tail);
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Ok(()));
+        assert_eq!(procedures.check(root, SpsFragment::BranchJoin), Ok(()));
     }
 
     #[test]
@@ -463,7 +463,7 @@ mod tests {
         let recursive = procedures.call();
         let tail = procedures.call();
         let root = procedures.bind_with(true, recursive, tail);
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Ok(()));
+        assert_eq!(procedures.check(root, SpsFragment::BranchJoin), Ok(()));
     }
 
     #[test]
@@ -474,13 +474,13 @@ mod tests {
         let root = procedures.bind(recursive, tail);
         let procedure = procedures.procedure;
         let error = FragmentError::ProcedureOutOfScope { compu: recursive, procedure };
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Err(error));
+        assert_eq!(procedures.check(root, SpsFragment::BranchJoin), Err(error));
 
         let mut procedures = Procedures::new();
         let root = procedures.call();
         let procedure = procedures.procedure;
         let error = FragmentError::ProcedureOutOfScope { compu: root, procedure };
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Err(error));
+        assert_eq!(procedures.check(root, SpsFragment::BranchJoin), Err(error));
     }
 
     #[test]
@@ -493,7 +493,7 @@ mod tests {
         let tail = SReturn { stack, value }.build(&mut procedures.arena, None);
         let body = procedures.returns_unit();
         let root = procedures.bind(body, tail);
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Ok(()));
+        assert_eq!(procedures.check(root, SpsFragment::BranchJoin), Ok(()));
 
         // Direct closed procedure under a fixed point.
         let mut procedures = Procedures::new();
@@ -503,7 +503,7 @@ mod tests {
         let tail = SFix { param, stack, body: call }.build(&mut procedures.arena, None);
         let body = procedures.returns_unit();
         let root = procedures.bind(body, tail);
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Ok(()));
+        assert_eq!(procedures.check(root, SpsFragment::BranchJoin), Ok(()));
 
         // Transitive closed chain: outer `q` is closed, `p` calls `q`, closure calls `p`.
         let mut procedures = Procedures::new();
@@ -521,7 +521,7 @@ mod tests {
         let root =
             LetProc { procedure: q, recursive: false, stack: StackVar, body: q_body, tail: bind_p }
                 .build(&mut procedures.arena, None);
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Ok(()));
+        assert_eq!(procedures.check(root, SpsFragment::BranchJoin), Ok(()));
 
         // Recursive closed procedure called from a closure inside its own body.
         let mut procedures = Procedures::new();
@@ -531,7 +531,7 @@ mod tests {
         let body = SReturn { stack, value: thunk }.build(&mut procedures.arena, None);
         let tail = procedures.call();
         let root = procedures.bind_with(true, body, tail);
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Ok(()));
+        assert_eq!(procedures.check(root, SpsFragment::BranchJoin), Ok(()));
     }
 
     #[test]
@@ -542,7 +542,7 @@ mod tests {
         let check_and_convert = |procedures: Procedures, root: CompuId| {
             let program = FragmentProgram::try_new(
                 SpsProgram::new(procedures.arena, root),
-                SpsScheme::BranchJoin,
+                SpsFragment::BranchJoin,
             )
             .unwrap();
             let low = SpsLowConverter.run(program).unwrap();
@@ -642,7 +642,7 @@ mod tests {
         let root = procedures.bind(body, tail);
         let procedure = procedures.procedure;
         let error = FragmentError::ProcedureAsValue { value, procedure };
-        assert_eq!(procedures.check(root, SpsScheme::BranchJoin), Err(error));
+        assert_eq!(procedures.check(root, SpsFragment::BranchJoin), Err(error));
     }
 
     #[test]
@@ -651,7 +651,7 @@ mod tests {
         let tail = procedures.call();
         let body = procedures.returns_unit();
         let root = procedures.bind(body, tail);
-        assert_eq!(procedures.check(root, SpsScheme::Full), Ok(()));
+        assert_eq!(procedures.check(root, SpsFragment::Full), Ok(()));
 
         let mut procedures = Procedures::new();
         let argument: ValueId = Triv.build(&mut procedures.arena, None);
@@ -662,7 +662,7 @@ mod tests {
         let root = procedures.bind(body, tail);
         let error = PlacementError::NonAmbientConsumer;
         assert_eq!(
-            procedures.check(root, SpsScheme::Full),
+            procedures.check(root, SpsFragment::Full),
             Err(FragmentError::Placement { compu: tail, error })
         );
     }
@@ -677,7 +677,7 @@ mod tests {
         let program = SpsProgram::new(fixture.arena, root);
 
         assert_eq!(
-            FragmentProgram::try_new(program, SpsScheme::BranchJoin).unwrap_err(),
+            FragmentProgram::try_new(program, SpsFragment::BranchJoin).unwrap_err(),
             FragmentError::SharedValue { value }.into()
         );
     }

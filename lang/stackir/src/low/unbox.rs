@@ -379,7 +379,7 @@ impl<'a> Folder for VarUseCollector<'a> {
 mod tests {
     use super::*;
     use crate::low::representation::{Boxed, Direct, RepresentationStrategy, Shared};
-    use crate::{SpsScheme, arena::Construct as _};
+    use crate::{SpsFragment, arena::Construct as _};
 
     struct Fixture;
 
@@ -437,7 +437,11 @@ mod tests {
             };
             let binder = variable.build(&mut arena, None);
             let root = sk::LetValue { binder, bindee, tail }.build(&mut arena, None);
-            (SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap(), bindee, variable)
+            (
+                SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap(),
+                bindee,
+                variable,
+            )
         }
 
         fn block(arena: &mut sk::SpsLowArena, kind: sk::EntryKind) -> sk::ValueId {
@@ -545,7 +549,11 @@ mod tests {
                 sk::OpenClosure { package, environment, code, body: tail }.build(&mut arena, None);
             let binder = variable.build(&mut arena, None);
             let root = sk::LetValue { binder, bindee, tail }.build(&mut arena, None);
-            (SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap(), bindee, variable)
+            (
+                SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap(),
+                bindee,
+                variable,
+            )
         }
     }
 
@@ -627,7 +635,7 @@ mod tests {
         let code = sk::Hole.build(&mut arena, None);
         let body = Fixture::terminal(&mut arena);
         let root = sk::OpenClosure { package, environment, code, body }.build(&mut arena, None);
-        let program = SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap();
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
         let selected = Fixture::select(&program, &KeepClosures);
         assert!(selected.values.is_empty());
         assert!(selected.patterns.is_empty());
@@ -654,7 +662,7 @@ mod tests {
         let body: sk::CompuId = sk::SHole(stack).build(&mut arena, None);
         let root: sk::CompuId =
             sk::LetValue { binder: pattern, bindee: value, tail: body }.build(&mut arena, None);
-        let program = SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap();
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
 
         let unboxing = LocalUnboxing::collect(&program);
         assert!(unboxing.values.contains(value));
@@ -676,7 +684,7 @@ mod tests {
         let body: sk::CompuId = sk::SHole(stack).build(&mut arena, None);
         let root: sk::CompuId =
             sk::LetValue { binder, bindee: value, tail: body }.build(&mut arena, None);
-        let program = SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap();
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
 
         let unboxing = LocalUnboxing::collect(&program);
         assert!(!unboxing.values.contains(value));
@@ -702,7 +710,7 @@ mod tests {
             let binder = sk::VCons::new(patterns).build(&mut arena, None);
             root = sk::LetValue { binder, bindee, tail: root }.build(&mut arena, None);
         }
-        let program = SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap();
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
         let policy = Alternating::default();
         LocalUnboxing::with_policy(&program, &policy);
         assert_eq!(
@@ -729,7 +737,7 @@ mod tests {
         let binder = sk::Hole.build(&mut arena, None);
         let tail = Fixture::terminal(&mut arena);
         let root = sk::LetValue { binder, bindee, tail }.build(&mut arena, None);
-        let program = SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap();
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
         let uses = VarUses::collect(&program.arena().inner, root);
         assert_eq!(uses.get(label), None);
     }
@@ -757,7 +765,7 @@ mod tests {
             tail: Fixture::terminal(&mut arena),
         }
         .build(&mut arena, None);
-        let program = SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap();
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
         let plan = LocalUnboxing::collect(&program);
         assert_eq!(plan.unboxed_vars.get(def), Some(&2));
         assert!(plan.values.contains(inner_bindee));
@@ -784,7 +792,7 @@ mod tests {
                 let binder = def.build(&mut arena, None);
                 let bindee = Fixture::product(&mut arena);
                 root = sk::LetValue { binder, bindee, tail: root }.build(&mut arena, None);
-                let program = SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap();
+                let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
                 let plan = LocalUnboxing::collect(&program);
                 assert_eq!(plan.unboxed_vars.get(def), Some(&2));
                 assert!(plan.values.contains(bindee));

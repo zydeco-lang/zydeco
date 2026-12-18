@@ -12,7 +12,7 @@ pub use zydeco_foundation::{
 pub use zydeco_syntax::{fmt, *};
 
 use crate::{
-    scheme::{StackConsumer, StackShape},
+    fragment::{StackConsumer, StackShape},
     traverse::Children,
     variables::FreeVariables,
 };

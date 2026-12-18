@@ -13,7 +13,7 @@ use std::{
 };
 
 use thiserror::Error;
-use zydeco_cli::{RepresentationStrategy, SpsPlan, SpsScheme};
+use zydeco_cli::{RepresentationStrategy, SpsFragment, SpsPlan};
 
 use crate::{
     harness::{BenchmarkHarness, HarnessConfig, HarnessError},
@@ -68,17 +68,17 @@ impl SuiteRunner {
     }
 
     pub fn ablation_toolchains(
-        repo_root: &Path, representations: &[RepresentationStrategy], schemes: &[SpsScheme],
+        repo_root: &Path, representations: &[RepresentationStrategy], fragments: &[SpsFragment],
         include_wasm: bool,
     ) -> Vec<Box<dyn Toolchain>> {
         let mut list: Vec<Box<dyn Toolchain>> = Vec::new();
-        for &scheme in schemes {
+        for &fragment in fragments {
             for &repr in representations {
                 list.push(Box::new(ZydecoToolchain::with_ablation(
                     repo_root.to_owned(),
                     ZydecoTargetKind::NativeExe,
                     repr,
-                    scheme,
+                    fragment,
                     SpsPlan::Default,
                 )));
                 if include_wasm {
@@ -86,7 +86,7 @@ impl SuiteRunner {
                         repo_root.to_owned(),
                         ZydecoTargetKind::WasmSps,
                         repr,
-                        scheme,
+                        fragment,
                         SpsPlan::Default,
                     )));
                 }

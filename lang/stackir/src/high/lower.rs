@@ -1,5 +1,5 @@
 use super::{check::FragmentProgram, syntax::*};
-use crate::{ir, scheme::SpsScheme};
+use crate::{SpsFragment, ir};
 use derive_more::{AsMut, AsRef};
 use std::convert::Infallible;
 use zydeco_foundation::{dense::SecondaryMap, fold::Explicit, pass::CompilerPass};
@@ -91,17 +91,17 @@ pub struct Lowerer<'a> {
     pub core: &'a ir::CoreProgram,
     var_map: SecondaryMap<ir::VarId, DefId>,
     /// Where this lowering names the current stack.
-    scheme: SpsScheme,
+    fragment: SpsFragment,
 }
 
 /// Lowering pass for one checked computation root.
 pub struct RootLowerer {
-    pub scheme: SpsScheme,
+    pub fragment: SpsFragment,
 }
 
 impl<'a> Lowerer<'a> {
     /// Create a structural lowerer with fresh stack arenas seeded from `core`.
-    pub fn new(core: &'a ir::CoreProgram, scheme: SpsScheme) -> Self {
+    pub fn new(core: &'a ir::CoreProgram, fragment: SpsFragment) -> Self {
         let mut arena = SpsArena::default();
         let mut var_map = SecondaryMap::with_capacity(core.vars.len());
         for (var, &name) in core.vars.iter() {
@@ -109,7 +109,7 @@ impl<'a> Lowerer<'a> {
             var_map.insert_new(var, def);
         }
         arena.inner.protocols = core.protocols.clone();
-        Self { arena, core, var_map, scheme }
+        Self { arena, core, var_map, fragment }
     }
 
     fn def(&self, var: ir::VarId) -> DefId {
@@ -180,11 +180,10 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The stack one arm of a branch consumes. A branch that names its stack gives every arm a
-    /// fresh `•`; otherwise each arm but the last consumes its own copy of the branch's stack,
-    /// and the last arm consumes the stack itself.
+    /// Branch-join arms use the stack named by the guard. Otherwise the last arm owns
+    /// the incoming stack and earlier arms copy it. In full SPS this stack is always `•`.
     fn arm_stack(&mut self, stack: StackId, last: bool, site: Option<ir::TermId>) -> StackId {
-        if self.scheme.shares_branch_stack() {
+        if self.fragment == SpsFragment::BranchJoin {
             StackVar.build(self, site)
         } else if last {
             stack
@@ -193,18 +192,16 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Push a frame built over the consuming stack. The full scheme names it with a stack
-    /// let-binding; the other schemes extend the consuming stack with it.
+    /// Full compilation names each frame. Both one-pass translations accumulate it.
     fn push(&mut self, frame: StackId, site: Option<ir::TermId>) -> Pushed {
-        if self.scheme.names_frames() {
+        if self.fragment == SpsFragment::Full {
             Pushed::Named { frame, ambient: StackVar.build(self, site) }
         } else {
             Pushed::Extended(frame)
         }
     }
 
-    /// Push a frame, collecting it in `named` when the scheme names it, and return the stack
-    /// that the consuming computation receives.
+    /// Collect named frames and return the stack consumed by the next computation.
     fn push_onto(
         &mut self, frame: StackId, named: &mut Vec<StackId>, site: Option<ir::TermId>,
     ) -> StackId {
@@ -217,12 +214,11 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Guard a branch with the stack its arms share, when the scheme names it.
-    /// `None` names the ambient stack itself.
+    /// Branch-join compilation guards every split, even when the shared stack is `•`.
     fn join(
         &mut self, stack: Option<StackId>, branch: CompuId, site: Option<ir::TermId>,
     ) -> CompuId {
-        if self.scheme.shares_branch_stack() {
+        if self.fragment == SpsFragment::BranchJoin {
             let bindee = stack.unwrap_or_else(|| StackVar.build(self, site));
             Let { binder: StackVar, bindee, tail: branch }.build(self, site)
         } else {
@@ -231,7 +227,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn finish(self, root: CompuId) -> FragmentProgram {
-        FragmentProgram::from_pass(SpsProgram::new(self.arena, root), self.scheme)
+        FragmentProgram::from_pass(SpsProgram::new(self.arena, root), self.fragment)
     }
 
     fn projection_binding(
@@ -267,7 +263,7 @@ impl RootLowerer {
         let ir::CoreRoot::Compu(root) = core.root() else {
             panic!("stack IR lowering requires a computation root");
         };
-        let mut lowerer = Lowerer::new(core, self.scheme);
+        let mut lowerer = Lowerer::new(core, self.fragment);
         let mut stack = StackVar.build(&mut lowerer, None);
         let mut named = Vec::new();
         if let Some(plan) = builtin {

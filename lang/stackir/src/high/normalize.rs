@@ -13,7 +13,7 @@ use super::{
     traverse::{Node, Traversal, Visitor},
     variables::Vars as _,
 };
-use crate::scheme::SpsScheme;
+use crate::SpsFragment;
 use derive_more::{AsMut, AsRef};
 use std::{collections::HashMap, convert::Infallible, rc::Rc};
 use zydeco_foundation::{fold::Explicit, pass::CompilerPass};
@@ -123,9 +123,9 @@ struct Residual<T> {
     demands: Demands,
 }
 
-/// A rebuilt stack. Under the full scheme, `node` is the ambient stack, one frame over it, or a
+/// A rebuilt stack. Under the full fragment, `node` is the ambient stack, one frame over it, or a
 /// continuation, and `spine` holds the frames beneath it, deepest first, which the consuming
-/// computation names with stack let-bindings; the other schemes keep `spine` empty.
+/// computation names with stack let-bindings; the other fragments keep `spine` empty.
 struct StackResidual {
     node: StackId,
     spine: Vec<StackId>,
@@ -172,13 +172,13 @@ struct Normalization {
     counts: InputCounts,
     /// Remaining program-wide cost budget for multi-use inlining.
     inlined_nodes_remaining: usize,
-    /// The scheme whose fragment both the input and the output belong to.
-    scheme: SpsScheme,
+    /// The SPS fragment preserved by normalization.
+    fragment: SpsFragment,
 }
 
 impl Normalization {
     fn new(program: FragmentProgram) -> Self {
-        let scheme = program.scheme();
+        let fragment = program.fragment();
         let SpsRebuild { source, target: arena, root } = program.into_program().into_rebuild();
         let mut counts = InputCounts::default();
         Traversal { arena: &source.inner }.run(root.into(), &mut counts);
@@ -198,7 +198,7 @@ impl Normalization {
             delayed_stacks_freshened: Vec::new(),
             counts,
             inlined_nodes_remaining,
-            scheme,
+            fragment,
         }
     }
 
@@ -221,7 +221,7 @@ impl Normalization {
     fn run(mut self) -> FragmentProgram {
         let source_root = self.root;
         let root = NormalizationFolder::new(&mut self).run(source_root);
-        FragmentProgram::from_pass(SpsProgram::new(self.arena, root), self.scheme)
+        FragmentProgram::from_pass(SpsProgram::new(self.arena, root), self.fragment)
     }
 
     fn lookup_binding(&self, mut env: EnvId, def: DefId) -> (Rc<KnownValue>, DefId) {
@@ -979,7 +979,7 @@ mod tests {
     #[derive(Default)]
     struct Fixture {
         arena: SpsArena,
-        scheme: SpsScheme,
+        fragment: SpsFragment,
     }
 
     impl Fixture {
@@ -999,7 +999,7 @@ mod tests {
                 IntegerType::Int,
                 IntegerIntrinsicOp::Add,
             )))
-            .make_function(self.scheme, &mut self.arena)
+            .make_function(self.fragment, &mut self.arena)
         }
 
         fn force(&mut self, thunk: ValueId) -> CompuId {
@@ -1071,7 +1071,7 @@ mod tests {
 
         fn normalize(self, root: CompuId) -> SpsProgram {
             let normalized =
-                reconstruction_tests::Fixture::normalize(&self.arena, root, self.scheme);
+                reconstruction_tests::Fixture::normalize(&self.arena, root, self.fragment);
             assert!(normalized.root().free_vars(normalized.arena()).is_empty());
             normalized
         }
@@ -1190,7 +1190,7 @@ mod tests {
             let mut fixture = Fixture::default();
             let role = PrimitiveOp::Integer(IntegerType::Int, arithmetic).host();
             let thunk = ExternalFunction::Host(role)
-                .make_function(SpsScheme::BranchJoin, &mut fixture.arena);
+                .make_function(SpsFragment::BranchJoin, &mut fixture.arena);
             let first = if trapping_operand {
                 fixture.trap("operand")
             } else {
@@ -1554,7 +1554,7 @@ mod tests {
 
     #[test]
     fn duplicating_unknown_branches_give_each_arm_its_own_delayed_continuation() {
-        let mut fixture = Fixture { scheme: SpsScheme::Duplicating, ..Fixture::default() };
+        let mut fixture = Fixture { fragment: SpsFragment::Duplicating, ..Fixture::default() };
         let condition = fixture.def("condition");
         let scrut = fixture.build(condition);
         let arms = (0..2)
@@ -1599,9 +1599,9 @@ mod tests {
     }
 
     #[test]
-    fn full_scheme_reductions_see_through_movable_frame_lets() {
+    fn full_fragment_reductions_see_through_movable_frame_lets() {
         // let • = arg(()) :: • in { • -> let arg(x) :: • = • in • @ x } ! •
-        let mut fixture = Fixture { scheme: SpsScheme::Full, ..Fixture::default() };
+        let mut fixture = Fixture { fragment: SpsFragment::Full, ..Fixture::default() };
         let x = fixture.def("x");
         let returned = fixture.build(x);
         let body = fixture.ret(returned);
@@ -1622,9 +1622,9 @@ mod tests {
     }
 
     #[test]
-    fn full_scheme_keeps_a_trapping_frame_named_where_it_was_pushed() {
+    fn full_fragment_keeps_a_trapping_frame_named_where_it_was_pushed() {
         // let • = arg(1 / 0) :: • in h ! •
-        let mut fixture = Fixture { scheme: SpsScheme::Full, ..Fixture::default() };
+        let mut fixture = Fixture { fragment: SpsFragment::Full, ..Fixture::default() };
         let h = fixture.def("h");
         let thunk = fixture.build(h);
         let call = fixture.force(thunk);
@@ -1651,9 +1651,9 @@ mod tests {
     }
 
     #[test]
-    fn full_scheme_names_a_bare_branch_consumer_above_the_branch() {
+    fn full_fragment_names_a_bare_branch_consumer_above_the_branch() {
         // let • = kont _ -> write_line • in case c | C0(_) -> • @ () | C1(_) -> • @ () end
-        let mut fixture = Fixture { scheme: SpsScheme::Full, ..Fixture::default() };
+        let mut fixture = Fixture { fragment: SpsFragment::Full, ..Fixture::default() };
         let condition = fixture.def("condition");
         let scrut = fixture.build(condition);
         let arms = (0..2)
@@ -1987,7 +1987,7 @@ mod tests {
             self.build(CallProc { procedure, stack })
         }
 
-        /// `let • = arg(()) :: • in p ! •`, the frame named as the full scheme names it.
+        /// Full SPS names the argument frame in `let • = arg(()) :: • in p ! •`.
         fn call_procedure_named(&mut self, procedure: DefId) -> CompuId {
             let ambient = self.build(StackVar);
             let call = self.build(CallProc { procedure, stack: ambient });
@@ -2055,7 +2055,8 @@ mod tests {
             let binder = f.build(captured);
             let bindee = f.build(Literal::Integer(IntegerLiteral::Int(42)));
             let root = f.build(LetValue { binder, bindee, tail });
-            let input = FragmentProgram::try_new(SpsProgram::new(f.arena, root), f.scheme).unwrap();
+            let input =
+                FragmentProgram::try_new(SpsProgram::new(f.arena, root), f.fragment).unwrap();
             let specialized = Specializer.run_infallible(input);
             // The forwarding wrapper is gone. The recursive procedure still has its
             // entry call and self-call, and each getter calls the identity procedure.
@@ -2111,10 +2112,10 @@ mod tests {
     }
 
     #[test]
-    fn full_scheme_names_the_frames_a_procedure_call_receives() {
+    fn full_fragment_names_the_frames_a_procedure_call_receives() {
         // letproc p • = … in
         // let • = (kont _ -> let • = arg(()) :: • in p ! •) in let • = arg(()) :: • in p ! •
-        let mut fixture = Fixture { scheme: SpsScheme::Full, ..Fixture::default() };
+        let mut fixture = Fixture { fragment: SpsFragment::Full, ..Fixture::default() };
         let root = fixture.identity_procedure(|fixture, procedure| {
             let resumed = fixture.call_procedure_named(procedure);
             let binder = fixture.build(Hole);
@@ -2193,7 +2194,7 @@ mod tests {
             "`f`'s closure must be kept once rather than duplicated"
         );
 
-        let fragment = FragmentProgram::try_new(normalized, SpsScheme::BranchJoin).unwrap();
+        let fragment = FragmentProgram::try_new(normalized, SpsFragment::BranchJoin).unwrap();
         let localized = Localizer.run(fragment).unwrap().into_program();
         assert_eq!(procedure_forms(&localized), (1, 2));
     }
@@ -2320,11 +2321,11 @@ mod tests {
     }
 
     #[test]
-    fn small_multi_use_closure_inlines_with_unique_freshened_binders_across_schemes() {
+    fn small_multi_use_closure_inlines_with_unique_freshened_binders_across_fragments() {
         use crate::SpsLowConverter;
 
-        for scheme in [SpsScheme::BranchJoin, SpsScheme::Duplicating, SpsScheme::Full] {
-            let mut fixture = Fixture { scheme, ..Fixture::default() };
+        for fragment in [SpsFragment::BranchJoin, SpsFragment::Duplicating, SpsFragment::Full] {
+            let mut fixture = Fixture { fragment, ..Fixture::default() };
             // Small helper mirroring `height`:
             // `let h = { • -> let arg(t) = • in case t | C0() -> • @ 0 | C1(x) -> • @ x }`
             let h = fixture.def("height");
@@ -2350,7 +2351,7 @@ mod tests {
                     Matcher { binder: arm1_pat, tail: arm1_tail },
                 ],
             });
-            if scheme == SpsScheme::BranchJoin {
+            if fragment == SpsFragment::BranchJoin {
                 let guard = fixture.build(StackVar);
                 body = fixture.build(Let { binder: StackVar, bindee: guard, tail: body });
             }
@@ -2370,7 +2371,7 @@ mod tests {
             let kont2 = fixture.build(Kont { binder: r2_pat, body: done });
             let arg_b_val: ValueId = fixture.build(arg_b);
             let h2: ValueId = fixture.build(h);
-            let call2 = if scheme == SpsScheme::Full {
+            let call2 = if fragment == SpsFragment::Full {
                 let amb = fixture.build(StackVar);
                 let c = fixture.build(SForce { thunk: h2, stack: amb });
                 let amb = fixture.build(StackVar);
@@ -2385,7 +2386,7 @@ mod tests {
             let kont1 = fixture.build(Kont { binder: r1_pat, body: call2 });
             let arg_a_val: ValueId = fixture.build(arg_a);
             let h1: ValueId = fixture.build(h);
-            let call1 = if scheme == SpsScheme::Full {
+            let call1 = if fragment == SpsFragment::Full {
                 let amb = fixture.build(StackVar);
                 let c = fixture.build(SForce { thunk: h1, stack: amb });
                 let amb = fixture.build(StackVar);
@@ -2410,19 +2411,19 @@ mod tests {
             let inner = &normalized.arena().inner;
             assert!(
                 !inner.values.iter().any(|(_, v)| matches!(v, Value::Ext(ValueExt::Closure(_)))),
-                "small shared closure must inline and prune its binding under {scheme:?}"
+                "small shared closure must inline and prune its binding under {fragment:?}"
             );
             assert!(
                 !inner
                     .compus
                     .iter()
                     .any(|(_, c)| matches!(c, Computation::Ext(CompuExt::Force(_)))),
-                "all force sites must inline under {scheme:?}"
+                "all force sites must inline under {fragment:?}"
             );
             // Under Duplicating, the first call's continuation (containing the second call) is
             // duplicated across both arms of the first match, expanding `h` three times with
             // distinct freshened binders.
-            let expected_matches = if scheme == SpsScheme::Duplicating { 3 } else { 2 };
+            let expected_matches = if fragment == SpsFragment::Duplicating { 3 } else { 2 };
             assert_eq!(
                 inner
                     .compus
@@ -2430,10 +2431,10 @@ mod tests {
                     .filter(|(_, c)| matches!(c, Computation::CoprodMatch(_)))
                     .count(),
                 expected_matches,
-                "every reachable force site must expand the match body under {scheme:?}"
+                "every reachable force site must expand the match body under {fragment:?}"
             );
-            let fragment = FragmentProgram::try_new(normalized, scheme).unwrap();
-            SpsLowConverter.run(fragment).unwrap();
+            let program = FragmentProgram::try_new(normalized, fragment).unwrap();
+            SpsLowConverter.run(program).unwrap();
         }
     }
 
@@ -2748,8 +2749,8 @@ mod tests {
 
         // Repro for #1: `let v = +Wrap("hello") in match v | +Wrap(x) => let f = { fn _ => ret x }
         // in do _ <- ! f 1; ! f 2` must not emit a dangling `Var(x)` or duplicate `"hello"`.
-        for scheme in [SpsScheme::BranchJoin, SpsScheme::Duplicating, SpsScheme::Full] {
-            let mut fixture = Fixture { scheme, ..Fixture::default() };
+        for fragment in [SpsFragment::BranchJoin, SpsFragment::Duplicating, SpsFragment::Full] {
+            let mut fixture = Fixture { fragment, ..Fixture::default() };
             let wrap = Fixture::ctor(0);
             let v = fixture.def("v");
             let x = fixture.def("x");
@@ -2774,7 +2775,7 @@ mod tests {
             let kont2 = fixture.build(Kont { binder: s2_pat, body: done });
             let two: ValueId = fixture.build(Literal::Integer(IntegerLiteral::Int(2)));
             let f2: ValueId = fixture.build(f);
-            let call2 = if scheme == SpsScheme::Full {
+            let call2 = if fragment == SpsFragment::Full {
                 let amb = fixture.build(StackVar);
                 let c = fixture.build(SForce { thunk: f2, stack: amb });
                 let amb = fixture.build(StackVar);
@@ -2789,7 +2790,7 @@ mod tests {
             let kont1 = fixture.build(Kont { binder: s1_pat, body: call2 });
             let one: ValueId = fixture.build(Literal::Integer(IntegerLiteral::Int(1)));
             let f1: ValueId = fixture.build(f);
-            let call1 = if scheme == SpsScheme::Full {
+            let call1 = if fragment == SpsFragment::Full {
                 let amb = fixture.build(StackVar);
                 let c = fixture.build(SForce { thunk: f1, stack: amb });
                 let amb = fixture.build(StackVar);
@@ -2811,7 +2812,7 @@ mod tests {
                 scrut: v_val,
                 arms: vec![Matcher { binder: wrap_pat, tail: match_arm_tail }],
             });
-            if scheme == SpsScheme::BranchJoin {
+            if fragment == SpsFragment::BranchJoin {
                 let guard = fixture.build(StackVar);
                 match_v = fixture.build(Let { binder: StackVar, bindee: guard, tail: match_v });
             }
@@ -2831,21 +2832,21 @@ mod tests {
                     .filter(|(_, v)| matches!(v, Value::Literal(Literal::String(s)) if s.as_str() == "hello"))
                     .count(),
                 1,
-                "string literal must remain bound once under {scheme:?}"
+                "string literal must remain bound once under {fragment:?}"
             );
-            let fragment = FragmentProgram::try_new(normalized, scheme).unwrap();
-            SpsLowConverter.run(fragment).unwrap();
+            let program = FragmentProgram::try_new(normalized, fragment).unwrap();
+            SpsLowConverter.run(program).unwrap();
         }
     }
 
     #[test]
-    fn duplicating_branch_freshens_outer_continuation_binders_across_schemes() {
+    fn duplicating_branch_freshens_outer_continuation_binders_across_fragments() {
         use crate::{SpsLowConverter, high::localize::Localizer};
 
-        // Rebuilding across all 3 schemes with a surviving `kont_var` referenced in both arms
+        // Rebuilding across all 3 fragments with a surviving `kont_var` referenced in both arms
         // (and an outer continuation with a residual binder under Duplicating) keeps binders unique.
-        for scheme in [SpsScheme::BranchJoin, SpsScheme::Duplicating, SpsScheme::Full] {
-            let mut fixture = Fixture { scheme, ..Fixture::default() };
+        for fragment in [SpsFragment::BranchJoin, SpsFragment::Duplicating, SpsFragment::Full] {
+            let mut fixture = Fixture { fragment, ..Fixture::default() };
             let a = fixture.def("a");
             let flag = fixture.def("flag");
             let unk = fixture.def("unk");
@@ -2870,7 +2871,7 @@ mod tests {
             let flag_val = fixture.build(flag);
             let mut inner_match =
                 fixture.build(SCoprodMatch { scrut: flag_val, arms: vec![arm_yes, arm_no] });
-            if scheme == SpsScheme::BranchJoin {
+            if fragment == SpsFragment::BranchJoin {
                 let amb = fixture.build(StackVar);
                 inner_match =
                     fixture.build(Let { binder: StackVar, bindee: amb, tail: inner_match });
@@ -2881,7 +2882,7 @@ mod tests {
             // Outer continuation with a residual binder (`unk ! res :: •`) to stress Duplicating.
             let res_val: ValueId = fixture.build(res);
             let unk_val: ValueId = fixture.build(unk);
-            let outer_body = if scheme == SpsScheme::Full {
+            let outer_body = if fragment == SpsFragment::Full {
                 let amb = fixture.build(StackVar);
                 let call = fixture.build(SForce { thunk: unk_val, stack: amb });
                 let amb = fixture.build(StackVar);
@@ -2909,19 +2910,19 @@ mod tests {
                 when_true,
                 when_false,
             });
-            let body = match scheme {
-                | SpsScheme::BranchJoin => {
+            let body = match fragment {
+                | SpsFragment::BranchJoin => {
                     let c =
                         fixture.build(Let { binder: StackVar, bindee: kont_flag, tail: compare });
                     let inner_thunk = fixture.build(Closure { stack: StackVar, body: c });
                     fixture.build(SForce { thunk: inner_thunk, stack: outer_kont })
                 }
-                | SpsScheme::Full => {
+                | SpsFragment::Full => {
                     let c =
                         fixture.build(Let { binder: StackVar, bindee: kont_flag, tail: compare });
                     fixture.build(Let { binder: StackVar, bindee: outer_kont, tail: c })
                 }
-                | SpsScheme::Duplicating => {
+                | SpsFragment::Duplicating => {
                     let c = fixture.build(Closure { stack: StackVar, body: compare });
                     let f = fixture.build(SForce { thunk: c, stack: kont_flag });
                     let outer_c = fixture.build(Closure { stack: StackVar, body: f });
@@ -2939,8 +2940,8 @@ mod tests {
 
             let normalized = fixture.normalize(root);
             assert_unique_binders(&normalized);
-            let fragment = FragmentProgram::try_new(normalized, scheme).unwrap();
-            let localized = Localizer.run_infallible(fragment);
+            let program = FragmentProgram::try_new(normalized, fragment).unwrap();
+            let localized = Localizer.run_infallible(program);
             assert_unique_binders(localized.as_program());
             SpsLowConverter.run(localized).unwrap();
         }
@@ -3152,7 +3153,7 @@ mod tests {
             .filter(|(_, v)| matches!(v, Value::Literal(Literal::String(_))))
             .count();
         assert_eq!(strings, 1, "string payload inside captured constructor must not duplicate");
-        let fragment = FragmentProgram::try_new(normalized, SpsScheme::BranchJoin).unwrap();
+        let fragment = FragmentProgram::try_new(normalized, SpsFragment::BranchJoin).unwrap();
         let localized = crate::high::localize::Localizer.run_infallible(fragment);
         let low = crate::SpsLowConverter.run(localized).unwrap();
         let low_konts = low

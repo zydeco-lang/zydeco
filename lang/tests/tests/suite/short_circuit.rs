@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use zydeco_cli::{CommandCompiler, CompileError, ExecutionError, ExecutionRunner, SpsPlan};
 use zydeco_stackir::{
-    SpsLowProgram, SpsScheme,
+    SpsFragment, SpsLowProgram,
     low::{
         syntax::*,
         traverse::{Edge, Node, Occurrence, Traversal, Visitor},
@@ -81,9 +81,9 @@ impl Fixture {
         }
     }
 
-    fn lower(name: &str, scheme: SpsScheme, plan: SpsPlan) -> SpsLowProgram {
+    fn lower(name: &str, fragment: SpsFragment, plan: SpsPlan) -> SpsLowProgram {
         CommandCompiler::default()
-            .with_sps_scheme(scheme)
+            .with_sps_fragment(fragment)
             .with_sps_passes(plan)
             .lower(&Self::path(name))
             .unwrap()
@@ -192,10 +192,10 @@ fn wasm_sps() {
 
 #[test]
 fn manually_commuted_false_paths_jump_to_one_shared_procedure() {
-    for &scheme in SpsScheme::ALL {
+    for &fragment in SpsFragment::ALL {
         Fixture::assert_shared_false_target(&Fixture::lower(
             "short-circuit-commuted.zy",
-            scheme,
+            fragment,
             SpsPlan::Default,
         ));
     }
@@ -203,10 +203,10 @@ fn manually_commuted_false_paths_jump_to_one_shared_procedure() {
 
 #[test]
 fn original_program_reaches_shared_false_target() {
-    for &scheme in SpsScheme::ALL {
+    for &fragment in SpsFragment::ALL {
         Fixture::assert_shared_false_target(&Fixture::lower(
             "short-circuit.zy",
-            scheme,
+            fragment,
             SpsPlan::Default,
         ));
     }
@@ -215,10 +215,10 @@ fn original_program_reaches_shared_false_target() {
 #[test]
 fn original_and_commuted_programs_keep_one_copy_of_each_result_body() {
     for name in Fixture::SOURCES {
-        for &scheme in SpsScheme::ALL {
-            let program = Fixture::lower(name, scheme, SpsPlan::Default);
+        for &fragment in SpsFragment::ALL {
+            let program = Fixture::lower(name, fragment, SpsPlan::Default);
             let facts = Facts::collect(&program.arena().inner, program.root());
-            assert_eq!((facts.true_bodies, facts.false_bodies), (1, 1), "{name}: {scheme:?}");
+            assert_eq!((facts.true_bodies, facts.false_bodies), (1, 1), "{name}: {fragment:?}");
         }
     }
 }

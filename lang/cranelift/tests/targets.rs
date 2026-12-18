@@ -7,7 +7,7 @@ use zydeco_foundation::pass::CompilerPass;
 use zydeco_session::CompilerSession;
 use zydeco_session::source::{PackageId, Project};
 use zydeco_stackir::low::representation::RepresentationStrategy;
-use zydeco_stackir::{RootLowerer, SpsLowPipeline, SpsLowProgram, SpsScheme};
+use zydeco_stackir::{RootLowerer, SpsFragment, SpsLowPipeline, SpsLowProgram};
 use zydeco_surface::metadata::{LibraryRole, PackageRole};
 use zydeco_syntax::ForeignSymbolName;
 
@@ -46,7 +46,7 @@ fn lower_process(source: &str) -> SpsLowProgram {
     let project = Arc::new(Project::default());
     let analysis = session.analyze_package(&PackageId { path: file, name: None }, project).unwrap();
     let exec = session.executable_program(&analysis).unwrap();
-    let frag = RootLowerer { scheme: SpsScheme::BranchJoin }
+    let frag = RootLowerer { fragment: SpsFragment::BranchJoin }
         .run_with_builtin(&exec.core, Some(&exec.builtin));
     let low = SpsLowPipeline.run_infallible(frag);
     low.validate().unwrap();
@@ -67,7 +67,7 @@ fn lower_c_export(source: &str) -> (SpsLowProgram, CExportEntry) {
     let analysis = session.analyze_package(&id, project).unwrap();
     let lib = session.library_program(&analysis, &contract).unwrap();
     let export = &lib.library.exports[0];
-    let frag = RootLowerer { scheme: SpsScheme::BranchJoin }
+    let frag = RootLowerer { fragment: SpsFragment::BranchJoin }
         .run_with_builtin(&export.core, export.builtin.as_ref());
     let low = SpsLowPipeline.run_infallible(frag);
     low.validate().unwrap();
@@ -87,7 +87,7 @@ fn lower_unit(source: &str) -> SpsLowProgram {
     let project = Arc::new(Project::default());
     let analysis = session.analyze_package(&PackageId { path: file, name: None }, project).unwrap();
     let unit = session.unit_program(&analysis).unwrap();
-    let frag = RootLowerer { scheme: SpsScheme::BranchJoin }
+    let frag = RootLowerer { fragment: SpsFragment::BranchJoin }
         .run_with_builtin(&unit.unit.initializer.core, unit.unit.initializer.builtin.as_ref());
     let low = SpsLowPipeline.run_infallible(frag);
     low.validate().unwrap();

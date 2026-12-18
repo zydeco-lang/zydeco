@@ -15,9 +15,9 @@ Administrative definition allocation continues from the consumed SPS program as 
 
 `SpsLowProgram` has one root and first-order closed blocks.
 Its [verifier](../../../../lang/stackir/src/low/check.rs) checks reference closure, lexical node ownership,
-the stack placement of its scheme, label scope, and the word entry contracts below.
-Conversion is homomorphic on stack lets, so SPSLow records and keeps the scheme of its SPS input;
-under the full scheme, a continuation package, whose residual is the saved environment over `•`, binds as one frame.
+the [fragment's stack placement](sps.md#correspondence-with-sps), label scope, and the word entry contracts below.
+Conversion preserves stack lets, so SPSLow records the same fragment as its SPS input.
+In full SPS a continuation package with a saved environment over `•` counts as one frame.
 A single-occurrence syntax tree means runtime sharing is explicit in variables;
 it is not a proof that a continuation is dynamically used once.
 Native preparation must establish the stronger lifetime facts in C11.
@@ -65,8 +65,8 @@ onto the stack (directly via a `Kont`-bearing call stack, via a `Kont`-binding `
 or transitively through a local helper procedure).
 An unrelated continuation pushed on a cold exit branch that calls a distinct downstream procedure
 without re-entering the loop leaves the enclosing tail-recursive procedure as a local label.
-Its body pops the procedure's free variables, ordered by definition identity,
-and each jump pushes them over its stack; under the full scheme a stack let names each pushed variable.
+Its body pops the procedure's free variables, ordered by definition identity, and each jump pushes them over its stack.
+In full SPS a stack let names each pushed variable.
 A value-closed procedure has no free value variables, so its closed label pops no environment words
 and nested closure or continuation blocks jump directly to it without capturing a closure package.
 An open closed-label procedure called from a continuation, closure, or fixed-point block causes

@@ -25,7 +25,8 @@ impl Fixture {
         let bindee = StackVar.build(&mut self.arena, None);
         let root =
             Let { binder: Cons(binder, StackVar), bindee, tail }.build(&mut self.arena, None);
-        FragmentProgram::try_new(SpsProgram::new(self.arena, root), SpsScheme::BranchJoin).unwrap()
+        FragmentProgram::try_new(SpsProgram::new(self.arena, root), SpsFragment::BranchJoin)
+            .unwrap()
     }
 }
 

@@ -10,7 +10,7 @@ use zydeco_bench::{
     manifest::{ScaleKind, SuiteCatalog, TierKind},
     report::RunArtifact,
 };
-use zydeco_cli::{RepresentationStrategy, SpsScheme};
+use zydeco_cli::{RepresentationStrategy, SpsFragmentChoice};
 
 #[derive(Parser)]
 #[command(
@@ -70,7 +70,7 @@ enum Commands {
         #[arg(long)]
         allow_rosetta: bool,
     },
-    /// Sweep Zydeco representation policies and SPS schemes on selected workloads.
+    /// Sweep Zydeco representation policies and SPS fragments on selected workloads.
     Ablate {
         #[arg(long, default_value = "standard")]
         scale: ScaleKind,
@@ -80,8 +80,8 @@ enum Commands {
         workload: Option<String>,
         #[arg(long, value_delimiter = ',', default_value = "boxed,direct,local,shared")]
         representations: Vec<String>,
-        #[arg(long, value_delimiter = ',', default_value = "branch-join")]
-        sps_schemes: Vec<String>,
+        #[arg(long, value_enum, value_delimiter = ',', default_value = "br")]
+        sps_fragments: Vec<SpsFragmentChoice>,
         #[arg(long)]
         include_wasm: bool,
         #[arg(long, default_value_t = 2)]
@@ -131,15 +131,6 @@ impl App {
         }
     }
 
-    fn parse_scheme(raw: &str) -> Result<SpsScheme, String> {
-        match raw {
-            | "branch-join" => Ok(SpsScheme::BranchJoin),
-            | "dup" | "duplicating" => Ok(SpsScheme::Duplicating),
-            | "full" => Ok(SpsScheme::Full),
-            | _ => Err(format!("unknown SPS scheme `{raw}` (expected branch-join, dup, full)")),
-        }
-    }
-
     fn list_suites(suites_dir: &std::path::Path, tier: Option<TierKind>) -> Result<(), String> {
         let catalog = SuiteCatalog::discover(suites_dir).map_err(|err| err.to_string())?;
         for spec in catalog.select(tier, None) {
@@ -158,7 +149,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn run_ablate(
         repo_root: PathBuf, suites_dir: PathBuf, scale: ScaleKind, tier: Option<TierKind>,
-        workload: Option<String>, representations: &[String], sps_schemes: &[String],
+        workload: Option<String>, representations: &[String], sps_fragments: &[SpsFragmentChoice],
         include_wasm: bool, warmup: usize, samples: NonZeroUsize, save: Option<PathBuf>,
         allow_rosetta: bool,
     ) -> Result<(), String> {
@@ -166,10 +157,9 @@ impl App {
             .iter()
             .map(|raw| Self::parse_representation(raw))
             .collect::<Result<Vec<_>, _>>()?;
-        let schemes =
-            sps_schemes.iter().map(|raw| Self::parse_scheme(raw)).collect::<Result<Vec<_>, _>>()?;
+        let fragments = sps_fragments.iter().copied().map(Into::into).collect::<Vec<_>>();
         let selected_tcs =
-            SuiteRunner::ablation_toolchains(&repo_root, &reprs, &schemes, include_wasm);
+            SuiteRunner::ablation_toolchains(&repo_root, &reprs, &fragments, include_wasm);
         let plan = SuiteRunPlan {
             repo_root,
             suites_dir,
@@ -275,7 +265,7 @@ impl App {
                 tier,
                 workload,
                 representations,
-                sps_schemes,
+                sps_fragments,
                 include_wasm,
                 warmup,
                 samples,
@@ -288,7 +278,7 @@ impl App {
                 tier,
                 workload,
                 &representations,
-                &sps_schemes,
+                &sps_fragments,
                 include_wasm,
                 warmup,
                 samples,

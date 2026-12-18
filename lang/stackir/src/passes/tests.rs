@@ -16,7 +16,7 @@ impl Fixture {
         };
         let stack = StackVar.build(&mut arena, None);
         let root = SReturn { value, stack }.build(&mut arena, None);
-        FragmentProgram::try_new(SpsProgram::new(arena, root), SpsScheme::BranchJoin).unwrap()
+        FragmentProgram::try_new(SpsProgram::new(arena, root), SpsFragment::BranchJoin).unwrap()
     }
 }
 
@@ -46,11 +46,11 @@ fn selections_preserve_order_duplicates_and_canonical_spelling() {
 }
 
 #[test]
-fn explanations_name_the_lowering_scheme() {
-    for scheme in SpsScheme::ALL.iter().copied() {
-        let text = SpsSelection { scheme, plan: SpsPlan::Default }.explain();
+fn explanations_name_the_lowering_fragment() {
+    for fragment in SpsFragment::ALL.iter().copied() {
+        let text = SpsSelection { fragment, plan: SpsPlan::Default }.explain();
         assert!(
-            text.starts_with(&format!("SPS scheme: {scheme} ({})\n", scheme.description())),
+            text.starts_with(&format!("SPS fragment: {fragment} ({})\n", fragment.description())),
             "{text}"
         );
     }

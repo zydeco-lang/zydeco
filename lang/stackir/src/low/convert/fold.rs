@@ -1008,8 +1008,8 @@ impl<'a> ConversionFolder<'a> {
         let site = self.conversion.source.admin.term_site(source);
         let label = self.conversion.renamed_def(env, procedure);
         let variables = self.conversion.labels[&label].clone();
-        let jump = if self.conversion.scheme.names_frames() {
-            // The full scheme names each pushed variable with a stack let, deepest first,
+        let jump = if self.conversion.fragment == SpsFragment::Full {
+            // The full fragment names each pushed variable with a stack let, deepest first,
             // so that the jump receives the ambient stack.
             let jump = low::JumpLabel { label, stack }.build(self.conversion, site);
             variables.iter().fold(jump, |tail, variable| {

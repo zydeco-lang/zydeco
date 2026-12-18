@@ -25,7 +25,8 @@ impl Fixture {
                 compus: source.inner.compus.clone(),
             },
         };
-        FragmentProgram::try_new(high::SpsProgram::new(arena, root), SpsScheme::BranchJoin).unwrap()
+        FragmentProgram::try_new(high::SpsProgram::new(arena, root), SpsFragment::BranchJoin)
+            .unwrap()
     }
 
     pub(in crate::low::convert) fn convert(
@@ -159,7 +160,7 @@ fn deep_conversion_reconstructs_and_drops_without_native_recursion() {
             root = SReturn { stack, value }.build(&mut arena, None);
         }
         let program =
-            FragmentProgram::try_new(high::SpsProgram::new(arena, root), SpsScheme::BranchJoin)
+            FragmentProgram::try_new(high::SpsProgram::new(arena, root), SpsFragment::BranchJoin)
                 .unwrap();
         let mut conversion = ClosureConversion::new(program);
         ConversionFolder::new(&mut conversion).run(root);
@@ -175,7 +176,7 @@ fn deep_conversion_reconstructs_and_drops_without_native_recursion() {
         }
         let root = SHole(stack).build(&mut arena, None);
         let program =
-            FragmentProgram::try_new(high::SpsProgram::new(arena, root), SpsScheme::BranchJoin)
+            FragmentProgram::try_new(high::SpsProgram::new(arena, root), SpsFragment::BranchJoin)
                 .unwrap();
         let mut conversion = ClosureConversion::new(program);
         ConversionFolder::new(&mut conversion).run(root);

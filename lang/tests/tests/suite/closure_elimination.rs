@@ -25,7 +25,7 @@ use std::{
 };
 use zydeco_abi::BENCH_METRICS_ENV;
 use zydeco_cli::{
-    BuildOptions, CommandCompiler, RepresentationStrategy, SpsPass, SpsPlan, SpsScheme,
+    BuildOptions, CommandCompiler, RepresentationStrategy, SpsFragment, SpsPass, SpsPlan,
     TargetArchitecture, TargetOs,
 };
 use zydeco_cranelift::{Emitter, NativeArch, NativeEntry, NativeOs, NativeTarget};
@@ -78,12 +78,12 @@ impl Fixture {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtime")
     }
 
-    fn lower(name: &str, scheme: SpsScheme, plan: SpsPlan) -> SpsLowProgram {
+    fn lower(name: &str, fragment: SpsFragment, plan: SpsPlan) -> SpsLowProgram {
         CommandCompiler::default()
-            .with_sps_scheme(scheme)
+            .with_sps_fragment(fragment)
             .with_sps_passes(plan.clone())
             .lower(&Self::path(name))
-            .unwrap_or_else(|error| panic!("lowering {name} ({scheme:?}, {plan:?}): {error}"))
+            .unwrap_or_else(|error| panic!("lowering {name} ({fragment:?}, {plan:?}): {error}"))
             .sps_low
     }
 
@@ -273,15 +273,16 @@ struct RuntimeMetrics {
 }
 
 #[test]
-fn boolean_and_std_loops_match_loop_direct_in_sps_low_across_schemes() {
-    for &scheme in SpsScheme::ALL {
-        let direct = SpsFacts::collect(&Fixture::lower(Fixture::DIRECT, scheme, SpsPlan::Default));
-        direct.assert_bare_compare_loop(&format!("loop-direct ({scheme:?})"));
+fn boolean_and_std_loops_match_loop_direct_in_sps_low_across_fragments() {
+    for &fragment in SpsFragment::ALL {
+        let direct =
+            SpsFacts::collect(&Fixture::lower(Fixture::DIRECT, fragment, SpsPlan::Default));
+        direct.assert_bare_compare_loop(&format!("loop-direct ({fragment:?})"));
         for name in Fixture::ZERO_DISPATCH_LOOPS {
-            let facts = SpsFacts::collect(&Fixture::lower(name, scheme, SpsPlan::Default));
-            facts.assert_bare_compare_loop(&format!("{name} ({scheme:?})"));
+            let facts = SpsFacts::collect(&Fixture::lower(name, fragment, SpsPlan::Default));
+            facts.assert_bare_compare_loop(&format!("{name} ({fragment:?})"));
             if Fixture::DIRECT_PARITY.contains(&name) {
-                assert_eq!(facts, direct, "{name} diverged from loop-direct under {scheme:?}");
+                assert_eq!(facts, direct, "{name} diverged from loop-direct under {fragment:?}");
             }
         }
     }
@@ -289,15 +290,15 @@ fn boolean_and_std_loops_match_loop_direct_in_sps_low_across_schemes() {
 
 #[test]
 fn plain_join_and_bounds_loops_eliminate_all_closures_and_continuations() {
-    for &scheme in SpsScheme::ALL {
+    for &fragment in SpsFragment::ALL {
         for name in Fixture::PLAIN_JOIN_LOOPS {
-            let facts = SpsFacts::collect(&Fixture::lower(name, scheme, SpsPlan::Default));
-            let context = format!("{name} ({scheme:?})");
+            let facts = SpsFacts::collect(&Fixture::lower(name, fragment, SpsPlan::Default));
+            let context = format!("{name} ({fragment:?})");
             facts.assert_no_closures_or_continuations(&context);
             assert_eq!(facts.constructors, 0, "{context}: {facts:?}");
             assert_eq!(facts.coprod_matches, 0, "{context}: {facts:?}");
             assert_eq!(facts.compares, 3, "{context}: {facts:?}");
-            let expected_labels = if scheme == SpsScheme::Duplicating {
+            let expected_labels = if fragment == SpsFragment::Duplicating {
                 vec![(LabelKind::Local, true)]
             } else {
                 vec![(LabelKind::Local, true), (LabelKind::Local, false)]
@@ -306,8 +307,8 @@ fn plain_join_and_bounds_loops_eliminate_all_closures_and_continuations() {
         }
 
         let bounds =
-            SpsFacts::collect(&Fixture::lower(Fixture::STD_BOUNDS, scheme, SpsPlan::Default));
-        bounds.assert_no_closures_or_continuations(&format!("loop-std-bounds ({scheme:?})"));
+            SpsFacts::collect(&Fixture::lower(Fixture::STD_BOUNDS, fragment, SpsPlan::Default));
+        bounds.assert_no_closures_or_continuations(&format!("loop-std-bounds ({fragment:?})"));
     }
 }
 
@@ -322,12 +323,12 @@ fn unoptimized_loops_retain_continuations_as_negative_controls() {
         Fixture::STD_BOUNDS,
     ] {
         let unoptimized =
-            SpsFacts::collect(&Fixture::lower(name, SpsScheme::BranchJoin, SpsPlan::None));
+            SpsFacts::collect(&Fixture::lower(name, SpsFragment::BranchJoin, SpsPlan::None));
         assert!(unoptimized.continuation_packages > 0, "{name}: {unoptimized:?}");
         assert!(unoptimized.open_continuations > 0, "{name}: {unoptimized:?}");
     }
     let unoptimized_bool =
-        SpsFacts::collect(&Fixture::lower(Fixture::BOOL, SpsScheme::BranchJoin, SpsPlan::None));
+        SpsFacts::collect(&Fixture::lower(Fixture::BOOL, SpsFragment::BranchJoin, SpsPlan::None));
     assert!(unoptimized_bool.constructors >= 2, "{unoptimized_bool:?}");
     assert!(unoptimized_bool.coprod_matches >= 1, "{unoptimized_bool:?}");
 }
@@ -336,7 +337,7 @@ fn unoptimized_loops_retain_continuations_as_negative_controls() {
 fn optimized_loops_emit_allocation_free_single_case_native_objects() {
     let lowered: Vec<(&str, SpsLowProgram)> = Fixture::ALL_SOURCES
         .iter()
-        .map(|&name| (name, Fixture::lower(name, SpsScheme::BranchJoin, SpsPlan::Default)))
+        .map(|&name| (name, Fixture::lower(name, SpsFragment::BranchJoin, SpsPlan::Default)))
         .collect();
     let direct_low = &lowered[0].1;
 
@@ -382,7 +383,7 @@ fn optimized_loops_emit_allocation_free_single_case_native_objects() {
     }
 
     for name in [Fixture::BOOL, Fixture::STD, Fixture::JOIN_INT] {
-        let unoptimized_low = Fixture::lower(name, SpsScheme::BranchJoin, SpsPlan::None);
+        let unoptimized_low = Fixture::lower(name, SpsFragment::BranchJoin, SpsPlan::None);
         let unoptimized_obj =
             Fixture::emit_object(&unoptimized_low, host, RepresentationStrategy::default());
         let unoptimized_facts = ObjectFacts::inspect(&unoptimized_obj);
@@ -419,7 +420,7 @@ fn native_loops_run_with_zero_heap_allocations_and_zero_stack_growth() {
 }
 
 #[test]
-fn backends_schemes_and_policies_agree() {
+fn backends_fragments_and_policies_agree() {
     for name in Fixture::ALL_SOURCES {
         SourceProgram::setup(format!("tests/core/{name}")).test_all();
     }
@@ -431,10 +432,10 @@ fn backends_schemes_and_policies_agree() {
     ];
     for name in [Fixture::BOOL, Fixture::STD, Fixture::STD_LE, Fixture::JOIN_INT, Fixture::STD_MIN]
     {
-        for &scheme in SpsScheme::ALL {
+        for &fragment in SpsFragment::ALL {
             for plan in &plans {
                 SourceProgram::setup(format!("tests/core/{name}"))
-                    .with_sps_scheme(scheme)
+                    .with_sps_fragment(fragment)
                     .with_sps_passes(plan.clone())
                     .test_backends([ExecutionTarget::Exe, ExecutionTarget::WasmSps]);
             }

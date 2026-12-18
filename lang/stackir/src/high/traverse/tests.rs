@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    SpsScheme,
+    SpsFragment,
     high::{
         check::{FragmentError, FragmentValidator},
         variables::{FreeVars, Variables},
@@ -31,7 +31,7 @@ fn composed_variables_and_ownership_observe_shared_edges_once_without_reexpandin
     let root = SReturn { stack, value: pair }.build(&mut arena, None);
     let mut together = Together {
         first: Together {
-            first: FragmentValidator::new(SpsScheme::BranchJoin, &arena.inner),
+            first: FragmentValidator::new(SpsFragment::BranchJoin, &arena.inner),
             second: Variables::default(),
         },
         second: Counts::default(),
@@ -45,14 +45,14 @@ fn composed_variables_and_ownership_observe_shared_edges_once_without_reexpandin
         root.free_vars(&arena).iter().collect::<Vec<_>>()
     );
     assert_eq!((together.second.entries, together.second.exits), (5, 4));
-    let mut separate = FragmentValidator::new(SpsScheme::BranchJoin, &arena.inner);
+    let mut separate = FragmentValidator::new(SpsFragment::BranchJoin, &arena.inner);
     Traversal { arena: &arena.inner }.run(root.into(), &mut separate);
     assert_eq!(together.first.first.errors(), separate.errors());
 
     let other = Value::Var(definition).build(&mut arena, None);
     arena.inner.values[&pair] = Value::VCons(VCons::new(vec![value, other]));
     let mut valid = Together {
-        first: FragmentValidator::new(SpsScheme::BranchJoin, &arena.inner),
+        first: FragmentValidator::new(SpsFragment::BranchJoin, &arena.inner),
         second: Variables::default(),
     };
     Traversal { arena: &arena.inner }.run(root.into(), &mut valid);
@@ -77,7 +77,7 @@ fn bottom_up_variables_respect_lexical_bindings_and_continuation_scopes() {
     let root = SReturn { stack: continuation, value: bindee }.build(&mut arena, None);
     let mut analyses = Together {
         first: Variables::default(),
-        second: FragmentValidator::new(SpsScheme::BranchJoin, &arena.inner),
+        second: FragmentValidator::new(SpsFragment::BranchJoin, &arena.inner),
     };
     Traversal { arena: &arena.inner }.run(root.into(), &mut analyses);
     assert!(analyses.second.errors().is_empty());
@@ -105,7 +105,7 @@ fn cyclic_ownership_does_not_prevent_independent_repeated_edges_from_being_repor
     let stack = StackVar.build(&mut arena, None);
     let root = SReturn { stack, value: pair }.build(&mut arena, None);
     let mut analyses = Together {
-        first: FragmentValidator::new(SpsScheme::BranchJoin, &arena.inner),
+        first: FragmentValidator::new(SpsFragment::BranchJoin, &arena.inner),
         second: Variables::default(),
     };
     Traversal { arena: &arena.inner }.run(root.into(), &mut analyses);

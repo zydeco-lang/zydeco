@@ -10,7 +10,7 @@ pub mod native;
 pub mod library;
 pub mod unit;
 pub use zydeco_stackir::{
-    SpsScheme,
+    SpsFragment,
     low::representation::RepresentationStrategy,
     passes::{SpsInspection, SpsPass, SpsPlan, SpsPlanError, SpsSelection},
 };
@@ -18,7 +18,7 @@ pub use zydeco_stackir::{
 pub use crate::{
     cli::{
         BuildTarget, Cli, Commands, ExecutionOptions, ExecutionTarget, RepresentationChoice,
-        SourceSelection, SpsSchemeChoice, TargetArchitecture, TargetOs, TestTarget,
+        SourceSelection, SpsFragmentChoice, TargetArchitecture, TargetOs, TestTarget,
     },
     compile::{BackendProgram, CommandCompiler, CompileError, NativeArtifact, TestInteraction},
     diagnostics::DiagnosticRenderer,
@@ -27,12 +27,12 @@ pub use crate::{
     native::{BuildOptions, Executable, NativeError, WasmArtifact},
 };
 
-impl From<SpsSchemeChoice> for SpsScheme {
-    fn from(choice: SpsSchemeChoice) -> Self {
+impl From<SpsFragmentChoice> for SpsFragment {
+    fn from(choice: SpsFragmentChoice) -> Self {
         match choice {
-            | SpsSchemeChoice::Duplicating => Self::Duplicating,
-            | SpsSchemeChoice::BranchJoin => Self::BranchJoin,
-            | SpsSchemeChoice::Full => Self::Full,
+            | SpsFragmentChoice::Duplicating => Self::Duplicating,
+            | SpsFragmentChoice::BranchJoin => Self::BranchJoin,
+            | SpsFragmentChoice::Full => Self::Full,
         }
     }
 }

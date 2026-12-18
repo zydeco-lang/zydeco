@@ -38,7 +38,7 @@ impl Fixture {
 
     fn lower(self, root: ir::CompuId) -> FragmentProgram {
         let program = self.into_program(root);
-        RootLowerer { scheme: SpsScheme::BranchJoin }.run_infallible(&program)
+        RootLowerer { fragment: SpsFragment::BranchJoin }.run_infallible(&program)
     }
 
     // Construct and destroy the fixtures on the same small stack. This isolates
@@ -66,7 +66,7 @@ fn only_structural_payloads_use_direct_constructor_arms() {
         fixture.pattern(ir::ValuePattern::Lit(ir::Literal::Integer(IntegerLiteral::Int(0))));
     let literal_payload = fixture.pattern(ir::ValuePattern::Ctor { data, tag, payload: literal });
     let program = fixture.into_program(ir::CompuId::from_index(0));
-    let lowerer = Lowerer::new(&program, SpsScheme::BranchJoin);
+    let lowerer = Lowerer::new(&program, SpsFragment::BranchJoin);
 
     for pattern in [hole, product] {
         assert!(!lowerer.pattern_needs_match_plan(pattern));
@@ -77,6 +77,76 @@ fn only_structural_payloads_use_direct_constructor_arms() {
     for pattern in [nested, nested_product, alias, literal, literal_payload] {
         assert!(lowerer.pattern_needs_match_plan(pattern));
         assert!(lowerer.match_arm_needs_match_plan(pattern));
+    }
+}
+
+#[test]
+fn a_split_shares_or_copies_the_entire_waiting_stack() {
+    // do _ <- (match choice | +L(_) => ... | +R(_) => ... end) .read (); ret ()
+    let mut f = Fixture::new();
+    let unit = f.value(ir::Value::Triv(Triv));
+    let hole = f.pattern(ir::ValuePattern::Hole(Hole));
+    let tail = f.computation(ir::Computation::Hole(Hole));
+    let names = [CtorName::new("+L"), CtorName::new("+R")];
+    let data = f.core.datas.alloc(names.to_vec());
+    let arms = names
+        .into_iter()
+        .enumerate()
+        .map(|(idx, name)| {
+            let tag = CtorIdx { idx, name };
+            let binder = f.pattern(ir::ValuePattern::Ctor { data, tag, payload: hole });
+            Matcher { binder, tail }
+        })
+        .collect();
+    let scrut = f.value(ir::Value::Hole(Hole));
+    let body = f.computation(ir::Computation::Match(ir::Match { scrut, arms }));
+    let tag = DtorIdx { idx: 0, name: DtorName::new(".read") };
+    let projection = f.computation(ir::Computation::Dtor { body, tag });
+    let bindee = f.computation(ir::Computation::VApp(App(projection, unit)));
+    let tail = f.computation(ir::Computation::Ret(ir::Return(unit)));
+    let root = f.computation(ir::Computation::Do(ir::Bind { binder: hole, bindee, tail }));
+    let core = f.into_program(root);
+
+    for &fragment in SpsFragment::ALL {
+        let lowered = RootLowerer { fragment }.run_infallible(&core);
+        lowered.validate().unwrap();
+        let program = lowered.as_program();
+        let arena = &program.arena().inner;
+        let stack = |id: StackId| &arena.stacks[&id];
+        let check_waiting_stack = |id| {
+            let Stack::Tag(Cons(_, rest)) = stack(id) else { panic!("expected the projection") };
+            let Stack::Arg(Cons(_, rest)) = stack(*rest) else { panic!("expected the argument") };
+            assert!(matches!(stack(*rest), Stack::Ext(StackExt::Kont(_))));
+        };
+        let mut named = Vec::new();
+        let mut node = &arena.compus[program.root()];
+        while let Computation::LetStack(binding) = node {
+            named.push(binding.bindee);
+            node = &arena.compus[&binding.tail];
+        }
+        match fragment {
+            | SpsFragment::Full => {
+                assert_eq!(named.len(), 3);
+                assert!(matches!(stack(named[0]), Stack::Ext(StackExt::Kont(_))));
+                assert!(matches!(stack(named[1]), Stack::Arg(_)));
+                assert!(matches!(stack(named[2]), Stack::Tag(_)));
+            }
+            | SpsFragment::BranchJoin => {
+                assert_eq!(named.len(), 1);
+                check_waiting_stack(named[0]);
+            }
+            | SpsFragment::Duplicating => assert!(named.is_empty()),
+        }
+        let Computation::CoprodMatch(branch) = node else { panic!("expected the split") };
+        assert_eq!(branch.arms.len(), 2);
+        for arm in &branch.arms {
+            let Computation::Hole(SHole(id)) = arena.compus[&arm.tail] else { unreachable!() };
+            if fragment == SpsFragment::Duplicating {
+                check_waiting_stack(id);
+            } else {
+                assert!(matches!(stack(id), Stack::Var(_)));
+            }
+        }
     }
 }
 
@@ -268,7 +338,7 @@ fn deeply_nested_builtin_products_lower_on_a_small_stack() {
         let value = (0..16384)
             .fold(BuiltinPackageValue::Unit, |value, _| BuiltinPackageValue::Product(vec![value]));
         let core = Fixture::dummy_program();
-        let mut lowerer = Lowerer::new(&core, SpsScheme::BranchJoin);
+        let mut lowerer = Lowerer::new(&core, SpsFragment::BranchJoin);
         let value = Explicit::run(&mut BuiltinPackageFolder { lowerer: &mut lowerer }, value);
         let stack = StackVar.build(&mut lowerer, None);
         let root = SReturn { stack, value }.build(&mut lowerer, None);
@@ -281,7 +351,7 @@ fn deeply_nested_builtin_products_lower_on_a_small_stack() {
 fn builtin_folder_preserves_product_order_and_materialization() {
     use zydeco_syntax::BuiltinValueRole;
     let core = Fixture::dummy_program();
-    let mut lowerer = Lowerer::new(&core, SpsScheme::BranchJoin);
+    let mut lowerer = Lowerer::new(&core, SpsFragment::BranchJoin);
     let input = BuiltinPackageValue::Product(vec![
         BuiltinPackageValue::Unit,
         BuiltinPackageValue::Operation(BuiltinValueRole::MemoryOffset),
@@ -304,7 +374,7 @@ fn builtin_folder_preserves_product_order_and_materialization() {
 fn builtin_folder_rejects_empty_product_plans() {
     let rejected = std::panic::catch_unwind(|| {
         let core = Fixture::dummy_program();
-        let mut lowerer = Lowerer::new(&core, SpsScheme::BranchJoin);
+        let mut lowerer = Lowerer::new(&core, SpsFragment::BranchJoin);
         Explicit::run(
             &mut BuiltinPackageFolder { lowerer: &mut lowerer },
             BuiltinPackageValue::Product(vec![]),

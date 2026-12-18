@@ -120,8 +120,7 @@ and invalidate use counts and demands when the program changes.
 The first milestone targets `br`, whose join is the obstruction in the motivating example.
 Keep any accepted input within its declared fragment: `dup` must remain free of stack lets,
 and `full` must keep its frame-naming discipline.
-Until a scheme is supported, the opt-in pass should decline that scheme explicitly rather
-than return a malformed fragment or silently switch schemes.
+The opt-in pass should explicitly decline unsupported fragments.
 
 ## Acceptance and failure cases
 
@@ -133,7 +132,7 @@ from the manually commuted control to the original source:
 - Runtime `0 invalid` and missing-second-argument cases skip M2,
   while their true-first counterparts fail before either result body executes.
   The truth table agrees on interpreter, AMD64, and Wasm.
-- Large alternatives remain shared, and nested splits do not reproduce the duplicating scheme's uncontrolled growth.
+- Large alternatives remain shared, and nested splits avoid copying a consumer into every arm.
 
 Pair each generalized rewrite with a case where it must decline or preserve an operation:
 live payloads outside the proposed binding scope, calls beneath escaping closures,
@@ -145,5 +144,5 @@ Deeply nested candidates must not exhaust the Rust stack.
 
 Report dispatches removed, procedure bodies retained, emitted code growth, and compile work separately.
 A smaller IR is not by itself a runtime speedup claim.
-After the transformation and its supported schemes are approved and implemented, move its settled legality,
+After the transformation and its supported fragments are approved and implemented, move its settled legality,
 pass order, and limits into the compiler reference; retain only further generalizations here.

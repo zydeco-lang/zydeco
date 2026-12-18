@@ -1,5 +1,5 @@
 use super::*;
-use crate::scheme::SpsScheme;
+use crate::SpsFragment;
 
 struct Fixture {
     arena: SpsArena,
@@ -89,8 +89,9 @@ impl Fixture {
         self.bind(x, closure, tail)
     }
 
-    fn localize(self, root: CompuId, scheme: SpsScheme) -> Forms {
-        let program = FragmentProgram::try_new(SpsProgram::new(self.arena, root), scheme).unwrap();
+    fn localize(self, root: CompuId, fragment: SpsFragment) -> Forms {
+        let program =
+            FragmentProgram::try_new(SpsProgram::new(self.arena, root), fragment).unwrap();
         let program = Localizer.run(program).unwrap().into_program();
         let mut forms = Forms::default();
         Traversal { arena: &program.arena().inner }.run(program.root().into(), &mut forms);
@@ -107,7 +108,7 @@ fn a_closure_that_is_only_called_becomes_a_procedure() {
         let kont = fixture.kont(resumed);
         fixture.call(x, kont)
     });
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 1, recursive_procedures: 0, calls: 2, forces: 0, fixes: 0 }
@@ -123,7 +124,7 @@ fn a_closure_that_escapes_or_is_never_called_stays_bound() {
         let kont = fixture.kont(returned);
         fixture.call(x, kont)
     });
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 0, recursive_procedures: 0, calls: 0, forces: 1, fixes: 0 }
@@ -131,7 +132,7 @@ fn a_closure_that_escapes_or_is_never_called_stays_bound() {
 
     let mut fixture = Fixture::new();
     let root = fixture.unit_procedure(|fixture, _| fixture.returns_unit());
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(forms, Forms::default());
 }
 
@@ -139,7 +140,7 @@ fn a_closure_that_escapes_or_is_never_called_stays_bound() {
 fn closed_closures_localize_under_closures_and_escaping_fixed_points() {
     use crate::{SpsLowConverter, low::syntax as low};
 
-    for scheme in [SpsScheme::BranchJoin, SpsScheme::Duplicating, SpsScheme::Full] {
+    for fragment in [SpsFragment::BranchJoin, SpsFragment::Duplicating, SpsFragment::Full] {
         let mut fixture = Fixture::new();
         let root = fixture.unit_procedure(|fixture, x| {
             let ambient = fixture.ambient();
@@ -148,7 +149,7 @@ fn closed_closures_localize_under_closures_and_escaping_fixed_points() {
             fixture.returns(thunk)
         });
         let program =
-            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), fragment).unwrap();
         let localized = Localizer.run(program).unwrap();
         let mut forms = Forms::default();
         Traversal { arena: &localized.as_program().arena().inner }
@@ -191,7 +192,7 @@ fn closed_closures_localize_under_closures_and_escaping_fixed_points() {
         let stack = fixture.ambient();
         SFix { param, stack, body }.build(&mut fixture.arena, None)
     });
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 1, recursive_procedures: 0, calls: 1, forces: 0, fixes: 1 }
@@ -220,7 +221,7 @@ fn transitive_closed_helpers_localize_under_nested_closures() {
         fixture.bind(f, f_closure, tail)
     });
     let program =
-        FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+        FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsFragment::BranchJoin)
             .unwrap();
     let localized = Localizer.run(program).unwrap();
     let mut forms = Forms::default();
@@ -261,7 +262,7 @@ fn closed_recursive_fix_called_from_inner_closure_localizes() {
     let body = fixture.returns(thunk);
     let stack = fixture.ambient();
     let root = SFix { param: f, stack, body }.build(&mut fixture.arena, None);
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 1, recursive_procedures: 1, calls: 2, forces: 0, fixes: 0 }
@@ -278,12 +279,12 @@ fn capturing_recursive_fix_under_escaping_closure_respects_capture_budget() {
     // conversion builds a self-referential closure block.
     for captures in [1, MAX_CROSS_CLOSURE_CAPTURES, MAX_CROSS_CLOSURE_CAPTURES + 1] {
         let should_localize = captures <= MAX_CROSS_CLOSURE_CAPTURES;
-        for scheme in [SpsScheme::BranchJoin, SpsScheme::Duplicating, SpsScheme::Full] {
+        for fragment in [SpsFragment::BranchJoin, SpsFragment::Duplicating, SpsFragment::Full] {
             let mut fixture = Fixture::new();
             let vars: Vec<DefId> = (0..captures).map(|_| fixture.def()).collect();
             let f = fixture.def();
             let ambient = fixture.ambient();
-            let self_call = if scheme.names_frames() {
+            let self_call = if fragment == SpsFragment::Full {
                 let call_stack = fixture.ambient();
                 let mut compu = fixture.call(f, call_stack);
                 for &var in vars.iter().rev() {
@@ -312,7 +313,7 @@ fn capturing_recursive_fix_under_escaping_closure_respects_capture_budget() {
             }
 
             let program =
-                FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+                FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), fragment).unwrap();
             let localized = Localizer.run(program).unwrap();
             let mut forms = Forms::default();
             Traversal { arena: &localized.as_program().arena().inner }
@@ -321,13 +322,13 @@ fn capturing_recursive_fix_under_escaping_closure_respects_capture_budget() {
                 assert_eq!(
                     forms,
                     Forms { procedures: 1, recursive_procedures: 1, calls: 2, forces: 0, fixes: 0 },
-                    "captures={captures}, scheme={scheme}"
+                    "captures={captures}, fragment={fragment}"
                 );
             } else {
                 assert_eq!(
                     forms,
                     Forms { procedures: 0, recursive_procedures: 0, calls: 0, forces: 1, fixes: 1 },
-                    "captures={captures}, scheme={scheme}"
+                    "captures={captures}, fragment={fragment}"
                 );
             }
 
@@ -352,24 +353,24 @@ fn capturing_recursive_fix_under_escaping_closure_respects_capture_budget() {
                 .filter(|(_, v)| matches!(v, low::Value::Ext(low::ValueExt::ClosurePackage(_))))
                 .count();
             if should_localize {
-                assert_eq!(closed_labels, 1, "captures={captures}, scheme={scheme}");
-                assert_eq!(closure_packages, 1, "captures={captures}, scheme={scheme}");
+                assert_eq!(closed_labels, 1, "captures={captures}, fragment={fragment}");
+                assert_eq!(closure_packages, 1, "captures={captures}, fragment={fragment}");
                 assert!(
                     !inner.compus.iter().any(|(_, c)| matches!(
                         c,
                         low::Computation::Ext(low::CompuExt::OpenClosure(_))
                     )),
-                    "captures={captures}, scheme={scheme}"
+                    "captures={captures}, fragment={fragment}"
                 );
             } else {
-                assert_eq!(closed_labels, 0, "captures={captures}, scheme={scheme}");
-                assert_eq!(closure_packages, 2, "captures={captures}, scheme={scheme}");
+                assert_eq!(closed_labels, 0, "captures={captures}, fragment={fragment}");
+                assert_eq!(closure_packages, 2, "captures={captures}, fragment={fragment}");
                 assert!(
                     inner.compus.iter().any(|(_, c)| matches!(
                         c,
                         low::Computation::Ext(low::CompuExt::OpenClosure(_))
                     )),
-                    "captures={captures}, scheme={scheme}"
+                    "captures={captures}, fragment={fragment}"
                 );
             }
         }
@@ -395,7 +396,7 @@ fn small_capturing_closures_lift_across_closures_and_escaping_fixed_points() {
     let unit = Triv.build(&mut fixture.arena, None);
     let root = fixture.bind(y, unit, bind_x);
     let program =
-        FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+        FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsFragment::BranchJoin)
             .unwrap();
     let localized = Localizer.run(program).unwrap();
     let mut forms = Forms::default();
@@ -433,7 +434,7 @@ fn small_capturing_closures_lift_across_closures_and_escaping_fixed_points() {
     let bind_g = fixture.bind(g, g_closure, bind_f);
     let unit = Triv.build(&mut fixture.arena, None);
     let root = fixture.bind(y, unit, bind_g);
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 2, recursive_procedures: 0, calls: 2, forces: 0, fixes: 0 }
@@ -455,7 +456,7 @@ fn small_capturing_closures_lift_across_closures_and_escaping_fixed_points() {
         let tail = fixture.returns(pair);
         fixture.bind(f, f_closure, tail)
     });
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 1, recursive_procedures: 0, calls: 1, forces: 1, fixes: 0 }
@@ -490,7 +491,7 @@ fn small_capturing_closures_lift_across_closures_and_escaping_fixed_points() {
     let bind_x = fixture.bind(x, x_closure, fix);
     let unit = Triv.build(&mut fixture.arena, None);
     let root = fixture.bind(y, unit, bind_x);
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 1, recursive_procedures: 0, calls: 1, forces: 0, fixes: 1 }
@@ -525,7 +526,7 @@ fn over_budget_capturing_closures_called_under_closures_or_escaping_fixed_points
     let tail = fixture.returns(thunk);
     let bind_x = fixture.bind(x, x_closure, tail);
     let root = wrap_units(&mut fixture, &vars, bind_x);
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 0, recursive_procedures: 0, calls: 0, forces: 1, fixes: 0 }
@@ -549,7 +550,7 @@ fn over_budget_capturing_closures_called_under_closures_or_escaping_fixed_points
     let bind_f = fixture.bind(f, f_closure, tail);
     let bind_g = fixture.bind(g, g_closure, bind_f);
     let root = wrap_units(&mut fixture, &vars, bind_g);
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 0, recursive_procedures: 0, calls: 0, forces: 2, fixes: 0 }
@@ -583,7 +584,7 @@ fn over_budget_capturing_closures_called_under_closures_or_escaping_fixed_points
     let fix = SFix { param, stack, body }.build(&mut fixture.arena, None);
     let bind_x = fixture.bind(x, x_closure, fix);
     let root = wrap_units(&mut fixture, &vars, bind_x);
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 0, recursive_procedures: 0, calls: 0, forces: 1, fixes: 1 }
@@ -616,7 +617,7 @@ fn non_escaping_fixed_points_contify_into_recursive_procedures_and_unlock_locali
         let stack = fixture.ambient();
         SFix { param, stack, body }.build(&mut fixture.arena, None)
     });
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 2, recursive_procedures: 1, calls: 3, forces: 0, fixes: 0 }
@@ -638,7 +639,7 @@ fn localizing_an_inner_closure_lets_the_closure_it_calls_localize() {
         let tail = fixture.call(y, kont);
         fixture.bind(y, closure, tail)
     });
-    let forms = fixture.localize(root, SpsScheme::BranchJoin);
+    let forms = fixture.localize(root, SpsFragment::BranchJoin);
     assert_eq!(
         forms,
         Forms { procedures: 2, recursive_procedures: 0, calls: 3, forces: 0, fixes: 0 }
@@ -657,7 +658,7 @@ fn localization_preserves_the_full_fragment() {
         let tail = fixture.call(x, ambient);
         Let { binder: StackVar, bindee, tail }.build(&mut fixture.arena, None)
     });
-    let forms = fixture.localize(root, SpsScheme::Full);
+    let forms = fixture.localize(root, SpsFragment::Full);
     assert_eq!(
         forms,
         Forms { procedures: 1, recursive_procedures: 0, calls: 2, forces: 0, fixes: 0 }
@@ -753,7 +754,7 @@ fn sibling_branches_reusing_def_ids_resolve_dependencies_lexically() {
             Let { binder: StackVar, bindee: amb, tail: branch }.build(&mut fixture.arena, None);
 
         let program =
-            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsFragment::BranchJoin)
                 .unwrap();
         let localized = Localizer.run(program).unwrap();
         localized.validate().unwrap();
@@ -770,7 +771,7 @@ fn sibling_branches_reusing_def_ids_resolve_dependencies_lexically() {
 
 #[test]
 fn plain_branch_join_localizes_in_branch_join_and_full_and_preserves_protocols() {
-    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+    for fragment in [SpsFragment::BranchJoin, SpsFragment::Full] {
         let mut fixture = Fixture::new();
         let x_def = fixture.def();
         let x_pat: VPatId = x_def.build(&mut fixture.arena, None);
@@ -800,14 +801,14 @@ fn plain_branch_join_localizes_in_branch_join_and_full_and_preserves_protocols()
             Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut fixture.arena, None);
 
         let program =
-            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), fragment).unwrap();
         let localized = Localizer.run(program).unwrap();
         localized.validate().unwrap();
         let inner = &localized.as_program().arena().inner;
         let mut forms = Forms::default();
         Traversal { arena: inner }.run(localized.as_program().root().into(), &mut forms);
-        assert_eq!(forms.procedures, 1, "{scheme:?}: {forms:?}");
-        assert_eq!(forms.calls, 2, "{scheme:?}: {forms:?}");
+        assert_eq!(forms.procedures, 1, "{fragment:?}: {forms:?}");
+        assert_eq!(forms.calls, 2, "{fragment:?}: {forms:?}");
         let low = crate::SpsLowConverter.run(localized).unwrap();
         let low_konts = low
             .arena()
@@ -816,7 +817,7 @@ fn plain_branch_join_localizes_in_branch_join_and_full_and_preserves_protocols()
             .iter()
             .filter(|(_, s)| matches!(s, crate::low::syntax::Stack::Ext(_)))
             .count();
-        assert_eq!(low_konts, 0, "{scheme:?}: branch join kont must not reach SPSLow");
+        assert_eq!(low_konts, 0, "{fragment:?}: branch join kont must not reach SPSLow");
         assert!(
             low.arena().inner.label_protocols.iter().any(|(_, proto)| matches!(
                 proto,
@@ -824,7 +825,7 @@ fn plain_branch_join_localizes_in_branch_join_and_full_and_preserves_protocols()
                     if **val == ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int))
                         && **rest == crate::protocol::StackProtocol::Unknown
             )),
-            "{scheme:?}: localized join must preserve its argument protocol"
+            "{fragment:?}: localized join must preserve its argument protocol"
         );
     }
 }
@@ -869,7 +870,7 @@ fn plain_branch_join_declines_when_an_arm_pushes_a_nested_continuation() {
         .build(&mut fixture.arena, None);
 
     let program =
-        FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+        FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsFragment::BranchJoin)
             .unwrap();
     let localized = Localizer.run(program).unwrap();
     localized.validate().unwrap();
@@ -916,7 +917,7 @@ fn zero_arg_branch_join_keeps_trapping_returns_and_elides_discardable_returns() 
             Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut fixture.arena, None);
 
         let program =
-            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsFragment::BranchJoin)
                 .unwrap();
         let localized = Localizer.run(program).unwrap();
         localized.validate().unwrap();
@@ -1004,7 +1005,7 @@ fn case_of_join_resolves_let_bound_nullary_ctors_and_respects_capture_budget() {
             .build(&mut fixture.arena, None);
 
         let program =
-            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsFragment::BranchJoin)
                 .unwrap();
         let localized = Localizer.run(program).unwrap();
         localized.validate().unwrap();
@@ -1028,7 +1029,7 @@ fn case_of_join_inlines_single_hit_arms_and_factors_shared_arms_without_duplicat
     let c_true = CtorIdx { name: CtorName::new("+True"), idx: 1 };
     let c_false = CtorIdx { name: CtorName::new("+False"), idx: 0 };
 
-    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+    for fragment in [SpsFragment::BranchJoin, SpsFragment::Full] {
         for duplicate in [false, true] {
             let mut fixture = Fixture::new();
             let a = fixture.def();
@@ -1059,7 +1060,7 @@ fn case_of_join_inlines_single_hit_arms_and_factors_shared_arms_without_duplicat
                 ],
             }
             .build(&mut fixture.arena, None);
-            if scheme == SpsScheme::BranchJoin {
+            if fragment == SpsFragment::BranchJoin {
                 let amb = fixture.ambient();
                 kont_body = Let { binder: StackVar, bindee: amb, tail: kont_body }
                     .build(&mut fixture.arena, None);
@@ -1093,18 +1094,21 @@ fn case_of_join_inlines_single_hit_arms_and_factors_shared_arms_without_duplicat
                 .build(&mut fixture.arena, None);
 
             let program =
-                FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+                FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), fragment).unwrap();
             let localized = Localizer.run(program).unwrap();
             localized.validate().unwrap();
             let mut forms = Forms::default();
             Traversal { arena: &localized.as_program().arena().inner }
                 .run(localized.as_program().root().into(), &mut forms);
             if duplicate {
-                assert_eq!(forms.procedures, 1, "{scheme:?}: shared arm must factor into LetProc");
-                assert_eq!(forms.calls, 2, "{scheme:?}: both arms call shared join_arm");
+                assert_eq!(
+                    forms.procedures, 1,
+                    "{fragment:?}: shared arm must factor into LetProc"
+                );
+                assert_eq!(forms.calls, 2, "{fragment:?}: both arms call shared join_arm");
             } else {
-                assert_eq!(forms.procedures, 0, "{scheme:?}: 1-hit arms must inline directly");
-                assert_eq!(forms.calls, 0, "{scheme:?}: 1-hit arms need no CallProc");
+                assert_eq!(forms.procedures, 0, "{fragment:?}: 1-hit arms must inline directly");
+                assert_eq!(forms.calls, 0, "{fragment:?}: 1-hit arms need no CallProc");
             }
 
             let low = SpsLowConverter.run(localized).unwrap();
@@ -1124,21 +1128,21 @@ fn case_of_join_inlines_single_hit_arms_and_factors_shared_arms_without_duplicat
                     )
                 })
                 .count();
-            assert_eq!(write_lines, 1, "{scheme:?} duplicate={duplicate}: no code duplication");
+            assert_eq!(write_lines, 1, "{fragment:?} duplicate={duplicate}: no code duplication");
             assert!(
                 !low_inner.stacks.iter().any(|(_, s)| matches!(s, low::Stack::Ext(_))),
-                "{scheme:?} duplicate={duplicate}: kont must not survive"
+                "{fragment:?} duplicate={duplicate}: kont must not survive"
             );
             assert!(
                 !low_inner
                     .compus
                     .iter()
                     .any(|(_, c)| matches!(c, low::Computation::CoprodMatch(_))),
-                "{scheme:?} duplicate={duplicate}: intermediate match must not survive"
+                "{fragment:?} duplicate={duplicate}: intermediate match must not survive"
             );
             assert!(
                 !low_inner.values.iter().any(|(_, v)| matches!(v, low::Value::Ctor(_))),
-                "{scheme:?} duplicate={duplicate}: intermediate constructors must not survive"
+                "{fragment:?} duplicate={duplicate}: intermediate constructors must not survive"
             );
         }
     }
@@ -1151,7 +1155,7 @@ fn case_of_join_hoists_inner_plain_join_without_duplicating_non_ambient_continua
     let c_yes = CtorIdx { name: CtorName::new("+Yes"), idx: 0 };
     let c_no = CtorIdx { name: CtorName::new("+No"), idx: 1 };
 
-    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+    for fragment in [SpsFragment::BranchJoin, SpsFragment::Full] {
         let mut fixture = Fixture::new();
         let a = fixture.def();
         let flag = fixture.def();
@@ -1211,7 +1215,7 @@ fn case_of_join_hoists_inner_plain_join_without_duplicating_non_ambient_continua
             .build(&mut fixture.arena, None);
 
         let program =
-            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), fragment).unwrap();
         let localized = Localizer.run(program).unwrap();
         localized.validate().unwrap();
         let low = SpsLowConverter.run(localized).unwrap();
@@ -1221,14 +1225,14 @@ fn case_of_join_hoists_inner_plain_join_without_duplicating_non_ambient_continua
             .iter()
             .filter(|(_, v)| matches!(v, low::Value::Literal(Literal::String(s)) if s.as_str() == "JOIN_ONCE"))
             .count();
-        assert_eq!(markers, 1, "{scheme:?}: non-ambient continuation must not duplicate");
+        assert_eq!(markers, 1, "{fragment:?}: non-ambient continuation must not duplicate");
         assert!(
             !low_inner.stacks.iter().any(|(_, s)| matches!(s, low::Stack::Ext(_))),
-            "{scheme:?}: both continuations must collapse into one hoisted join label"
+            "{fragment:?}: both continuations must collapse into one hoisted join label"
         );
         assert!(
             !low_inner.compus.iter().any(|(_, c)| matches!(c, low::Computation::CoprodMatch(_))),
-            "{scheme:?}: intermediate flag match must disappear"
+            "{fragment:?}: intermediate flag match must disappear"
         );
     }
 }
@@ -1240,7 +1244,7 @@ fn case_of_join_eliminates_constructors_through_straight_line_prefixes() {
     let ok_tag = CtorIdx { idx: 0, name: CtorName::new("+Ok") };
     let err_tag = CtorIdx { idx: 1, name: CtorName::new("+Err") };
 
-    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+    for fragment in [SpsFragment::BranchJoin, SpsFragment::Full] {
         for distinct in [true, false] {
             let mut fixture = Fixture::new();
             let x = fixture.def();
@@ -1268,7 +1272,7 @@ fn case_of_join_eliminates_constructors_through_straight_line_prefixes() {
                 ],
             }
             .build(&mut fixture.arena, None);
-            if scheme == SpsScheme::BranchJoin {
+            if fragment == SpsFragment::BranchJoin {
                 let amb = fixture.ambient();
                 kont_body = Let { binder: StackVar, bindee: amb, tail: kont_body }
                     .build(&mut fixture.arena, None);
@@ -1312,34 +1316,40 @@ fn case_of_join_eliminates_constructors_through_straight_line_prefixes() {
                 .build(&mut fixture.arena, None);
 
             let program =
-                FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+                FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), fragment).unwrap();
             let localized = Localizer.run(program).unwrap();
             localized.validate().unwrap();
             let mut forms = Forms::default();
             Traversal { arena: &localized.as_program().arena().inner }
                 .run(localized.as_program().root().into(), &mut forms);
             if distinct {
-                assert_eq!(forms.procedures, 0, "{scheme:?}: distinct prefix arms inline directly");
+                assert_eq!(
+                    forms.procedures, 0,
+                    "{fragment:?}: distinct prefix arms inline directly"
+                );
             } else {
-                assert_eq!(forms.procedures, 1, "{scheme:?}: shared prefix arm factors into proc");
-                assert_eq!(forms.calls, 2, "{scheme:?}: both arms jump to shared join_arm");
+                assert_eq!(
+                    forms.procedures, 1,
+                    "{fragment:?}: shared prefix arm factors into proc"
+                );
+                assert_eq!(forms.calls, 2, "{fragment:?}: both arms jump to shared join_arm");
             }
             let low = SpsLowConverter.run(localized).unwrap();
             let low_inner = &low.arena().inner;
             assert!(
                 !low_inner.stacks.iter().any(|(_, s)| matches!(s, low::Stack::Ext(_))),
-                "{scheme:?} distinct={distinct}: kont must disappear"
+                "{fragment:?} distinct={distinct}: kont must disappear"
             );
             assert!(
                 !low_inner.values.iter().any(|(_, v)| matches!(v, low::Value::Ctor(_))),
-                "{scheme:?} distinct={distinct}: constructor allocations must disappear"
+                "{fragment:?} distinct={distinct}: constructor allocations must disappear"
             );
             assert!(
                 !low_inner
                     .compus
                     .iter()
                     .any(|(_, c)| matches!(c, low::Computation::CoprodMatch(_))),
-                "{scheme:?} distinct={distinct}: intermediate match must disappear"
+                "{fragment:?} distinct={distinct}: intermediate match must disappear"
             );
         }
     }
@@ -1355,7 +1365,7 @@ fn chained_case_of_join_collapses_bottom_up_and_prunes_dead_nullary_ctors() {
     // Models `compare -> bool/not -> bool/if` using let-bound nullary constructors in both
     // `BranchJoin` and `Full`, verifying zero Konts, zero Matches, zero Ctors, and zero Procs
     // from a single `Localizer` pass.
-    for scheme in [SpsScheme::BranchJoin, SpsScheme::Full] {
+    for fragment in [SpsFragment::BranchJoin, SpsFragment::Full] {
         let mut fixture = Fixture::new();
         let a = fixture.def();
         let t_def = fixture.def();
@@ -1381,7 +1391,7 @@ fn chained_case_of_join_collapses_bottom_up_and_prunes_dead_nullary_ctors() {
             ],
         }
         .build(&mut fixture.arena, None);
-        if scheme == SpsScheme::BranchJoin {
+        if fragment == SpsFragment::BranchJoin {
             let amb = fixture.ambient();
             if_match = Let { binder: StackVar, bindee: amb, tail: if_match }
                 .build(&mut fixture.arena, None);
@@ -1423,7 +1433,7 @@ fn chained_case_of_join_collapses_bottom_up_and_prunes_dead_nullary_ctors() {
         .build(&mut fixture.arena, None);
 
         let b1_pat: VPatId = b1.build(&mut fixture.arena, None);
-        let body = if scheme == SpsScheme::BranchJoin {
+        let body = if fragment == SpsFragment::BranchJoin {
             let not_guarded = Let { binder: StackVar, bindee: kont_if, tail: not_match }
                 .build(&mut fixture.arena, None);
             let kont_not =
@@ -1449,27 +1459,27 @@ fn chained_case_of_join_collapses_bottom_up_and_prunes_dead_nullary_ctors() {
             .build(&mut fixture.arena, None);
 
         let program =
-            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), scheme).unwrap();
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), fragment).unwrap();
         let localized = Localizer.run(program).unwrap();
         localized.validate().unwrap();
         let mut forms = Forms::default();
         Traversal { arena: &localized.as_program().arena().inner }
             .run(localized.as_program().root().into(), &mut forms);
-        assert_eq!(forms.procedures, 0, "{scheme:?}: 1-hit chain needs no LetProc");
+        assert_eq!(forms.procedures, 0, "{fragment:?}: 1-hit chain needs no LetProc");
 
         let low = SpsLowConverter.run(localized).unwrap();
         let low_inner = &low.arena().inner;
         assert!(
             !low_inner.stacks.iter().any(|(_, s)| matches!(s, low::Stack::Ext(_))),
-            "{scheme:?}: chained konts must disappear"
+            "{fragment:?}: chained konts must disappear"
         );
         assert!(
             !low_inner.compus.iter().any(|(_, c)| matches!(c, low::Computation::CoprodMatch(_))),
-            "{scheme:?}: chained matches must disappear"
+            "{fragment:?}: chained matches must disappear"
         );
         assert!(
             !low_inner.values.iter().any(|(_, v)| matches!(v, low::Value::Ctor(_))),
-            "{scheme:?}: dead let-bound nullary constructors must be pruned"
+            "{fragment:?}: dead let-bound nullary constructors must be pruned"
         );
     }
 }

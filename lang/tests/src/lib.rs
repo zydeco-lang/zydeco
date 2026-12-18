@@ -12,7 +12,7 @@ pub mod utils {
     pub use zydeco_cli::ExecutionTarget;
     use zydeco_cli::{
         CommandCompiler, CompileError, DiagnosticRenderer, ExecutionError, ExecutionRunner,
-        RepresentationStrategy, SpsPlan, SpsScheme, SpsSelection, TestInteraction,
+        RepresentationStrategy, SpsFragment, SpsPlan, SpsSelection, TestInteraction,
     };
     use zydeco_session::{AnalysisError, ResolveError};
     use zydeco_statics::{TyckDiagnosticCode, TyckObservation, syntax::TermAnnId};
@@ -88,7 +88,7 @@ pub mod utils {
             compiler.evict_lru();
             let compiler = compiler
                 .with_representation(RepresentationStrategy::default())
-                .with_sps_scheme(SpsScheme::default())
+                .with_sps_fragment(SpsFragment::default())
                 .with_sps_passes(SpsPlan::default());
             WORKSPACE_COMPILER.with(|cell| *cell.borrow_mut() = Some(compiler));
             result
@@ -133,8 +133,8 @@ pub mod utils {
         }
 
         /// Select where SPS lowering names the current stack for compiled execution.
-        pub fn with_sps_scheme(mut self, scheme: SpsScheme) -> Self {
-            self.sps.scheme = scheme;
+        pub fn with_sps_fragment(mut self, fragment: SpsFragment) -> Self {
+            self.sps.fragment = fragment;
             self
         }
 
@@ -208,11 +208,11 @@ pub mod utils {
         fn run_backends(
             &self, backends: Vec<ExecutionTarget>,
         ) -> Result<Vec<(ExecutionTarget, Result<TestInteraction, CaseError>)>, CaseError> {
-            let SpsSelection { scheme, plan } = self.sps.clone();
+            let SpsSelection { fragment, plan } = self.sps.clone();
             Self::with_compiler(|compiler| {
                 *compiler = std::mem::take(compiler)
                     .with_representation(self.representation)
-                    .with_sps_scheme(scheme)
+                    .with_sps_fragment(fragment)
                     .with_sps_passes(plan);
                 let executable = compiler.executable(&self.path)?;
                 let runner = ExecutionRunner::new(

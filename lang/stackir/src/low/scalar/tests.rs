@@ -1,5 +1,5 @@
 use super::*;
-use crate::SpsScheme;
+use crate::SpsFragment;
 
 #[derive(Default)]
 struct Fixture {
@@ -51,7 +51,7 @@ impl Fixture {
         let binder = sum.build(&mut fixture.arena, None);
         let root = LetValue { binder, bindee: first, tail }.build(&mut fixture.arena, None);
         (
-            SpsLowProgram::try_new(fixture.arena, root, SpsScheme::BranchJoin).unwrap(),
+            SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap(),
             root,
             first,
             second,
@@ -124,7 +124,7 @@ fn long_chains_split_at_the_region_bound() {
         let binder = definition.build(&mut fixture.arena, None);
         root = LetValue { binder, bindee, tail: root }.build(&mut fixture.arena, None);
     }
-    let program = SpsLowProgram::try_new(fixture.arena, root, SpsScheme::BranchJoin).unwrap();
+    let program = SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap();
     let plans = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
     assert_eq!(plans.elided.len(), 38);
     for (value, operations) in [(values[31], 32), (values[39], 8)] {
@@ -172,7 +172,7 @@ fn multi_use_binding_in_chain_fuses_with_one_box() {
     let y_binder = y.build(&mut fixture.arena, None);
     let root =
         LetValue { binder: y_binder, bindee: first, tail: inner }.build(&mut fixture.arena, None);
-    let program = SpsLowProgram::try_new(fixture.arena, root, SpsScheme::BranchJoin).unwrap();
+    let program = SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap();
     let plans = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
     assert!(plans.elided(root));
     let call = plans.call(second);
@@ -229,7 +229,7 @@ fn multi_use_transitive_chain_elides_all_intermediate_boxes() {
     let c2 = LetValue { binder: t_pat, bindee: e2, tail: c3 }.build(&mut fixture.arena, None);
     let y_pat = y.build(&mut fixture.arena, None);
     let root = LetValue { binder: y_pat, bindee: e1, tail: c2 }.build(&mut fixture.arena, None);
-    let program = SpsLowProgram::try_new(fixture.arena, root, SpsScheme::BranchJoin).unwrap();
+    let program = SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap();
     let plans = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
     assert!(plans.elided(root));
     assert!(plans.elided(c2));
@@ -268,7 +268,7 @@ fn escaping_multi_use_binding_rolls_back_without_eliding() {
     let y_pat = y.build(&mut fixture.arena, None);
     let root =
         LetValue { binder: y_pat, bindee: first, tail: inner }.build(&mut fixture.arena, None);
-    let program = SpsLowProgram::try_new(fixture.arena, root, SpsScheme::BranchJoin).unwrap();
+    let program = SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap();
     let plans = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
     assert!(!plans.elided(root));
 }
@@ -314,7 +314,7 @@ impl Fixture {
         let bindee = StackVar.build(&mut arena, None);
         let root = high::LetArg { binder, bindee, tail }.build(&mut arena, None);
         let input =
-            FragmentProgram::try_new(high::SpsProgram::new(arena, root), SpsScheme::BranchJoin)
+            FragmentProgram::try_new(high::SpsProgram::new(arena, root), SpsFragment::BranchJoin)
                 .unwrap();
         SpsLowConverter.run_infallible(input)
     }
@@ -389,7 +389,7 @@ fn multi_use_memory_kernel_fuses_load_square_store_without_boxing() {
     let addr_stack = StackVar.build(&mut fixture.arena, None);
     let root = LetArg { binder: Cons(addr_pat, StackVar), bindee: addr_stack, tail: load }
         .build(&mut fixture.arena, None);
-    let program = SpsLowProgram::try_new(fixture.arena, root, SpsScheme::BranchJoin).unwrap();
+    let program = SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap();
     let plans = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
     assert!(plans.memory(load).is_some());
 }
@@ -459,7 +459,7 @@ fn multi_load_memory_kernel_fuses_two_loads_and_rejects_trapping_div_before_seco
         let stack0 = StackVar.build(&mut fixture.arena, None);
         let root = LetArg { binder: Cons(addr0_pat, StackVar), bindee: stack0, tail: arg1 }
             .build(&mut fixture.arena, None);
-        let program = SpsLowProgram::try_new(fixture.arena, root, SpsScheme::BranchJoin).unwrap();
+        let program = SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap();
         let plans = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
         if trapping_between {
             // Cannot hoist load1 across a potentially trapping Div; load1 alone still fuses.

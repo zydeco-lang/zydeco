@@ -73,8 +73,8 @@ Load, parse, desugar, and resolve failures retain the source information availab
 
 An optimization can expose work for a later pass, and applying a pass again may simplify its result.
 Compiler developers need explicit control over order, omission, and repetition when comparing transformations.
-The pass scheme gives Rust callers ordinary values and typed interfaces for that control;
-CLI plans select built-in transformations within a phase whose required checks and lowering remain fixed.
+Rust callers can control these choices through ordinary values and typed pass interfaces.
+CLI plans select built-in transformations within a fixed lowering pipeline.
 The same interface composes validation and representation-changing lowerers,
 so configurable optimization stages fit into the compiler's existing phase boundaries.
 
@@ -157,23 +157,22 @@ The textual forms are `default`, `none`, and comma-separated pass names;
 the catalog contains `normalize`, `localize`, `specialize`, and `contify`.
 An empty textual selection, unknown names or options, empty list entries,
 and presets embedded inside lists are rejected before source loading or artifact creation.
-Displaying a plan gives its canonical textual selection.
-An `SpsSelection` pairs the plan with the [stack-passing scheme](sps.md#correspondence-with-sps)
-that lowering uses; its `explain` names the scheme and expands the plan's optional stages together
-with their required checking and conversion boundaries.
+Displaying a plan gives its canonical textual selection. An `SpsSelection` pairs the optimization plan
+with the [SPS fragment](sps.md#correspondence-with-sps) produced by lowering.
+Its `explain` method lists the fragment, expanded pass sequence, root check positions, and closure conversion.
+The two positions labeled `required` describe the shape of the pipeline.
+Their checks run only with debug assertions enabled.
 Rust callers can provide arbitrary `CompilerPass` implementations without joining the built-in catalog.
 
 `SpsPlan::passes` supplies the same ordered sequence to `SpsLowPipeline`, the command compiler, and `explain`.
 Each occurrence runs through `SpsPass`. Inspection wraps each occurrence with a shared borrowed observer,
 giving repeated passes distinct positions and invocation counts.
-The SPS observer verifies lexical ownership, the placement rule of the program's scheme,
-and root closure using borrowed phase data.
+With verification enabled, the SPS observer checks lexical ownership, stack placement, and root closure.
 `BackendProgram` records the selection that produced its frozen `SpsLowProgram` input together
 with the configured [`RepresentationStrategy`](representation-and-scalar-regions.md#policy-selection).
-Selecting another SPS plan or scheme requires a new lowering result,
-whereas `BackendProgram::with_representation` reconfigures unboxing and scalar boxing
-over the same immutable `SpsLowProgram` before emitting native Cranelift objects or structured Wasm.
-
+Selecting another SPS plan or fragment requires a new lowering result.
+`BackendProgram::with_representation` reuses the same immutable `SpsLowProgram`
+and leaves the [source queries](sessions-and-queries.md) untouched.
 Both [Cranelift](native-emission.md) and [WebAssembly](webassembly.md) plan scalar regions.
 [Local unboxing](representation-and-scalar-regions.md#policy-selection) applies only to Cranelift.
 
@@ -188,19 +187,19 @@ zydeco passes
 zydeco passes --sps-passes default
 zydeco passes --sps-passes normalize,normalize
 zydeco passes --sps-passes localize,normalize
-zydeco passes --sps-scheme dup
+zydeco passes --sps-fragment dup
 ```
 
-Every `build` target accepts `--sps-passes` and `--sps-scheme`.
+Every `build` target accepts `--sps-passes` and `--sps-fragment`.
 The source interpreter (`run`), `check`, and the REPL do not execute this backend phase and do not accept the options.
-For example, disable optional SPS transformations, select repeated normalization,
-or compare how the schemes name stacks:
+These examples select repeated normalization or disable optimization to expose stack placement in each fragment.
 
 ```sh
 zydeco build lib/tests/core/representation-policies.zy --target zir --sps-passes none
 zydeco build lib/tests/core/representation-policies.zy --target wasm-sps --sps-passes normalize,normalize
-zydeco build lib/tests/core/dispatch.zy --target zir --sps-passes none --sps-scheme dup
-zydeco build lib/tests/core/dispatch.zy --target zir --sps-passes none --sps-scheme full
+zydeco build lib/tests/core/dispatch.zy --target zir --sps-passes none --sps-fragment br
+zydeco build lib/tests/core/dispatch.zy --target zir --sps-passes none --sps-fragment dup
+zydeco build lib/tests/core/dispatch.zy --target zir --sps-passes none --sps-fragment full
 ```
 
 Use `--trace-passes` to report occurrences and timings and `--dump-passes` to render intermediate programs.

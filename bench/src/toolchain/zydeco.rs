@@ -7,7 +7,7 @@ use std::{
 };
 
 use zydeco_cli::{
-    BuildOptions, CommandCompiler, DiagnosticRenderer, RepresentationStrategy, SpsPlan, SpsScheme,
+    BuildOptions, CommandCompiler, DiagnosticRenderer, RepresentationStrategy, SpsFragment, SpsPlan,
 };
 use zydeco_stackir::{
     SpsLowProgram,
@@ -37,7 +37,7 @@ pub struct ZydecoToolchain {
     repo_root: PathBuf,
     target_kind: ZydecoTargetKind,
     representation: RepresentationStrategy,
-    sps_scheme: SpsScheme,
+    sps_fragment: SpsFragment,
     sps_plan: SpsPlan,
 }
 
@@ -48,7 +48,7 @@ impl ZydecoToolchain {
             repo_root,
             target_kind: ZydecoTargetKind::NativeExe,
             representation: RepresentationStrategy::Local,
-            sps_scheme: SpsScheme::BranchJoin,
+            sps_fragment: SpsFragment::default(),
             sps_plan: SpsPlan::Default,
         }
     }
@@ -59,26 +59,26 @@ impl ZydecoToolchain {
             repo_root,
             target_kind: ZydecoTargetKind::WasmSps,
             representation: RepresentationStrategy::Local,
-            sps_scheme: SpsScheme::BranchJoin,
+            sps_fragment: SpsFragment::default(),
             sps_plan: SpsPlan::Default,
         }
     }
 
     pub fn with_ablation(
         repo_root: PathBuf, target_kind: ZydecoTargetKind, representation: RepresentationStrategy,
-        sps_scheme: SpsScheme, sps_plan: SpsPlan,
+        sps_fragment: SpsFragment, sps_plan: SpsPlan,
     ) -> Self {
         let prefix = match target_kind {
             | ZydecoTargetKind::NativeExe => "zydeco-exe",
             | ZydecoTargetKind::WasmSps => "zydeco-wasm",
         };
-        let scheme_name = match sps_scheme {
-            | SpsScheme::BranchJoin => "branch-join",
-            | SpsScheme::Duplicating => "dup",
-            | SpsScheme::Full => "full",
+        // Keep saved ablation IDs comparable with earlier benchmark runs.
+        let fragment_name = match sps_fragment {
+            | SpsFragment::BranchJoin => "branch-join",
+            | other => other.name(),
         };
-        let id = ToolchainId(format!("{prefix}[{},{scheme_name}]", representation.name()));
-        Self { id, repo_root, target_kind, representation, sps_scheme, sps_plan }
+        let id = ToolchainId(format!("{prefix}[{},{fragment_name}]", representation.name()));
+        Self { id, repo_root, target_kind, representation, sps_fragment, sps_plan }
     }
 
     fn detect_wasmtime() -> Result<PathBuf, String> {
@@ -233,7 +233,7 @@ impl Toolchain for ZydecoToolchain {
 
         let started = Instant::now();
         let compiler = CommandCompiler::default()
-            .with_sps_scheme(self.sps_scheme)
+            .with_sps_fragment(self.sps_fragment)
             .with_sps_passes(self.sps_plan.clone())
             .with_representation(self.representation);
 

@@ -91,7 +91,7 @@ _zydeco() {
             return 0
             ;;
         zydeco__subcmd__build)
-            opts="-p -t -b -r -x -h --package --pkg --target-os --target-arch --target --representation --sps-passes --sps-scheme --trace-passes --verify-passes --dump-passes --build-dir --runtime-dir --link-library --execute --help"
+            opts="-p -t -b -r -x -h --package --pkg --target-os --target-arch --target --representation --sps-passes --sps-fragment --trace-passes --verify-passes --dump-passes --build-dir --runtime-dir --link-library --execute --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -133,8 +133,8 @@ _zydeco() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
-                --sps-scheme)
-                    COMPREPLY=($(compgen -W "dup br full" -- "${cur}"))
+                --sps-fragment)
+                    COMPREPLY=($(compgen -W "full br dup" -- "${cur}"))
                     return 0
                     ;;
                 --build-dir)
@@ -345,7 +345,7 @@ _zydeco() {
             return 0
             ;;
         zydeco__subcmd__passes)
-            opts="-h --sps-passes --sps-scheme --help"
+            opts="-h --sps-passes --sps-fragment --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -355,8 +355,8 @@ _zydeco() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
-                --sps-scheme)
-                    COMPREPLY=($(compgen -W "dup br full" -- "${cur}"))
+                --sps-fragment)
+                    COMPREPLY=($(compgen -W "full br dup" -- "${cur}"))
                     return 0
                     ;;
                 *)

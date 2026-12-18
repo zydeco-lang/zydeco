@@ -143,6 +143,53 @@ own the implemented library.
 
 ## Compiler
 
+### Controlled CBPV and CBV comparisons
+
+Which costs come from the evaluation strategy, and which come from the optimizations each program exposes?
+Compare a hand-written call-by-push-value (CBPV) program with the result of elaborating an equivalent
+[call-by-value block](../references/language/src/translations/call-by-value-and-call-by-name.md) (`@[cbv]`).
+Compare the residual [core programs](../../lang/ir/src/syntax.rs) before attributing a difference to the backend.
+If both reach the same residual term, measure the cost of translation during checking separately.
+For external compilers, match the integer width and overflow behavior, effects, input and output oracle.
+Record runtime startup, allocation, collection, object size, and time separately.
+
+Start with the branch-join fragment, `--sps-passes none` and `--representation boxed`.
+Vary the [fragment](../references/compiler/src/sps.md#correspondence-with-sps) with the plan fixed,
+then add one pass at a time with the fragment fixed.
+[Stream allocation](../evaluations/2026-12-16-native-performance/README.md#stream-allocation-by-sps-fragment)
+shows why an identical pass list can perform different work.
+A stricter baseline would need additional controls.
+
+- Isolate beta and eta reductions and dead-code elimination from multi-use inlining,
+  constructor recovery and field-sensitive demand pruning.
+  Separate branch contraction and small-capture lifting
+  within [localization](../references/compiler/src/sps/normalization-and-demand.md#second-class-procedures).
+  Pair a pull stream eligible for fusion with a producer that changes the shape of the yielded payload.
+- Hold
+  [label placement and capture transport](../references/compiler/src/closure-conversion.md#correspondence-with-sps_l)
+  fixed when comparing layouts.
+  Separate constructor payload packing, continuation flattening, scalar regions, and raw scalar promotion.
+  Even [boxed emission](../references/compiler/src/representation-and-scalar-regions.md#policy-selection) retains
+  primitive plans, local label argument peeling, and constant arithmetic rewrites.
+  [Cranelift](../../lang/cranelift/src/target.rs) also optimizes for speed in every configuration.
+- Compare a single-generation collector
+  with the [native nursery](../references/compiler/src/native-runtime.md#managed-allocation)
+  under identical root and allocation contracts.
+  This needs runtime support. Separate executable startup from parked library instances,
+  and measure [Wasm](../references/compiler/src/webassembly.md) independently because its persistent stack
+  and non-collecting arena change both allocation and reclamation.
+
+For compiler timings,
+separate [source analysis](../references/compiler/src/sessions-and-queries.md#query-and-checker-ownership),
+[static elimination](../references/compiler/src/elaboration-and-validation.md#static-elimination), lowering,
+validation, and [runtime preparation and linking](../todos/README.md#work-that-needs-a-new-baseline).
+Measure the cost
+of the [entry and protocol checks](../references/compiler/src/closure-conversion/word-contracts-and-protocols.md)
+independently from carrying protocol evidence
+into [native scalar promotion](../references/compiler/src/native-emission.md#activation-lifetime).
+Vary package projection, witness opening, static functor application and monadic translation in separate inputs.
+Keep interpreter FFI, raw memory, editor recovery and completion out of a pure core comparison.
+
 ### Residual code sharing
 
 Measure code growth from repeated static value-function applications before adding residual-code factoring.
@@ -196,6 +243,21 @@ classifier annotations, sharing location structure across parsed-source lifetime
 closed types.
 [Analysis facts and materialization](../references/compiler/src/sessions-and-queries.md#analysis-facts-and-materialization)
 owns the current split.
+
+Compare edits to an ordinary thunk body, an exported classifier, and a dependency used by `@[monadic]`.
+Measure syntax and interface hashing, [unit extraction and relocation](../../lang/statics/src/separate/mod.rs),
+and whole-program assembly separately.
+A body edit can leave an ordinary interface stable while a monadic consumer needs the changed body.
+Include shared sources reached through distinct package contexts.
+
+When estimating storage, distinguish four-byte dense indices
+from the [keyed identities](../references/compiler/src/compiler-data.md) that survive relocation.
+The [arena layout tests](../../lang/foundation/src/arena.rs) measure 12 bytes
+for a compact keyed ID, including eight for the key space.
+The process-wide name table retains interned text across sessions.
+The local `SymbolInterner` appears only in its own implementation, tests, and a public re-export.
+Check external use before retiring it, and measure unique spellings across repeated edits
+before changing global name storage.
 
 ### Stronger typed-arena verification
 

@@ -15,7 +15,7 @@ use super::{
     traverse::{EntityId, Traversal},
     variables::{Variables, Vars as _},
 };
-use crate::protocol::StackProtocol;
+use crate::{SpsFragment, protocol::StackProtocol};
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -36,13 +36,13 @@ impl CompilerPass<FragmentProgram> for Contifier {
     type Error = Infallible;
 
     fn run(&mut self, program: FragmentProgram) -> Result<Self::Output, Self::Error> {
-        let scheme = program.scheme();
-        if scheme.names_frames() {
+        let fragment = program.fragment();
+        if fragment == SpsFragment::Full {
             return Ok(program);
         }
         let (mut arena, mut root) = program.into_program().into_parts();
         root = contify_recursive_procs(&mut arena, root);
-        Ok(FragmentProgram::from_pass(SpsProgram::new(arena, root), scheme))
+        Ok(FragmentProgram::from_pass(SpsProgram::new(arena, root), fragment))
     }
 }
 
@@ -1039,7 +1039,7 @@ fn rec_set_compu_child(c: &mut Computation, position: usize, child: EntityId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{high::normalize::Normalizer, scheme::SpsScheme};
+    use crate::high::normalize::Normalizer;
 
     #[test]
     fn tail_rec_with_nested_helper_and_cocase_prefix_contify_their_trailing_kont() {
@@ -1114,7 +1114,7 @@ mod tests {
             .build(&mut arena, None);
 
             let program =
-                FragmentProgram::try_new(SpsProgram::new(arena, root), SpsScheme::BranchJoin)
+                FragmentProgram::try_new(SpsProgram::new(arena, root), SpsFragment::BranchJoin)
                     .unwrap();
             let out = Normalizer.run_infallible(Contifier.run_infallible(program));
             let inner = &out.as_program().arena().inner;
@@ -1182,7 +1182,7 @@ mod tests {
             .build(&mut arena, None);
 
             let program =
-                FragmentProgram::try_new(SpsProgram::new(arena, root), SpsScheme::BranchJoin)
+                FragmentProgram::try_new(SpsProgram::new(arena, root), SpsFragment::BranchJoin)
                     .unwrap();
             let out = Normalizer.run_infallible(Contifier.run_infallible(program));
             let inner = &out.as_program().arena().inner;

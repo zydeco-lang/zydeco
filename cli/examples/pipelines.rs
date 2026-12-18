@@ -19,7 +19,7 @@ use zydeco_foundation::{
     pipeline,
 };
 use zydeco_session::ExecutableProgram;
-use zydeco_stackir::{FragmentProgram, RootLowerer, SpsScheme, high::normalize::Normalizer};
+use zydeco_stackir::{FragmentProgram, RootLowerer, SpsFragment, high::normalize::Normalizer};
 
 struct CountComputations<'a> {
     result: &'a Cell<usize>,
@@ -49,7 +49,7 @@ impl Measurement {
     where
         P: CompilerPass<FragmentProgram, Output = FragmentProgram, Error = Infallible>,
     {
-        let mut lower = RootLowerer { scheme: SpsScheme::BranchJoin };
+        let mut lower = RootLowerer { fragment: SpsFragment::BranchJoin };
         (0..count.get()).try_fold(Self::default(), |mut total, _| {
             let input = lower.run_with_builtin(&checked.core, Some(&checked.builtin));
             let start = Instant::now();

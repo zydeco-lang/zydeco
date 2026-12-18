@@ -5,14 +5,12 @@ current evidence, and a bounded repair.
 Recording a discrepancy does not authorize a language-design change.
 Remove resolved entries once their repair and durable rationale have reached the owning document or regression.
 
-- [Reference drift](reference-drift.md): remaining formal-calculus disagreements, `DESIGN.md` overlap,
-  Cajun package-relationship presentation, pass verification descriptions,
-  and stale ZASM/AMD64 help text and comments.
-- [Compiler boundaries](compiler-boundaries.md): product inference, computation-witness diagnostics,
-  higher-order value-function inference, source-load error locations, monadic closure validation,
-  partial-annotation scope during formatting, package-introduction payload annotations,
-  an unused non-query `Tycker` source lifecycle, and duplicated High-SPS traversals and helpers.
-- [Tooling boundaries](tooling-boundaries.md): installed-binary standard-library resolution through the build checkout.
+- [Reference drift](reference-drift.md) covers formal calculus, `DESIGN.md` overlap, Cajun relationships,
+  pass descriptions, and stale backend terminology.
+- [Compiler boundaries](compiler-boundaries.md) covers inference, diagnostics, monadic closure validation,
+  formatting scope, packages, checker entry points, generated definitions, SPS traversals, labels, and bounded GC.
+- [Tooling boundaries](tooling-boundaries.md) covers installed standard-library resolution,
+  completion across package contexts, and target-specific benchmark counts.
 
 ## Work that needs a new baseline
 

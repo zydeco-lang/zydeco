@@ -13,8 +13,8 @@ and splitting non-variable constructor producers to name their payload once befo
 
 A compiler can know which constructor a value contains without having the constructor expression at its use site.
 Administrative bindings introduced by returning a value and matching it commonly create this situation.
-The original [short-circuit example](../../lib/tests/demos/short-circuit.zy), compiled with the duplicating SPS scheme,
-retains the equivalent of this dispatch in its first false arm:
+The original [short-circuit example](../../lib/tests/demos/short-circuit.zy),
+compiled with the duplicating SPS fragment, retains the equivalent of this dispatch in its first false arm:
 
 ```text
 let a = False() in
@@ -32,7 +32,7 @@ This proposal extends optional SPS normalization, not source coverage or require
 It owns the evidence needed to simplify a constructor match through bindings.
 [Join-point optimization](join-point-optimization.md) owns moving a consumer to a site
 where this simplification applies.
-Neither proposal changes the default SPS scheme by itself.
+Neither proposal changes the default SPS fragment by itself.
 
 ## Proposed evidence and reduction
 
@@ -82,7 +82,7 @@ reconstruction should follow the
 
 Facts must respect definition identity, shadowing, closure boundaries, and their producing environment.
 Preserve source provenance and protocol evidence on rebuilt nodes, and validate lexical ownership
-and scheme placement at the existing `FragmentProgram` boundary.
+and stack placement in the chosen fragment at the existing `FragmentProgram` boundary.
 The first implementation should prove the unit-payload case without requiring a general product-projection system.
 
 ## Acceptance and failure cases
@@ -102,7 +102,7 @@ Pair it with unit-payload, unused-payload, and alias-chain cases, including nest
 Validate observable effects, failure order, and payload sharing rather than only counting removed cases.
 
 As an integration target, the original short-circuit program already reaches the shared false target
-under both `--sps-scheme dup` and `--sps-scheme br` via
+under both `--sps-fragment dup` and `--sps-fragment br` via
 [`Contifier`](../references/compiler/src/sps/normalization-and-demand.md#continuation-contification-and-case-of-join)
 and payload alias recovery; future producer-splitting work must preserve those truth-table
 and skipped-invalid-input checks in [`short_circuit.rs`](../../lang/tests/tests/suite/short_circuit.rs).

@@ -39,9 +39,9 @@ impl CompilerPass<FragmentProgram> for Localizer {
     type Error = Infallible;
 
     fn run(&mut self, program: FragmentProgram) -> Result<Self::Output, Self::Error> {
-        let scheme = program.scheme();
+        let fragment = program.fragment();
         let (mut arena, mut root) = program.into_program().into_parts();
-        root = branch_joins::localize_branch_joins(&mut arena, root, scheme);
+        root = branch_joins::localize_branch_joins(&mut arena, root, fragment);
         let eligible = Escapes::analyze(&arena.inner, root);
         let calls = Calls::collect(&arena.inner, root, &eligible);
         for (binding, procedure) in eligible.lets {
@@ -79,7 +79,7 @@ impl CompilerPass<FragmentProgram> for Localizer {
         for Call { call, procedure, stack } in calls {
             arena.inner.compus.replace_existing(call, CallProc { procedure, stack }.into());
         }
-        Ok(FragmentProgram::from_pass(SpsProgram::new(arena, root), scheme))
+        Ok(FragmentProgram::from_pass(SpsProgram::new(arena, root), fragment))
     }
 }
 

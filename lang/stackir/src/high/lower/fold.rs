@@ -373,7 +373,7 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
             }
             | ir::Value::IntrinsicOp(op) => {
                 let value = ExternalFunction::Host(HostOp::Intrinsic(*op))
-                    .make_function(self.lo.scheme, self.lo);
+                    .make_function(self.lo.fragment, self.lo);
                 if let Some(protocol) = self.lo.core.value_protocols.get(source) {
                     self.lo.arena.inner.value_protocols.insert_new(value, protocol.clone());
                 }
@@ -589,7 +589,7 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                     integer_type,
                     zydeco_syntax::IntegerIntrinsicOp::Eq,
                 ));
-                let operator = ExternalFunction::Host(op).make_function(self.lo.scheme, self.lo);
+                let operator = ExternalFunction::Host(op).make_function(self.lo.fragment, self.lo);
                 let success_stack = StackVar.build(self.lo, site);
                 Step::Call {
                     input: Work::MatchPlan { plan: success, stack: success_stack, site },

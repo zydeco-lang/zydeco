@@ -42,7 +42,7 @@ mod representation_policies;
 mod represented_calls;
 mod short_circuit;
 mod spell;
-mod sps_schemes;
+mod sps_fragments;
 mod stack_protocols;
 mod static_elimination;
 mod static_layout;

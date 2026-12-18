@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    SpsScheme,
+    SpsFragment,
     high::check::{FragmentError, FragmentProgram},
     ir,
     protocol::{StackProtocol, ValueProtocol},
@@ -94,7 +94,7 @@ impl Fixture {
         stack.ugly(&formatter)
     }
 
-    /// `case C() | C(_) -> h ! first | C(_) -> h ! second end` under the duplicating scheme.
+    /// `case C() | C(_) -> h ! first | C(_) -> h ! second end` under the duplicating fragment.
     fn branch(mut self, first: StackId, second: StackId) -> Result<FragmentProgram, FragmentError> {
         let tag = CtorIdx { idx: 0, name: CtorName::new("C") };
         let payload = Triv.build(&mut self.arena, None);
@@ -111,7 +111,7 @@ impl Fixture {
             })
             .collect();
         let root = SCoprodMatch { scrut, arms }.build(&mut self.arena, None);
-        FragmentProgram::try_new(SpsProgram::new(self.arena, root), SpsScheme::Duplicating)
+        FragmentProgram::try_new(SpsProgram::new(self.arena, root), SpsFragment::Duplicating)
             .map_err(|errors| errors.into_iter().next().unwrap())
     }
 }

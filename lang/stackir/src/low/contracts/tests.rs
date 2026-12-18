@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    SpsScheme,
+    SpsFragment,
     low::{SpsLowProgram, SpsLowValidationError},
 };
 
@@ -72,7 +72,7 @@ impl Fixture {
     }
 
     fn check(self, root: CompuId) -> Result<SpsLowProgram, SpsLowValidationError> {
-        SpsLowProgram::try_new(self.arena, root, SpsScheme::BranchJoin)
+        SpsLowProgram::try_new(self.arena, root, SpsFragment::BranchJoin)
     }
 
     fn rejects(self, root: CompuId, error: EntryContractError) {

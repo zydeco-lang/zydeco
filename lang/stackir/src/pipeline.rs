@@ -2,7 +2,7 @@ use crate::{FragmentProgram, SpsLowConverter, SpsLowProgram, passes::SpsPlan};
 use std::convert::Infallible;
 use zydeco_foundation::{pass::CompilerPass, pipeline};
 
-/// Convert SPS in its scheme's fragment into first-order SPSLow.
+/// Convert a checked SPS fragment into first-order SPSLow.
 #[derive(Default)]
 pub struct SpsLowPipeline;
 
@@ -35,7 +35,7 @@ impl CompilerPass<FragmentProgram> for SpsLowPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SpsScheme, high::syntax::*, low::syntax as low};
+    use crate::{SpsFragment, high::syntax::*, low::syntax as low};
 
     #[derive(Default)]
     struct PrimitiveFixture {
@@ -48,7 +48,7 @@ mod tests {
             let value = fixture.build(Triv);
             let stack = fixture.build(StackVar);
             let root = fixture.build(SReturn { value, stack });
-            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsScheme::BranchJoin)
+            FragmentProgram::try_new(SpsProgram::new(fixture.arena, root), SpsFragment::BranchJoin)
                 .unwrap()
         }
 
@@ -65,7 +65,7 @@ mod tests {
 
         fn primitive(&mut self, op: HostOp) -> ValueId {
             assert_eq!(op.call_mode(), HostCallMode::Returning);
-            ExternalFunction::Host(op).make_function(SpsScheme::BranchJoin, &mut self.arena)
+            ExternalFunction::Host(op).make_function(SpsFragment::BranchJoin, &mut self.arena)
         }
 
         fn literal(op: HostOp, value: u8) -> Literal {
@@ -94,9 +94,11 @@ mod tests {
         }
 
         fn compile(self, root: CompuId) -> SpsLowProgram {
-            let program =
-                FragmentProgram::try_new(SpsProgram::new(self.arena, root), SpsScheme::BranchJoin)
-                    .unwrap();
+            let program = FragmentProgram::try_new(
+                SpsProgram::new(self.arena, root),
+                SpsFragment::BranchJoin,
+            )
+            .unwrap();
             SpsLowPipeline.run_infallible(program)
         }
 

@@ -24,22 +24,22 @@ use super::{
     },
     MAX_CROSS_CLOSURE_CAPTURES,
 };
-use crate::{protocol::StackProtocol, scheme::SpsScheme};
+use crate::{SpsFragment, protocol::StackProtocol};
 use rustc_hash::{FxHashMap, FxHashSet};
 use zydeco_foundation::fold::{Explicit, Folder, Step};
 
 const MAX_PREFIX_STEPS: usize = 16;
 
 pub(super) fn localize_branch_joins(
-    arena: &mut SpsArena, root: CompuId, scheme: SpsScheme,
+    arena: &mut SpsArena, root: CompuId, fragment: SpsFragment,
 ) -> CompuId {
-    if scheme == SpsScheme::Duplicating {
+    if fragment == SpsFragment::Duplicating {
         return root;
     }
     let EntityId::Computation(new_root) = Explicit::run(
         &mut BranchJoinFolder {
             arena,
-            scheme,
+            fragment,
             nullary_ctors: FxHashMap::default(),
             eliminated_nullary_ctors: FxHashSet::default(),
         },
@@ -52,7 +52,7 @@ pub(super) fn localize_branch_joins(
 
 struct BranchJoinFolder<'a> {
     arena: &'a mut SpsArena,
-    scheme: SpsScheme,
+    fragment: SpsFragment,
     nullary_ctors: FxHashMap<DefId, CtorIdx>,
     eliminated_nullary_ctors: FxHashSet<DefId>,
 }
@@ -158,7 +158,7 @@ impl BranchJoinFolder<'_> {
             {
                 let mut leading_tail_procs = Vec::new();
                 let mut inner_tail = tail;
-                if self.scheme == SpsScheme::Full {
+                if self.fragment == SpsFragment::Full {
                     while let Computation::Ext(CompuExt::LetProc(LetProc { tail: next, .. })) =
                         self.arena.inner.compus[&inner_tail]
                     {
@@ -237,7 +237,7 @@ impl BranchJoinFolder<'_> {
         // inside that arm without altering the ambient stack seen by direct arms, and ensure any
         // factored arm called across that continuation barrier stays within the capture budget.
         let non_direct = if let Some(&(arm_index, arm_tail)) = non_direct_arms.first() {
-            let placement = classify_non_direct_arm(&self.arena.inner, self.scheme, arm_tail)?;
+            let placement = classify_non_direct_arm(&self.arena.inner, self.fragment, arm_tail)?;
             if !matches!(placement, NonDirectPlacement::SingleDirectReturn(_, _)) {
                 if !leading_procs.is_empty() {
                     return None;
@@ -302,7 +302,8 @@ impl BranchJoinFolder<'_> {
                 } else {
                     Some(leaf.payload.expect("payload checked"))
                 };
-                let call = build_call_proc(self.arena, self.scheme, factored.procedure, arg, site);
+                let call =
+                    build_call_proc(self.arena, self.fragment, factored.procedure, arg, site);
                 self.arena.inner.compus.replace_existing(leaf.ret_compu, call);
             } else {
                 let kont_arm = &kont_arms[idx];
@@ -328,7 +329,7 @@ impl BranchJoinFolder<'_> {
             self.install_non_direct_dispatch(branch, non_direct, &kont_arms, &arm_procs, site);
         }
 
-        let mut wrapped = guard_branch(self.arena, self.scheme, branch, site);
+        let mut wrapped = guard_branch(self.arena, self.fragment, branch, site);
         for factored in arm_procs.into_iter().rev().flatten() {
             let let_proc = LetProc {
                 procedure: factored.procedure,
@@ -356,7 +357,7 @@ impl BranchJoinFolder<'_> {
             | NonDirectPlacement::SingleDirectReturn(ret_compu, scrut) => {
                 let dispatch = build_dispatch_match(
                     self.arena,
-                    self.scheme,
+                    self.fragment,
                     scrut,
                     kont_arms,
                     arm_procs,
@@ -366,12 +367,12 @@ impl BranchJoinFolder<'_> {
             }
             | NonDirectPlacement::SingleBareConsumer => {
                 let dispatch_kont =
-                    build_dispatch_kont(self.arena, self.scheme, kont_arms, arm_procs, site);
+                    build_dispatch_kont(self.arena, self.fragment, kont_arms, arm_procs, site);
                 replace_single_bare_ambient(self.arena, arm_tail, dispatch_kont);
             }
             | NonDirectPlacement::LeadingAmbientGuard => {
                 let dispatch_kont =
-                    build_dispatch_kont(self.arena, self.scheme, kont_arms, arm_procs, site);
+                    build_dispatch_kont(self.arena, self.fragment, kont_arms, arm_procs, site);
                 let Computation::LetStack(Let { tail: inner, .. }) =
                     self.arena.inner.compus[&arm_tail]
                 else {
@@ -384,7 +385,7 @@ impl BranchJoinFolder<'_> {
             }
             | NonDirectPlacement::FullWrap => {
                 let dispatch_kont =
-                    build_dispatch_kont(self.arena, self.scheme, kont_arms, arm_procs, site);
+                    build_dispatch_kont(self.arena, self.fragment, kont_arms, arm_procs, site);
                 let wrapped = Let { binder: StackVar, bindee: dispatch_kont, tail: arm_tail }
                     .build(self.arena, site);
                 set_branch_arm_tail(&mut self.arena.inner, branch, arm_index, wrapped);
@@ -398,7 +399,7 @@ impl BranchJoinFolder<'_> {
         let returns = collect_pure_ambient_returns(&self.arena.inner, branch)?;
         let site = self.arena.admin.term_site(let_stack_id);
         if returns.is_empty() {
-            return Some(guard_branch(self.arena, self.scheme, branch, site));
+            return Some(guard_branch(self.arena, self.fragment, branch, site));
         }
 
         let zero_arg = kont_pat.vars(&self.arena.inner).0.is_empty()
@@ -424,11 +425,11 @@ impl BranchJoinFolder<'_> {
 
         for (ret_compu, ret_value) in returns {
             let arg = if zero_arg { None } else { Some(ret_value) };
-            let call = build_call_proc(self.arena, self.scheme, join_def, arg, site);
+            let call = build_call_proc(self.arena, self.fragment, join_def, arg, site);
             self.arena.inner.compus.replace_existing(ret_compu, call);
         }
 
-        let guarded = guard_branch(self.arena, self.scheme, branch, site);
+        let guarded = guard_branch(self.arena, self.fragment, branch, site);
         let let_proc = LetProc {
             procedure: join_def,
             recursive: false,
@@ -768,12 +769,12 @@ fn arm_uses_ambient(arena: &SpsInnerArena, root: CompuId) -> bool {
 }
 
 fn classify_non_direct_arm(
-    arena: &SpsInnerArena, scheme: SpsScheme, arm_tail: CompuId,
+    arena: &SpsInnerArena, fragment: SpsFragment, arm_tail: CompuId,
 ) -> Option<NonDirectPlacement> {
     if let Some((ret_compu, value)) = match_single_direct_return(arena, arm_tail) {
         return Some(NonDirectPlacement::SingleDirectReturn(ret_compu, value));
     }
-    if scheme == SpsScheme::Full {
+    if fragment == SpsFragment::Full {
         return Some(NonDirectPlacement::FullWrap);
     }
     if let Computation::LetStack(Let { bindee, .. }) = arena.compus[&arm_tail]
@@ -959,7 +960,7 @@ fn free_capture_count(arena: &SpsInnerArena, arm: &KontCtorArm) -> usize {
 }
 
 fn build_dispatch_match(
-    arena: &mut SpsArena, scheme: SpsScheme, scrut: ValueId, kont_arms: &[KontCtorArm],
+    arena: &mut SpsArena, fragment: SpsFragment, scrut: ValueId, kont_arms: &[KontCtorArm],
     arm_procs: &[Option<FactoredArm>], site: Option<crate::ir::TermId>,
 ) -> Computation {
     let mut arms = Vec::with_capacity(kont_arms.len());
@@ -969,7 +970,7 @@ fn build_dispatch_match(
                 if factored.zero_arg {
                     let hole: VPatId = Hole.build(arena, None);
                     let pat: VPatId = Ctor(kont_arm.ctor.clone(), hole).build(arena, None);
-                    let call = build_call_proc(arena, scheme, factored.procedure, None, site)
+                    let call = build_call_proc(arena, fragment, factored.procedure, None, site)
                         .build(arena, site);
                     (pat, call)
                 } else {
@@ -983,7 +984,7 @@ fn build_dispatch_match(
                     let pat: VPatId = Ctor(kont_arm.ctor.clone(), pay_pat).build(arena, None);
                     let pay_val: ValueId = pay_def.build(arena, site);
                     let call =
-                        build_call_proc(arena, scheme, factored.procedure, Some(pay_val), site)
+                        build_call_proc(arena, fragment, factored.procedure, Some(pay_val), site)
                             .build(arena, site);
                     (pat, call)
                 }
@@ -996,7 +997,7 @@ fn build_dispatch_match(
         arms.push(Matcher { binder: arm_binder, tail: arm_tail });
     }
     let matched = SCoprodMatch { scrut, arms };
-    if scheme == SpsScheme::BranchJoin {
+    if fragment == SpsFragment::BranchJoin {
         let matched = matched.build(arena, site);
         let amb = StackVar.build(arena, site);
         Let { binder: StackVar, bindee: amb, tail: matched }.into()
@@ -1006,21 +1007,21 @@ fn build_dispatch_match(
 }
 
 fn build_dispatch_kont(
-    arena: &mut SpsArena, scheme: SpsScheme, kont_arms: &[KontCtorArm],
+    arena: &mut SpsArena, fragment: SpsFragment, kont_arms: &[KontCtorArm],
     arm_procs: &[Option<FactoredArm>], site: Option<crate::ir::TermId>,
 ) -> StackId {
     let scrut_def = arena.admin.alloc_def(VarName::new("dispatch"));
     let binder: VPatId = scrut_def.build(arena, None);
     let scrut: ValueId = scrut_def.build(arena, site);
     let body =
-        build_dispatch_match(arena, scheme, scrut, kont_arms, arm_procs, site).build(arena, site);
+        build_dispatch_match(arena, fragment, scrut, kont_arms, arm_procs, site).build(arena, site);
     Kont { binder, body }.build(arena, site)
 }
 
 fn guard_branch(
-    arena: &mut SpsArena, scheme: SpsScheme, branch: CompuId, site: Option<crate::ir::TermId>,
+    arena: &mut SpsArena, fragment: SpsFragment, branch: CompuId, site: Option<crate::ir::TermId>,
 ) -> CompuId {
-    if scheme == SpsScheme::BranchJoin {
+    if fragment == SpsFragment::BranchJoin {
         let amb = StackVar.build(arena, site);
         Let { binder: StackVar, bindee: amb, tail: branch }.build(arena, site)
     } else {
@@ -1029,13 +1030,13 @@ fn guard_branch(
 }
 
 fn build_call_proc(
-    arena: &mut SpsArena, scheme: SpsScheme, procedure: DefId, arg: Option<ValueId>,
+    arena: &mut SpsArena, fragment: SpsFragment, procedure: DefId, arg: Option<ValueId>,
     site: Option<crate::ir::TermId>,
 ) -> Computation {
     let amb = StackVar.build(arena, site);
-    match (scheme, arg) {
+    match (fragment, arg) {
         | (_, None) => CallProc { procedure, stack: amb }.into(),
-        | (SpsScheme::Full, Some(value)) => {
+        | (SpsFragment::Full, Some(value)) => {
             let pushed = Cons(value, amb).build(arena, site);
             let call_amb = StackVar.build(arena, site);
             let call = CallProc { procedure, stack: call_amb }.build(arena, site);

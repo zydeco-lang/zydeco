@@ -22,7 +22,7 @@ impl Fixture {
         let root = Let { binder: Cons(binder, StackVar), bindee: stack, tail }
             .build(&mut self.source, None);
         let program =
-            FragmentProgram::try_new(SpsProgram::new(self.source, root), SpsScheme::BranchJoin)
+            FragmentProgram::try_new(SpsProgram::new(self.source, root), SpsFragment::BranchJoin)
                 .unwrap();
         Normalization::new(program)
     }

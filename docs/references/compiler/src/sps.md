@@ -1,15 +1,14 @@
 # C8. SPS Lowering, Normalization, and Demand
 
-[SPS lowering](../../../../lang/stackir/src/high/lower.rs) is indexed by the stack consuming a residual computation.
-It builds complete user and Builtin structures into a `FragmentProgram`,
-which records the [compilation scheme](../../../../lang/stackir/src/scheme.rs) whose fragment the program lies in.
-SPS retains lexical values, closures, continuations, arguments, and explicit ambient stacks.
-Under the default branch-join scheme, stack lets guard value-coproduct matches
-and scalar comparisons so every branch shares one supplied stack; under the duplicating scheme,
-no stack let occurs and every arm consumes its own copy of the stack; under the full scheme,
-a stack let names every pushed frame and every consumer receives `•`.
-The [SPS verifier](../../../../lang/stackir/src/high/check.rs) checks closed roots, lexical ownership,
-and the placement rule of the program's scheme.
+[SPS lowering](../../../../lang/stackir/src/high/lower.rs) translates each residual computation together
+with the stack waiting for it.
+A case split can share the entire waiting call site, including arguments and projections
+as well as the continuation that receives the result.
+The output `FragmentProgram` records
+which [SPS fragment](../../../../lang/stackir/src/fragment.rs) the compiler constructed
+for the user program and its Builtin definitions.
+The [SPS verifier](../../../../lang/stackir/src/high/check.rs) checks root closure, lexical ownership,
+and the placement of stack let-bindings.
 
 The [pass composition contract](architecture.md#built-in-plans-and-phase-boundaries) owns the configurable
 stage between SPS checks and closure conversion, including its default normalization and built-in plans.
@@ -22,23 +21,36 @@ The normalizer preserves definition identities while allocating fresh syntax for
 ## Correspondence with SPS
 
 SPS separates values, stacks, and programs.
-Continuations, argument pushes, and tag pushes build stacks; each program consumes one ambient stack `•` exactly once
-on every path, and no value captures it, because closures receive their stack at each call.
-SPS lowering follows the paper's stack-passing compilation in the scheme that `--sps-scheme` selects.
-Indexed by the consuming stack, it pushes an argument for each application and a tag
-for each destructor and installs a continuation for each `do`.
-The branch-join and duplicating schemes extend the consuming stack with each frame and differ at a value case split;
-the full scheme names each frame with a stack let as it is pushed, so every consumer receives `•`:
+Each program consumes its ambient stack `•` exactly once on every execution path.
+A closure receives a fresh stack when called, so values cannot capture the ambient stack.
+An application pushes an argument, a destructor pushes a tag, and a `do` binding installs a continuation.
 
-| Scheme | Paper fragment | Pushing a frame | At a value case split or scalar comparison |
-| --- | --- | --- | --- |
-| `br` (default) | `SPS_br`, whose stack lets occur exactly around value-coproduct matches | extends the stack | one stack let names the stack that the arms share |
-| `dup` | `SPS_dup`, which has no stack let | extends the stack | each arm consumes its own [copy](../../../../lang/stackir/src/high/copy.rs) of the stack |
-| `full` | `SPS_full`, whose stack lets each bind one frame and whose consumers receive `•` | `let • = frame :: • in …` | the arms consume `•`, which the lets above the branch name |
+Full stack-passing compilation names each pushed frame with an administrative stack let.
+Substituting a stack for `•` in the body of its binding contracts that let and assembles adjacent frames.
+In straight-line code this removes the distinction between different placements
+of an evaluation context around a local binding.
+At a split, retaining one binding shares the stack across all arms.
+Contracting it [copies the stack](../../../../lang/stackir/src/high/copy.rs) into each arm.
 
-One [placement rule](../../../../lang/stackir/src/scheme.rs) per scheme checks its fragment in SPS and SPSLow;
-the same module classifies each computation's stack use for both phases, asking a phase's own forms
-which stack they consume and which frame shape their stacks have.
+`--sps-fragment` selects the result of this choice.
+Lowering builds each fragment directly in one pass.
+For `br` and `dup` it accumulates frames as it visits the source, so no separate contraction pass is needed.
+
+| SPS fragment | Stack lets | Stack supplied to each arm of a split |
+| --- | --- | --- |
+| Full (`full`) | One per pushed frame | `•`, with the frames already named |
+| Branch-join (`br`, default) | Exactly one immediately above each split, even for `let • = •` | `•` bound to the whole waiting stack |
+| Duplicating (`dup`) | None | A separate copy of the waiting stack |
+
+For example, [dispatch](../../../../lib/tests/core/dispatch.zy) selects a function
+before supplying `offset` and continuing with a multiplication.
+Full SPS names the continuation and argument separately.
+Branch-join SPS names `arg(offset) :: (kont z -> …)` once above the split.
+Duplicating SPS puts that argument and continuation in both arms.
+
+The same [placement check](../../../../lang/stackir/src/fragment.rs) applies before and after closure conversion.
+It examines the guard of a split in `br`, rejects every stack let in `dup`, and checks individual frame shapes
+and ambient consumers in `full`.
 
 SPS and SPSLow share one [syntax](../../../../lang/stackir/src/syntax.rs): values, stacks, and computations are generic
 over a `Phase` that supplies the node identifiers and the forms it adds, which the shared enums carry under `Ext`.
@@ -78,27 +90,25 @@ The implementation departs from SPS where Zydeco's source language or its backen
 - A fixed point carries the stack it runs on and binds a fresh `•` for its body,
   so stack substitution stops at it as it does at closures.
 - Primitives, address offsets, scalar comparisons, external calls, memory steps, and holes extend the calculus.
-  A scalar comparison is a second branching form that each scheme treats as it treats a value case split.
+  Each fragment applies the same rule to a scalar comparison as to a value-coproduct match.
 
-The duplicating scheme trades sharing for copies.
-`n` nested splits copy a consumer `2ⁿ` times, and structured Wasm declares every local of the program in every function,
-so heavily duplicated programs can exceed a WebAssembly engine's limit on locals.
+Stack duplication can grow exponentially.
+`n` nested binary splits can copy a consumer `2ⁿ` times, and structured Wasm declares every local of the program
+in every function, so heavily duplicated programs can exceed a WebAssembly engine's limit on locals.
 
 Normalization orients part of the paper's equational theory as rewrites.
 The [local reductions](sps/normalization-and-demand.md#local-reductions) orient its β- and η-equations:
 closure β is inlining, continuation β is call elimination, continuation η removes a forwarding continuation
 as tail-call optimization, closure η forwards a closure that only calls another,
 and argument, tag, product, and coproduct β select known components.
-[Sharing and discardability](sps/normalization-and-demand.md#sharing-and-discardability) orient the two let equations,
-the paper's join points: a value let is substituted only under the occurrence and discardability conditions,
-and a stack let disappears only when its branch is selected.
-Rewrites apply only where sharing, effects, and stack movement permit; recursion is never unfolded,
-and normalization does not compute βη normal forms.
-Normalization preserves its input's scheme: at an unknown branch, branch-join rebuilds the guard's stack once,
-while the duplicating scheme rebuilds a delayed consumer in every arm.
-Under the full scheme, normalization delays a frame let whose frame is movable, so reductions see through it,
-and keeps a let whose argument may trap; a consumer or an unknown branch then names the frames it receives above itself,
-one let per frame, deepest first.
+[Sharing and discardability](sps/normalization-and-demand.md#sharing-and-discardability) govern
+when normalization can substitute a value let or remove a stack guard by selecting a known branch.
+The optional normalizer preserves the chosen fragment.
+It never unfolds recursion or attempts a full βη normal form.
+At an unknown split, branch-join SPS rebuilds the guard once and duplicating SPS rebuilds the consumer in every arm.
+In full SPS, normalization delays a movable frame so reductions can see through its binding.
+It keeps a frame whose argument may trap at its original evaluation point.
+A consumer or an unknown branch then names the delayed frames it receives, deepest first.
 
 ## Residual Lowering Folder
 
@@ -160,8 +170,8 @@ A stack-let tail carries the ID of its owning stack let so placement checks do n
 Every incoming edge is observed, including repeated ownership.
 Children and exit events are scheduled once per node; repeated edges do not expand the same subtree again,
 and active back edges terminate traversal of that edge.
-`FragmentValidator` reports repeated owners and misplaced stack lets without stopping independent checks;
-it applies the placement rule of the program's scheme.
+`FragmentValidator` reports repeated owners and stack lets that violate the selected fragment's rule
+without stopping independent checks.
 `FragmentProgram` is constructed only when its complete `FragmentErrors` collection is empty.
 This preserves lexical-tree ownership even though the structural driver can safely inspect a malformed graph.
 
