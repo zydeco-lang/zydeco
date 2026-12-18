@@ -23,47 +23,6 @@ pub struct SpsLowInnerArena {
 }
 
 impl SpsLowInnerArena {
-    /// Physical representation summary of a value node, refining unknown protocols from syntax.
-    pub fn value_rep(&self, id: ValueId) -> RepType {
-        if let Some(protocol) = self.value_protocols.get(id) {
-            let rep = RepType::from_protocol(protocol);
-            if rep != RepType::Word {
-                return rep;
-            }
-        }
-        match &self.values[id] {
-            | Value::Triv(_) => RepType::Unit,
-            | Value::Literal(literal) => RepType::from_literal(literal),
-            | Value::Primitive(Primitive { operation, .. }) => {
-                RepType::Scalar(operation.scalar_type())
-            }
-            | Value::AddrOffset(_) => RepType::Address,
-            | Value::VCons(product) => u16::try_from(product.arity())
-                .map_or(RepType::Word, |arity| RepType::Product { arity }),
-            | Value::Ext(ValueExt::Block(_) | ValueExt::ClosurePackage(_)) => RepType::Closure,
-            | Value::Hole(_) | Value::Var(_) | Value::Ctor(_) => RepType::Word,
-        }
-    }
-
-    /// Physical representation summary of a value pattern, refining unknown protocols from syntax.
-    pub fn pattern_rep(&self, id: VPatId) -> RepType {
-        if let Some(protocol) = self.pattern_protocols.get(id) {
-            let rep = RepType::from_protocol(protocol);
-            if rep != RepType::Word {
-                return rep;
-            }
-        }
-        match &self.vpats[id] {
-            | ValuePattern::Triv(_) => RepType::Unit,
-            | ValuePattern::VCons(product) => u16::try_from(product.arity())
-                .map_or(RepType::Word, |arity| RepType::Product { arity }),
-            | ValuePattern::Hole(_)
-            | ValuePattern::Var(_)
-            | ValuePattern::Ctor(_)
-            | ValuePattern::Alias(_) => RepType::Word,
-        }
-    }
-
     /// Return the constructor tag index when `id` constructs a nullary value `Ctor(tag, Triv)`.
     pub fn nullary_ctor_tag(&self, id: ValueId) -> Option<usize> {
         match &self.values[id] {

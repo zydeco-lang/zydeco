@@ -60,12 +60,12 @@ including expanded field slots when `LocalUnboxing` unboxes a `VCons` or `Closur
 Under non-`Boxed` representation strategies,
 [`RawScalarPlan`](../../../../lang/cranelift/src/raw_scalars.rs) runs a two-phase intra-case fixed point
 over both `OpaqueBox` (`Int64`, `UInt64`, `Float64`) and `Immediate` (`Int`, `UInt`,
-`Int8..32`, `UInt8..32`, `Float32`) scalars: Phase 1 proves single-type scalar definitions
-across `LetValue`, `MemoryStep::Load`, and peeled local label
-or `CoCase` arm parameters—using `pattern_protocols` via [`RepType`](../../../../lang/stackir/src/rep.rs)
-so protocol-typed preheader inputs (such as case-entry `Int` bounds) decode once
-on loop entry rather than demoting the loop parameter—and Phase 2 retains definitions
-whose escapes are profitable (at most one same-or-outer-depth escape for `OpaqueBox`,
+`Int8..32`, `UInt8..32`, `Float32`) scalars.
+Phase 1 proves single-type scalar definitions across `LetValue`, `MemoryStep::Load`,
+and peeled local label or `CoCase` arm parameters.
+It reads integer and floating-point types directly from `pattern_protocols` so a case-entry `Int` bound,
+for example, can be decoded once at loop entry while the loop parameter stays raw.
+Phase 2 retains definitions whose escapes are profitable (at most one same-or-outer-depth escape for `OpaqueBox`,
 or `escape_count <= 1 + raw_uses` at same-or-outer depth for zero-allocation `Immediate` scalars).
 Promoted definitions stay in raw `I64`, `F32`, or `F64` Cranelift `Variable`s across arithmetic,
 comparisons, `MemoryStep::{Load, Store}`, `MemoryCall`, `AddrOffset` byte displacements, and peeled jumps,

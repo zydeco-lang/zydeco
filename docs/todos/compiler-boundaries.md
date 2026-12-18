@@ -196,23 +196,13 @@ After a judgment failure the query preserves static facts, while `run_source` re
   or consolidating their orchestration with the query.
   Retain the rejected outcome and its facts.
 
-## Unused representation-table and ZASM-era ABI helpers
+## Unused ZASM-era ABI helper
 
-Observed at `52633062` on 2026-12-18.
-Several representation and ABI helpers remain compiled and tested with no production callers:
+Observed at `52633062` on 2026-12-18. `may_allocate_gc` on `BuiltinValueRole`, `IntrinsicOp`,
+and `HostOp` ([`lang/abi/src/builtin.rs`](../../lang/abi/src/builtin.rs)) is a leftover
+from the retired ZASM five-argument GC host ABI and is read only in `lang/abi/src/lib.rs` tests.
 
-- [`RepTable`](../../lang/stackir/src/low/rep.rs),
-  `SpsLowInnerArena::{value_rep, pattern_rep}` ([`low/arena.rs`](../../lang/stackir/src/low/arena.rs)),
-  `SpsInnerArena::{value_rep, pattern_rep}` ([`high/arena.rs`](../../lang/stackir/src/high/arena.rs)),
-  and `RepType::{is_immediate_word, needs_gc_root_when_boxed}` ([`stackir/src/rep.rs`](../../lang/stackir/src/rep.rs))
-  are unused outside unit tests.
-  Only `RepType::from_protocol` has a production caller (in `raw_scalars.rs`).
-- `may_allocate_gc` on `BuiltinValueRole`, `IntrinsicOp`,
-  and `HostOp` ([`lang/abi/src/builtin.rs`](../../lang/abi/src/builtin.rs)) is a leftover
-  from the retired ZASM five-argument GC host ABI and is read only in `lang/abi/src/lib.rs` tests.
-
-- [ ] Confirm no planned consumer needs `RepTable` or `may_allocate_gc`, then remove the dead code
-  and simplify `RepType` to its active callers.
+- [ ] Confirm no planned consumer needs `may_allocate_gc`, then remove the dead code.
 
 ## In-place High-SPS passes leave dead arena nodes counted by `normalize`
 

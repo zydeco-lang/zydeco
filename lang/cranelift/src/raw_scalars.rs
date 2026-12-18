@@ -14,10 +14,10 @@ use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, LabelKind, SpsLowArena, Stack, StackExt, StackId,
     VPatId, Value, ValueExt, ValueId, ValuePattern,
 };
-use zydeco_stackir::rep::RepType;
+use zydeco_stackir::protocol::ValueProtocol;
 use zydeco_syntax::primitive::ComparisonOp;
 use zydeco_syntax::scalar::ScalarType;
-use zydeco_syntax::{FloatType, IntegerType};
+use zydeco_syntax::{FloatType, IntegerType, PrimitiveType};
 
 pub(crate) const MAX_PEELED_LABEL_ARGS: usize = 16;
 
@@ -180,11 +180,17 @@ impl Collector<'_> {
             match &self.arena.inner.vpats[&pat_id] {
                 | ValuePattern::Hole(_) | ValuePattern::Triv(_) => {}
                 | ValuePattern::Var(def) => {
-                    if let Some(proto) = self.arena.inner.pattern_protocols.get(pat_id)
-                        && let Some(ty) = RepType::from_protocol(proto).scalar_type()
-                    {
-                        self.known_boxed_scalars.insert(*def, ty);
-                    }
+                    let Some(ValueProtocol::Primitive(primitive)) =
+                        self.arena.inner.pattern_protocols.get(pat_id)
+                    else {
+                        continue;
+                    };
+                    let ty = match *primitive {
+                        | PrimitiveType::Integer(ty) => ScalarType::Integer(ty),
+                        | PrimitiveType::Float(ty) => ScalarType::Float(ty),
+                        | PrimitiveType::Char | PrimitiveType::String => continue,
+                    };
+                    self.known_boxed_scalars.insert(*def, ty);
                 }
                 | ValuePattern::Ctor(sps::Ctor(_, body)) => stack.push(*body),
                 | ValuePattern::Alias(sps::Alias(pats)) => stack.extend(pats.iter().copied()),

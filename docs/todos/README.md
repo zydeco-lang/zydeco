@@ -11,8 +11,8 @@ Remove resolved entries once their repair and durable rationale have reached the
 - [Compiler boundaries](compiler-boundaries.md): product inference, computation-witness diagnostics,
   higher-order value-function inference, source-load error locations, monadic closure validation,
   partial-annotation scope during formatting, package-introduction payload annotations,
-  unused non-query `Tycker` source lifecycle, dead `RepTable` and `may_allocate_gc` helpers,
-  dead High-SPS arena nodes counted by `normalize`, and duplicated High-SPS schedules/traversals/helpers.
+  unused non-query `Tycker` source lifecycle, dead `may_allocate_gc` helper, dead High-SPS arena nodes counted
+  by `normalize`, and duplicated High-SPS schedules/traversals/helpers.
 - [Tooling boundaries](tooling-boundaries.md): installed-binary standard-library resolution through the build checkout.
 
 ## Work that needs a new baseline

@@ -4,7 +4,6 @@
 //! products, primitive calls, bindings, and data eliminations use these common forms.
 
 pub use super::arena::*;
-pub use crate::rep::RepType;
 pub use zydeco_foundation::{
     arena::FrozenArena,
     context::{CoContext, Context},
