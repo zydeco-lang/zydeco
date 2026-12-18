@@ -23,7 +23,7 @@ before creating any Cranelift function:
   into aligned `.rodata` records (`[len: u64 LE, utf8_bytes..., 8-byte padding]`) shared globally across cases.
 - Gathers deduplicated host roles (`BuiltinValueRole`), C foreign imports (`ForeignImport`), foreign libraries,
   and separately compiled unit imports (`UnitImport`).
-- Runs shared [`LocalUnboxing`](../../../../lang/stackir/src/low/unbox.rs)
+- Runs [`LocalUnboxing`](../../../../lang/stackir/src/low/unbox.rs)
   and [`ScalarPlans`](../../../../lang/stackir/src/low/scalar.rs) for the selected `RepresentationStrategy`.
 
 [`target::build_isa`](../../../../lang/cranelift/src/target.rs) configures Cranelift
@@ -75,8 +75,10 @@ In [`scalar.rs`](../../../../lang/cranelift/src/scalar.rs),
 decoding `Int`/`UInt` immediates returns the single-shift result (`sshr`/`ushr`
 by 1) without redundant 63-bit re-narrowing, integer remainders and unsigned
 or positive-constant divisions skip overflow-free width narrowing,
-and constant integer `div`/`mod` strength-reduces powers of two to shifts/masks and signed constants `c >= 3`
-to Hacker's Delight `smulhi` sequences while omitting dynamic zero-divisor checks.
+and constant `div`/`mod` uses shifts and masks for positive powers of two.
+For other positive signed divisors greater than one, `signed_magic_64` supplies a multiplier
+and shift for an `smulhi` sequence.
+Unsigned non-power-of-two divisors use `udiv` or `urem`.
 
 Flattened continuation frames (`continuation_values` / `continuation_patterns`) push zero-capture
 and multi-capture environments directly onto `sps_storage` without allocating a heap capture tuple,

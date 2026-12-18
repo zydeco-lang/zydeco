@@ -30,7 +30,7 @@ Scalar comparisons, address calculation, and scalar memory accesses likewise car
 other known builtin operations remain external host calls.
 The typed primitive survives SPSLow;
 [scalar region lowering](../native-runtime.md#scalar-value-boundaries) then makes representation conversions explicit
-for ZASM and direct Wasm instruction selection.
+for Cranelift and WebAssembly instruction selection.
 
 ## Scalar Comparisons
 
@@ -171,7 +171,8 @@ and demand operations remain [separate work](../../../../proposals/traversals.md
 Integer literal match plans use the `IntrinsicOp::Integer(t, IntegerIntrinsicOp::Eq)` inline body
 and its scalar comparison with success and failure continuations.
 There is no structural literal-pattern node in SPS.
-Structural aliases survive SPS and SPSLow; assembly saves and reloads their bindee, while direct SPS Wasm uses a local.
+Structural aliases survive SPS and SPSLow.
+Both emitters retain the bindee for the alias and its nested pattern.
 Resolved field routes already consist of ordinary structural patterns and erased witness evidence.
 
 Normalizer and pipeline tests pair reductions with shared closures, traps, unknown branches, and suspended recursion.

@@ -7,9 +7,9 @@ Surface and stack-IR identifiers carry an opaque key space and raw index, while 
 into [`StaticsArena`](../../../../lang/statics/src/arena.rs),
 and residual [`CoreArena`](../../../../lang/ir/src/syntax.rs) nodes use their own module-local
 four-byte dense indices (`VarId`, `VPatId`, `ValueId`, `CompuId`, and `DataId`).
-Identifier names (`VarName`, `CtorName`, `DtorName`, `FieldName`) are backed
-by global [`Sym`](../../../../lang/foundation/src/symbol.rs) handles in `SymbolInterner`,
-reducing clones and equality comparisons to integer copies.
+Identifier names (`VarName`, `CtorName`, `DtorName`,
+`FieldName`) use process-wide [`Sym`](../../../../lang/foundation/src/symbol.rs) handles issued by `GlobalSymbolTable`.
+Cloning a name copies the handle. The separate `SymbolInterner` issues indices valid only within its own table.
 [The arena utilities](../../../../lang/foundation/src/arena.rs) separate issuing keyed IDs from owning
 and accessing their storage.
 

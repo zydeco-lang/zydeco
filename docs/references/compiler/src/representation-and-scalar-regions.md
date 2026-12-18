@@ -2,9 +2,8 @@
 
 First-order closure-converted SPSLow ([`SpsLowProgram`](../../../../lang/stackir/src/lib.rs)) already makes allocation
 candidates, closure captures, and stack frames explicit while retaining lexical scopes and producer-consumer structure.
-Both native Cranelift emission and structured WebAssembly emission therefore run local unboxing
-and bounded scalar-region planning directly over `SpsLowProgram`, without lowering
-through an intermediate assembly graph.
+Both backends plan scalar regions over `SpsLowProgram`.
+Cranelift also selects local representations for products, closures, continuations, and constructor payloads.
 
 ## Product Layout and Local Unboxing
 
@@ -21,8 +20,7 @@ flattened continuation capture products (`continuation_values` and `continuation
 omitting heap capture tuples for zero-capture and multi-capture `ContinuationPackage` frames),
 and direct multi-field constructor product payloads (`inline_ctor_payloads`,
 packing the tag and tuple fields into a single `Scanned` heap block when supported by the backend).
-Backends then omit the corresponding heap cell allocation or expand an unboxed variable into field words
-across local SSA variables or Wasm locals.
+Cranelift then omits the corresponding allocation or expands an unboxed variable into SSA field slots.
 
 The collector observes entry events
 from the [shared SPSLow traversal](closure-conversion.md#spslow-traversal-and-analyzers).
@@ -52,10 +50,10 @@ Product fields retain their ordinary tagged-word representation;
 [scalar regions](native-runtime.md#scalar-value-boundaries) separately coordinate raw scalar arithmetic
 without changing field layouts.
 
-| Policy | Selected opportunities |
+| Policy | Native opportunities |
 | --- | --- |
-| `Boxed` | Keep residual product, closure, and scalar operation boxes after selected SPS transformations. |
-| `Direct` | Immediate product elimination, syntactic closure opening, and intra-region scalar box elimination. |
+| `Boxed` | Decline local unboxing and raw scalar promotion. Keep individual primitive boundaries. |
+| `Direct` | Eliminate immediate products, open syntactic closures, flatten eligible continuation environments, inline constructor tuples, and eliminate internal scalar boxes. |
 | `Local` (default) | `Direct`, plus variable-bound products used only through compatible projections. |
 | `Shared` (experimental) | `Local`, plus variable-bound closures used only through closure openings. |
 
@@ -67,23 +65,31 @@ or either backend.
 
 The CLI's `build --representation` applies to `exe`, `wasm-sps`, `object`, `staticlib`, and `sharedlib`;
 `zir` rejects an explicit selection because SPSLow text precedes backend physical representation planning.
-[ScalarPlans](../../../../lang/stackir/src/low/scalar.rs) consumes `RepresentationPolicy::scalar_boxing()`
-alongside `LocalUnboxing` across both native Cranelift and WebAssembly emitters.
+Both emitters select [`ScalarPlans`](../../../../lang/stackir/src/low/scalar.rs)
+through `RepresentationPolicy::scalar_boxing()`.
+`Boxed` selects `Keep`, which builds one plan per primitive.
+`Direct`, `Local`, and `Shared` select `Eliminate`, enabling region formation.
+This distinction is the entire policy input to the [Wasm emitter](webassembly.md).
+Wasm keeps product and closure records in linear memory.
+On [Cranelift](native-emission.md#activation-lifetime), `Boxed` still permits local label argument peeling
+and constant division rewrites.
 
 Local representation selection remains intraprocedural.
 Multi-way selection among unboxed fields, frame cells, and region-allocated products,
 as well as interprocedural escape propagation, remains in [escape and unboxing](../../../proposals/escape-unboxing.md).
-The [policy experiment](../../../../cli/examples/representations.rs) reports static eliminated cells
-and remaining payload words across all built-in policies and custom `FieldLimit` wrappers.
+The [policy example](../../../../cli/examples/representations.rs) counts ordinary product
+and closure sites selected through `LocalUnboxing::values`.
+It omits the separate continuation and constructor payload sets.
 The [execution fixture](../../../../lib/tests/core/representation-policies.zy) exercises
 locally opened recursive closures with live captured values across collection;
 see [the CLI guide](../../../../cli/README.md#representation-experiments) for reproducible commands.
 
 ## Bounded Scalar Regions and Raw Memory Kernels
 
-[`ScalarPlans`](../../../../lang/stackir/src/low/scalar.rs) groups bounded primitive chains
-and closed load-arithmetic-store memory sequences once in `zydeco-stackir` so both `zydeco-cranelift`
-and `zydeco-wasm-sps` consume identical verified representation plans:
+With `Eliminate`, [`ScalarPlans`](../../../../lang/stackir/src/low/scalar.rs) groups bounded primitive chains
+and closed load-arithmetic-store sequences for both emitters.
+The expression builder limits a chain to `MAX_OPERATIONS = 32` operations.
+The two region forms have different ordering obligations.
 
 - Ordinary wide arithmetic (`Int64`, `UInt64`, `Float64`) lowers
   through [`ScalarProgram`](../../../../lang/syntax/src/scalar.rs), which inserts explicit `Decode`/`Encode` steps
@@ -92,10 +98,10 @@ and `zydeco-wasm-sps` consume identical verified representation plans:
   and [`ScalarKernel`](../../../../lang/syntax/src/scalar/kernel.rs), keeping intermediate bits raw
   across up to `MAX_KERNEL_LOADS = 8` unaligned loads and one unaligned store,
   stopping absorption before any trapping `Div` or `Mod` that could precede a later load.
-- On the native Cranelift backend,
-  [`RawScalarPlan`](native-emission.md#activation-lifetime) further promotes both `OpaqueBox`
-  and `Immediate` scalar definitions across local bindings, comparisons, `AddrOffset` displacements,
-  memory steps, and peeled local loop parameters into raw Cranelift SSA registers.
+
+On Cranelift, [`RawScalarPlan`](native-emission.md#activation-lifetime) can further promote `OpaqueBox`
+and `Immediate` scalar definitions into raw SSA registers across local bindings, comparisons,
+`AddrOffset` displacements, memory steps, and peeled local loop parameters.
 
 [Scalar value boundaries](native-runtime.md#scalar-value-boundaries)
 and [raw memory kernels](native-runtime.md#raw-memory-kernels) define the verification rules, error ordering,

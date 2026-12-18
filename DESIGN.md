@@ -550,8 +550,8 @@ SPSLow checks explicit environment/result entry roles and closure/continuation r
 [word entry contract](docs/references/compiler/src/closure-conversion/word-contracts-and-protocols.md#word-entry-contracts).
 It also preserves and checks
 [partial source protocols](docs/references/compiler/src/closure-conversion/word-contracts-and-protocols.md#partial-source-protocols)
-through normalization, including scoped type parameters, instantiated recursive codata, and returned thunks. Shared
-local unboxing and scalar-region analyses consume SPSLow directly before Cranelift and Wasm code generation.
+through normalization, including scoped type parameters, instantiated recursive codata, and returned thunks. Both
+emitters plan scalar regions over SPSLow. Cranelift additionally plans local unboxing.
 
 | Responsibility | Owning reference | Implementation |
 | --- | --- | --- |
@@ -573,8 +573,6 @@ and C8–C9 define lexical ownership before backend lowering.
 Local representation selection accepts a Rust policy type or a per-compilation strategy enum;
 [C10's policy boundary](docs/references/compiler/src/representation-and-scalar-regions.md#policy-selection)
 keeps preferences separate from the evidence that permits removing a cell.
-Policies parameterize `LocalUnboxing` and `ScalarPlans` directly over immutable `SpsLowProgram`
-before native or Wasm emission.
 
 ### Compiler Pass Composition
 
@@ -807,15 +805,11 @@ unbounded tail recursion runs in constant native stack space on both `x86_64` an
 
 ### Native Garbage Collection
 
-The native runtime ([`ClifRuntimeInstance`](runtime/clif.rs)) uses a two-generation copying
-collector ([`GenerationalHeap`](lang/host/src/gc.rs)) pairing a fixed 256 KiB nursery
-with a geometrically growing tenured semispace pair (512 KiB initial capacity,
-4x growth headroom, and direct tenuring at 64 KiB).
-Because `Scanned` heap blocks are immutable once initialized, tenured blocks never acquire references
-into the younger nursery; minor collections therefore need zero write barriers and zero remembered sets,
-promoting reachable nursery survivors into tenured space in `O(live_nursery)` time
-without touching dead nursery objects or tenured graphs.
-Major collections run full two-space Cheney copying across both nursery and tenured spaces.
+The native runtime uses a nursery and a pair of tenured semispaces.
+Minor collections promote reachable nursery objects.
+Major collections copy survivors from both generations.
+[Managed allocation](docs/references/compiler/src/native-runtime.md#managed-allocation) describes the allocation paths,
+size thresholds, and collection invariants.
 Collection updates the SPS stack (`sps_base..sps_sp`), the active function's explicit safepoint `roots_slot`,
 and registered host roots, preserving sharing and cycles.
 Word tags identify immediate values while a single-word (8-byte) block header packs payload length and scan kind
@@ -826,15 +820,8 @@ Dynamic strings allocate GC-managed opaque heap blocks using `(byte_len: u64, ut
 and static literals sit in aligned `.rodata`, while reusable C FFI instances reset and cache tenured spaces up
 to 4 MiB (`REUSE_SHRINK_THRESHOLD_BYTES`) across calls via `ParkedClifInstance`.
 
-Inline bump allocation checks `alloc_limit - alloc_ptr` directly in Cranelift IR.
-If a cell fits in the nursery, it writes the single-word header and advances the allocation cursor
-without calling Rust or enumerating roots.
-If collection is needed, [`zydeco_clif_alloc_slow`](runtime/clif.rs) enumerates those root sources
-and updates every moved address before allocation continues.
-An oversized request exceeding an explicit ceiling is rejected before enumeration;
-a collection that still leaves insufficient room preserves the relocated live graph cleanly.
-The implementation and unit regressions live in [lang/host/src/gc.rs](lang/host/src/gc.rs);
-the workspace runs those tests through both `zydeco-host` and the `native_gc` module of `zydeco-tests`.
+The [collector tests](lang/host/src/gc.rs) exercise the heap directly.
+[Native regressions](lang/tests/tests/suite/native_gc.rs) exercise the generated code and runtime together.
 
 ### Text and Bytes
 
@@ -886,8 +873,7 @@ Aggregate and code-pointer transport remain proposed extensions.
 
 ## WebAssembly backend
 
-The `wasm-sps` target emits WebAssembly directly from first-order SPSLow together
-with shared local unboxing and scalar plans.
+The [`wasm-sps` target](docs/references/compiler/src/webassembly.md) emits WebAssembly directly from SPSLow.
 Its qualified name records the lowering it relies on while the unqualified `wasm` target remains undecided;
 the [WebAssembly backend proposal](docs/proposals/wasm-backends.md) records the criteria for that default
 and the open runtime questions.

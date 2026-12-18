@@ -170,24 +170,27 @@ or use ordinary single-word/heap records tracked through `sps_storage` (`sps_bas
 
 [`ClifRuntimeInstance`](../../../../runtime/clif.rs) uses [`GenerationalHeap`](../../../../lang/host/src/gc.rs),
 a two-generation copying collector pairing a fixed 256 KiB bump-allocated nursery
-with a geometrically growing tenured semispace pair (512 KiB initial capacity,
-4x growth headroom on major collection, and direct tenuring for single allocations of 64 KiB or larger).
+with a geometrically growing tenured semispace pair (512 KiB initial capacity and 4x growth headroom).
 Because `Scanned` heap blocks (products, closures, and constructors) are immutable once initialized,
 tenured blocks never acquire pointers into the younger nursery; minor collections therefore need zero write barriers
 and zero remembered sets, identifying nursery pointers in O(1) via a single address-range check
 and promoting only reachable nursery survivors into tenured space without touching tenured graphs.
 Major collections run full two-space Cheney copying across both nursery and tenured spaces when tenured headroom fills.
-The single-generation [`CheneyHeap`](../../../../lang/host/src/gc.rs) remains in `zydeco-host`
-for standalone unit coverage and explicit semispace limit tests.
+[`CheneyHeap`](../../../../lang/host/src/gc.rs) owns the tenured semispaces
+and can also run independently as a single-generation collector in tests.
 Reusable instances shrink oversized tenured semispaces exceeding `REUSE_SHRINK_THRESHOLD_BYTES` (4 MiB) back
 to initial capacity on `GenerationalHeap::reset`.
-Inline allocation checks `alloc_limit - alloc_ptr` against the active nursery directly in Cranelift IR,
-advancing the cursor in a few instructions without touching Rust or enumerating roots on the fast path;
-only [`zydeco_clif_alloc_slow`](../../../../runtime/clif.rs) flushes roots and triggers minor
-or major collection over `[sps_base..sps_sp)`, the active function's `roots_slot` slice (`roots_ptr`,
-`roots_len`), and registered host roots, updating them in place.
-An oversized request exceeding an explicit ceiling is rejected before enumeration;
-a collection that still leaves insufficient room preserves the relocated live graph cleanly.
+
+[Cranelift inline allocation](../../../../lang/cranelift/src/lower.rs) tests the cell size
+against `alloc_limit - alloc_ptr` and advances the nursery cursor when it fits.
+The 64 KiB direct-tenuring threshold belongs to the Rust allocator.
+`GenerationalHeap::allocate` places a cell directly in tenured space if its size
+including the header reaches that threshold or exceeds nursery capacity.
+When [`zydeco_clif_alloc_slow`](../../../../runtime/clif.rs) needs a collection,
+it supplies the roots in `[sps_base..sps_sp)`, the active function's `roots_slot` slice (`roots_ptr`,
+`roots_len`), and registered host roots for in-place updates.
+A request larger than an explicit ceiling is rejected before enumeration.
+If collection still leaves insufficient room, the allocator must preserve the relocated live graph.
 
 Every managed allocation starts with a single-word (8-byte) header packing `(size_words << 8) | tag`
 with bit 0 clear (`0` for `Scanned`, `2` for `Opaque`), overwritten in place with `new_payload | 1`

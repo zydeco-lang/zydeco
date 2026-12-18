@@ -57,3 +57,18 @@ not a missing positivity guarantee to add to the reference.
   but does not assign relationship targets to a surface.
   Confirm the intended client, then implement relationship completion or document
   that document links own relationship presentation.
+- [ ] **Pass explanation and verification.**
+  [C1](../references/compiler/src/architecture.md#built-in-plans-and-phase-boundaries) distinguishes debug assertions
+  from `--verify-passes`.
+  [`SpsSelection::explain`](../../lang/stackir/src/passes.rs) prints two required root checks even for `none`,
+  but the [pipeline](../../lang/stackir/src/pipeline.rs) compiles both checks out without debug assertions.
+  Describe the conditions in the CLI and test `none` and a repeated pass with and without explicit verification.
+  The [CLI](../../cli/src/compile.rs) also repeats [SPSLow validation](../../lang/stackir/src/low/check.rs)
+  in debug builds with `--verify-passes`.
+  Preserve final validation in release builds if eliminating the duplicate.
+- [ ] **Stale ZASM and AMD64 references in CLI help and code comments.** Observed at `52633062` on 2026-12-18.
+  [`cli/src/cli.rs`](../../cli/src/cli.rs) still advertises `--representation` for `ZASM`,
+  [`lang/machine/src/closure.rs`](../../lang/machine/src/closure.rs) (`1, 4, 23`) still describes ZASM lowering
+  and AMD64-only records,
+  and [`lang/wasm-sps/src/emit.rs`](../../lang/wasm-sps/src/emit.rs) (`1363`) still cites ZASM lowering.
+  Update those help strings and comments to match the active Cranelift (`aarch64`/`x86_64`) and Wasm backends.

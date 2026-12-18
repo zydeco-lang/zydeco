@@ -18,8 +18,8 @@ flowchart TD
     Entry --> Sps[FragmentProgram: SPS]
     Sps --> Normalize[Selected SPS passes: six-pass default plan]
     Normalize --> Low[SpsLowProgram: closure conversion]
-    Low --> Wasm[Structured WebAssembly]
-    Low --> Rep[Local unboxing and scalar regions]
+    Low --> Wasm[Scalar plans and structured WebAssembly]
+    Low --> Rep[Local unboxing and scalar plans]
     Rep --> Cranelift[Cranelift object emission: aarch64 and x86_64]
     Cranelift --> Link[Native runtime bundling and linking]
 ```
@@ -34,7 +34,7 @@ The main boundaries are concrete program types:
 | `CoreProgram` | [Static elaborator](../../../../lang/statics/src/elaborate/static_values/mod.rs) via `StaticsArena::core` | Readiness validation, Builtin planning, interpretation, and SPS lowering |
 | `ExecutableProgram` | `CompilerSession::executable_program` | Reference interpreter (`Runtime::new`) or `RootLowerer` |
 | `FragmentProgram` | [`RootLowerer`](../../../../lang/stackir/src/high/lower.rs) | Selected SPS transformations, then closure conversion |
-| `SpsLowProgram` | [`SpsLowPipeline`](../../../../lang/stackir/src/pipeline.rs) | Structured Wasm or Cranelift native emission via `LocalUnboxing` and `ScalarPlans` |
+| `SpsLowProgram` | [`SpsLowPipeline`](../../../../lang/stackir/src/pipeline.rs) | Scalar plans for both targets, plus local unboxing for Cranelift |
 | `NativeArtifact` | [`Emitter::run`](../../../../lang/cranelift/src/lib.rs) | Relocatable ELF/Mach-O object linking (`aarch64` and `x86_64`) |
 
 Checked-root lowering and SPSLow conversion compose through typed compiler passes;
@@ -175,10 +175,8 @@ Selecting another SPS plan or scheme requires a new lowering result,
 whereas `BackendProgram::with_representation` reconfigures unboxing and scalar boxing
 over the same immutable `SpsLowProgram` before emitting native Cranelift objects or structured Wasm.
 
-SPS is the configurable optimization boundary. Both [Cranelift emission](native-emission.md)
-and [WebAssembly emission](webassembly.md) consume `SpsLowProgram` together with shared `LocalUnboxing`
-and `ScalarPlans` analyses directly, keeping source query caching and revision ownership
-with the [session's Salsa database](sessions-and-queries.md).
+Both [Cranelift](native-emission.md) and [WebAssembly](webassembly.md) plan scalar regions.
+[Local unboxing](representation-and-scalar-regions.md#policy-selection) applies only to Cranelift.
 
 ### Selecting and Inspecting Passes
 
@@ -206,10 +204,12 @@ zydeco build lib/tests/core/dispatch.zy --target zir --sps-passes none --sps-sch
 zydeco build lib/tests/core/dispatch.zy --target zir --sps-passes none --sps-scheme full
 ```
 
-Use `--trace-passes` to report occurrences and timings, `--verify-passes` to check SPS invariants before
-and after each selected pass, and `--dump-passes` to render the corresponding intermediate programs.
-Trace and dump output goes to stderr, leaving the selected target's stdout intact.
-With `none`, there are no optional occurrences to inspect; the required phase checks still run.
+Use `--trace-passes` to report occurrences and timings and `--dump-passes` to render intermediate programs.
+Both write to stderr, leaving the selected target's stdout intact.
+`--verify-passes` checks SPS invariants before and after each selected pass and validates the final SPSLow program.
+With `none` there are no pass callbacks, so explicit verification checks only SPSLow.
+Independently, debug builds validate compiler-produced [SPS](../../../../lang/stackir/src/high/check.rs)
+and [SPSLow](../../../../lang/stackir/src/low/check.rs) programs at construction.
 
 ```sh
 zydeco build lib/tests/core/representation-policies.zy --target zir \

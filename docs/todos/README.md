@@ -6,11 +6,14 @@ Recording a discrepancy does not authorize a language-design change.
 Remove resolved entries once their repair and durable rationale have reached the owning document or regression.
 
 - [Reference drift](reference-drift.md): remaining formal-calculus disagreements, `DESIGN.md` overlap,
-  and Cajun package-relationship presentation.
+  Cajun package-relationship presentation, pass verification descriptions,
+  and stale ZASM/AMD64 help text and comments.
 - [Compiler boundaries](compiler-boundaries.md): product inference, computation-witness diagnostics,
   higher-order value-function inference, source-load error locations, monadic closure validation,
   partial-annotation scope during formatting, package-introduction payload annotations,
-  and an unused non-query `Tycker` source lifecycle.
+  unused non-query `Tycker` source lifecycle, stale two-word GC header in C export parameter allocation,
+  orphaned `ContinuationEntry` metadata inflating scalar use counts, dead `RepTable` and `may_allocate_gc` helpers,
+  dead High-SPS arena nodes counted by `normalize`, and duplicated High-SPS schedules/traversals/helpers.
 - [Tooling boundaries](tooling-boundaries.md): installed-binary standard-library resolution through the build checkout.
 
 ## Work that needs a new baseline
