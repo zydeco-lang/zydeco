@@ -17,7 +17,7 @@ and each `Jump` supplies an `EntryArgument` before its residual stack:
 | Continuation | Result, environment | Returned result | Saved environment followed by the caller's stack |
 
 Every listed parameter occupies one ordinary target value word, including a product or buffer handle.
-`EntryParameters::words` fixes their order for both ZASM lowering and direct SPS Wasm emission.
+`EntryParameters::words` fixes their order for both Cranelift and Wasm emission.
 The block's patterns bind these parameters before its body executes;
 ordinary `LetArg` nodes in the body consume subsequent user arguments.
 `OpenContinuation` restores the residual stack, so returning supplies only the result word.
@@ -48,12 +48,6 @@ Neither establishes continuation lifetime or reconstructs complete source typing
 Host and C external calls retain their own upstream signatures and transfer contracts.
 Local representation policies must preserve the ordinary word transport at this boundary;
 source storage alignment and padding alone cannot select a different call layout.
-
-For native retained-frame lowering, `ContinuationEntry` additionally records the result pattern,
-body, and ordered capture bindings.
-The verifier compares that metadata with the explicit continuation entry and its record
-before C11 replaces portable captures with retained slots.
-There is no second executable entry prologue to infer or keep synchronized.
 
 ## Partial Source Protocols
 

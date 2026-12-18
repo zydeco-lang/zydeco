@@ -63,22 +63,7 @@ impl ScalarPlans {
                 }
             }
         }
-        let mut uses = SecondaryMap::<DefId, usize>::new();
-        for (_, value) in arena.values.iter() {
-            if let Value::Var(def) = value {
-                let count = uses.get(*def).copied().unwrap_or(0) + 1;
-                uses.upsert(*def, count);
-            }
-        }
-        // Native continuation evidence also retains its bindings across suspension.
-        for (_, entry) in arena.continuations.iter() {
-            for capture in &entry.captures {
-                let s_count = uses.get(capture.source).copied().unwrap_or(0) + 1;
-                uses.upsert(capture.source, s_count);
-                let b_count = uses.get(capture.binding).copied().unwrap_or(0) + 1;
-                uses.upsert(capture.binding, b_count);
-            }
-        }
+        let uses = Self::variable_uses(arena);
         let mut collector = MemoryKernelCollector {
             arena,
             uses: &uses,
@@ -153,6 +138,18 @@ impl ScalarPlans {
             }
         }
         plans
+    }
+
+    // The saved environment and the resumed body each contain their own variable reads.
+    fn variable_uses(arena: &SpsLowInnerArena) -> SecondaryMap<DefId, usize> {
+        let mut uses = SecondaryMap::new();
+        for (_, value) in arena.values.iter() {
+            if let Value::Var(def) = value {
+                let count = uses.get(*def).copied().unwrap_or(0) + 1;
+                uses.upsert(*def, count);
+            }
+        }
+        uses
     }
 
     pub fn call(&self, value: ValueId) -> &ScalarCall {

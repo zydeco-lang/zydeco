@@ -84,21 +84,6 @@ pub struct ContinuationPackage {
     pub residual: StackId,
 }
 
-/// Checked provenance retained by closure conversion for native frame lowering.
-/// The executable SPSLow tree still contains the portable capture package.
-#[derive(Clone, Debug)]
-pub struct ContinuationEntry {
-    pub result: VPatId,
-    pub body: CompuId,
-    pub captures: Vec<CaptureBinding>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CaptureBinding {
-    pub source: DefId,
-    pub binding: DefId,
-}
-
 /// The stack forms of first-order SPSLow.
 #[derive(Clone, Debug, From)]
 pub enum StackExt {

@@ -55,7 +55,7 @@ Both representations have one computation root rather than a top-level declarati
   keeping continuation stack extent opaque.
 - `low::convert` performs fresh structural closure conversion, placing each procedure's label
   as local to its block or closed; `low::check` validates lexical ownership,
-  the scheme's stack placement, label scope, and native continuation metadata.
+  the scheme's stack placement, label scope, and closure of blocks and the root.
   `low::contracts` checks code provenance and package agreement against the word entry roles.
 - `SpsLowPipeline` composes lowering, SPS passes, and closure conversion into first-order SPSLow.
 

@@ -196,23 +196,6 @@ After a judgment failure the query preserves static facts, while `run_source` re
   or consolidating their orchestration with the query.
   Retain the rejected outcome and its facts.
 
-## Orphaned `ContinuationEntry` metadata inflates scalar-region use counts
-
-Observed at `52633062` on 2026-12-18. [C12](../references/compiler/src/native-runtime.md) records
-that retained ZASM frames have been retired, and neither [`zydeco-cranelift`](../../lang/cranelift/src/lower.rs)
-nor [`zydeco-wasm-sps`](../../lang/wasm-sps/src/emit.rs) reads `SpsLowInnerArena.continuations`.
-However, [`low/convert/fold.rs`](../../lang/stackir/src/low/convert/fold.rs) (`516-542`) still populates
-`continuations`, [`low/check.rs`](../../lang/stackir/src/low/check.rs) (`144-199`) still validates it,
-and [`low/scalar.rs`](../../lang/stackir/src/low/scalar.rs) (`73-81`) increments variable `uses` counts
-for every `capture.source` and `capture.binding` in `continuations`.
-Those extra counts can keep single-use scalar definitions from qualifying for `ScalarProgram` elision
-or `ScalarKernel` absorption.
-
-- [ ] Remove `SpsLowInnerArena.continuations`, `ContinuationEntry`, its builder/validator paths,
-  and the `continuations` use-count loop in `low/scalar.rs`.
-- [ ] Retain tests verifying that captured variables in `ContinuationPackage` values remain counted
-  through ordinary value traversal without `ContinuationEntry`.
-
 ## Unused representation-table and ZASM-era ABI helpers
 
 Observed at `52633062` on 2026-12-18.

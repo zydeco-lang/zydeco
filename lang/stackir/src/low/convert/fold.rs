@@ -3,12 +3,6 @@
 use super::*;
 use zydeco_foundation::fold::{Explicit, Folder, Step};
 
-pub(super) struct Captures {
-    env: RenameEnvId,
-    sources: Vec<high::DefId>,
-    bindings: Vec<(high::DefId, high::DefId)>,
-}
-
 /// Each frame carries the source data its resumption needs, so completing a child never
 /// re-establishes the source node's variant. Frames that walk a source vector carry its id
 /// and the next position instead of the vector.
@@ -293,9 +287,13 @@ impl<'a> ConversionFolder<'a> {
     fn captures(
         &mut self, body: high::CompuId, excluded: Context<high::DefId>, env: RenameEnvId,
     ) -> Captures {
-        let sources = self.conversion.sorted_free_vars(body, excluded, env);
-        let bindings = self.conversion.capture_bindings(&sources);
-        Captures { env, sources, bindings }
+        let bindings = self
+            .conversion
+            .sorted_free_vars(body, excluded, env)
+            .into_iter()
+            .map(|source| (source, self.conversion.alloc_capture(source)))
+            .collect();
+        Captures { env, bindings }
     }
 
     fn finish_value(&mut self, source: high::ValueId, value: impl Into<low::Value>) {
@@ -438,8 +436,7 @@ impl<'a> ConversionFolder<'a> {
             .inner
             .entry_protocols
             .insert_new(code, low::EntryProtocol::Closure(protocol));
-        let environment =
-            self.conversion.captured_value_outside(&captures.sources, captures.env, site);
+        let environment = self.conversion.captured_value_outside(captures, site);
         self.finish_value(source, low::ClosurePackage { environment, code });
         Step::Return(())
     }
@@ -513,34 +510,19 @@ impl<'a> ConversionFolder<'a> {
         let site = self.conversion.source.admin.term_site(source);
         let protocol =
             self.conversion.source.inner.pattern_protocols.get(result).cloned().unwrap_or_default();
-        let entry = low::ContinuationEntry {
-            result: binder,
-            body,
-            captures: captures
-                .bindings
-                .iter()
-                .map(|&(source, binding)| low::CaptureBinding {
-                    source: self.conversion.renamed_def(captures.env, source),
-                    binding,
-                })
-                .collect(),
-        };
         let environment = self.conversion.captured_pattern(&captures.bindings);
         let label = self.conversion.alloc_label("continuation");
-        let parameters = low::EntryParameters::Continuation { result: binder, environment };
-        let code = low::Block { label, entry: parameters, body }.build(self.conversion, site);
+        let entry = low::EntryParameters::Continuation { result: binder, environment };
+        let code = low::Block { label, entry, body }.build(self.conversion, site);
         self.conversion
             .arena
             .inner
             .entry_protocols
             .insert_new(code, low::EntryProtocol::Continuation(protocol));
-        let environment =
-            self.conversion.captured_value_outside(&captures.sources, captures.env, site);
+        let environment = self.conversion.captured_value_outside(captures, site);
         let ambient = low::StackVar.build(self.conversion, site);
         let residual = low::Cons(environment, ambient).build(self.conversion, site);
-        let package = low::ContinuationPackage { code, residual }.build(self.conversion, site);
-        self.conversion.arena.inner.continuations.insert_new(package, entry);
-        self.stacks.push(package);
+        self.stacks.push(low::ContinuationPackage { code, residual }.build(self.conversion, site));
         Step::Return(())
     }
 
@@ -970,8 +952,7 @@ impl<'a> ConversionFolder<'a> {
             .inner
             .entry_protocols
             .insert_new(block, low::EntryProtocol::Closure(protocol));
-        let environment =
-            self.conversion.captured_value_outside(&captures.sources, captures.env, site);
+        let environment = self.conversion.captured_value_outside(captures, site);
         let argument = low::EntryArgument::Closure { environment };
         let stack = self.stack();
         self.computations

@@ -42,6 +42,12 @@ struct RenameEnv {
     bindings: HashMap<high::DefId, high::DefId>,
 }
 
+struct Captures {
+    env: RenameEnvId,
+    /// Source definitions paired with fresh block bindings in environment order.
+    bindings: Vec<(high::DefId, high::DefId)>,
+}
+
 struct PatternTranslation {
     pattern: low::VPatId,
     bindings: Vec<(high::DefId, high::DefId)>,
@@ -158,10 +164,6 @@ impl ClosureConversion {
         vars
     }
 
-    fn capture_bindings(&mut self, captures: &[high::DefId]) -> Vec<(high::DefId, high::DefId)> {
-        captures.iter().map(|capture| (*capture, self.alloc_capture(*capture))).collect()
-    }
-
     fn build_environment_pattern(&mut self, mut items: Vec<low::VPatId>) -> low::VPatId {
         match items.len() {
             | 0 => low::Triv.build(self, None),
@@ -199,10 +201,13 @@ impl ClosureConversion {
     }
 
     fn captured_value_outside(
-        &mut self, captures: &[high::DefId], env: RenameEnvId, site: Option<ir::TermId>,
+        &mut self, captures: Captures, site: Option<ir::TermId>,
     ) -> low::ValueId {
-        let values =
-            captures.iter().map(|capture| self.translated_var(*capture, env, site)).collect();
+        let values = captures
+            .bindings
+            .into_iter()
+            .map(|(source, _)| self.translated_var(source, captures.env, site))
+            .collect();
         self.build_environment_value(values, site)
     }
 }
@@ -234,6 +239,26 @@ mod tests {
 
         fn convert(self, root: high::CompuId) -> SpsLowProgram {
             fold::tests::Fixture::convert(&self.arena, root)
+        }
+
+        fn check_single_continuation_capture(inner: &low::SpsLowInnerArena) {
+            let package = inner
+                .stacks
+                .iter()
+                .find_map(|(_, stack)| match stack {
+                    | low::Stack::Ext(low::StackExt::ContinuationPackage(package)) => Some(package),
+                    | _ => None,
+                })
+                .expect("expected a continuation package");
+            let low::Stack::Arg(low::Cons(value, rest)) = inner.stacks[package.residual] else {
+                panic!("missing continuation environment")
+            };
+            assert!(matches!(inner.stacks[rest], low::Stack::Var(_)));
+            assert!(matches!(inner.values[value], low::Value::Var(_)));
+            let low::Value::Ext(low::ValueExt::Block(block)) = &inner.values[package.code] else {
+                panic!("missing continuation block")
+            };
+            assert!(matches!(inner.vpats[block.entry.environment()], low::ValuePattern::Var(_)));
         }
     }
 
@@ -315,23 +340,7 @@ mod tests {
         let program = fixture.convert(root);
         let inner = &program.arena().inner;
         assert!(!inner.values.iter().any(|(_, v)| matches!(v, low::Value::VCons(_))));
-        let (package_id, entry) = inner.continuations.iter().next().unwrap();
-        assert_eq!(entry.captures.len(), 1);
-        let low::Stack::Ext(low::StackExt::ContinuationPackage(low::ContinuationPackage {
-            code,
-            residual,
-        })) = inner.stacks[package_id]
-        else {
-            unreachable!()
-        };
-        let low::Stack::Arg(low::Cons(env_val, _)) = inner.stacks[&residual] else {
-            unreachable!()
-        };
-        assert!(matches!(inner.values[&env_val], low::Value::Var(_)));
-        let low::Value::Ext(low::ValueExt::Block(block)) = &inner.values[&code] else {
-            unreachable!()
-        };
-        assert!(matches!(inner.vpats[&block.entry.environment()], low::ValuePattern::Var(_)));
+        Fixture::check_single_continuation_capture(inner);
 
         // Single-capture `SFix` passes `cap` directly both outside and inside its self-package.
         let mut fixture = Fixture::new();
@@ -430,13 +439,17 @@ mod tests {
             program.arena().inner.compus[&block.body],
             low::Computation::Ext(low::CompuExt::OpenContinuation(_))
         ));
-        let package = *package;
-        assert!(program.arena().inner.continuations.get(package).is_some());
+
+        // Dropping the actual result binder leaves the resumed body open.
+        let low::EntryParameters::Continuation { result, .. } = block.entry else { unreachable!() };
+        let label = block.label;
         let (mut arena, root) = program.into_parts();
-        let wrong_result = low::Hole.build(&mut arena, None);
-        arena.inner.continuations[&package].result = wrong_result;
-        assert!(matches!(SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin),
-            Err(crate::low::check::SpsLowValidationError::ContinuationContext { stack }) if stack == package));
+        let low::ValuePattern::Var(def) = arena.inner.vpats[result] else { unreachable!() };
+        arena.inner.vpats[result] = low::ValuePattern::Hole(low::Hole);
+        assert_eq!(
+            SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap_err(),
+            crate::low::SpsLowValidationError::ImplicitBlockCapture { label, captures: vec![def] }
+        );
     }
 
     #[test]
@@ -562,8 +575,7 @@ mod tests {
         for stack in jumps {
             assert!(matches!(inner.stacks[&stack], low::Stack::Arg(_)));
         }
-        let entry = inner.continuations.iter().map(|(_, entry)| entry).next().unwrap();
-        assert_eq!(entry.captures.len(), 1);
+        Fixture::check_single_continuation_capture(inner);
         assert!(
             !inner.values.iter().any(|(_, value)| matches!(
                 value,

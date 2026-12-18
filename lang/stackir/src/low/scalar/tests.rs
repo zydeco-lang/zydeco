@@ -273,6 +273,87 @@ fn escaping_multi_use_binding_rolls_back_without_eliding() {
     assert!(!plans.elided(root));
 }
 
+impl Fixture {
+    // Load x, bind y = x + 1 and z = y + 2, store z, then install a continuation
+    // whose body either reads y or ignores it.
+    fn continuation_after_store(capture: bool) -> SpsLowProgram {
+        use crate::{FragmentProgram, SpsLowConverter, high::syntax as high};
+        use zydeco_foundation::pass::CompilerPass;
+
+        let mut arena = high::SpsArena::default();
+        let [addr, x, y, z] = [(); 4].map(|()| arena.admin.fresh_def());
+        let mut resumed = StackVar.build(&mut arena, None);
+        if capture {
+            let saved: high::ValueId = y.build(&mut arena, None);
+            resumed = Cons(saved, resumed).build(&mut arena, None);
+        }
+        let body = SHole(resumed).build(&mut arena, None);
+        let binder = Hole.build(&mut arena, None);
+        let stack = high::Kont { binder, body }.build(&mut arena, None);
+        let next = SHole(stack).build(&mut arena, None);
+        let scalar = high::memory::MemoryScalar::Integer(IntegerType::Int64);
+        let address = addr.build(&mut arena, None);
+        let value = z.build(&mut arena, None);
+        let mut tail =
+            high::MemoryStep::Store { scalar, address, value, next }.build(&mut arena, None);
+        for (def, input, n) in [(z, y, 2), (y, x, 1)] {
+            let operation = PrimitiveOp::Integer(IntegerType::Int64, IntegerArithmetic::Add);
+            let operands = [
+                input.build(&mut arena, None),
+                Literal::Integer(IntegerLiteral::Int64(n)).build(&mut arena, None),
+            ];
+            let bindee = high::Primitive { operation, operands }.build(&mut arena, None);
+            let binder = def.build(&mut arena, None);
+            tail = high::LetValue { binder, bindee, tail }.build(&mut arena, None);
+        }
+        let address = addr.build(&mut arena, None);
+        let result = x.build(&mut arena, None);
+        let tail =
+            high::MemoryStep::Load { scalar, address, result, next: tail }.build(&mut arena, None);
+        let binder = Cons(addr.build(&mut arena, None), StackVar);
+        let bindee = StackVar.build(&mut arena, None);
+        let root = high::LetArg { binder, bindee, tail }.build(&mut arena, None);
+        let input =
+            FragmentProgram::try_new(high::SpsProgram::new(arena, root), SpsScheme::BranchJoin)
+                .unwrap();
+        SpsLowConverter.run_infallible(input)
+    }
+}
+
+#[test]
+fn continuation_captures_count_once_and_keep_escaping_scalars_live() {
+    for capture in [false, true] {
+        let program = Fixture::continuation_after_store(capture);
+        let inner = &program.arena().inner;
+        let Computation::LetArg(arg) = &inner.compus[program.root()] else { unreachable!() };
+        let Computation::Memory(MemoryStep::Load { next, .. }) = inner.compus[arg.tail] else {
+            unreachable!()
+        };
+        let plans = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
+        assert_eq!(plans.elided(next), !capture);
+        assert_eq!(plans.memory(arg.tail).is_some(), !capture);
+
+        let Computation::LetValue(sum) = &inner.compus[next] else { unreachable!() };
+        let ValuePattern::Var(source) = inner.vpats[sum.binder] else { unreachable!() };
+        let uses = ScalarPlans::variable_uses(inner);
+        assert_eq!(uses[source], if capture { 2 } else { 1 });
+        if capture {
+            let binding = inner
+                .values
+                .iter()
+                .find_map(|(_, value)| {
+                    let Value::Ext(ValueExt::Block(block)) = value else { return None };
+                    let ValuePattern::Var(binding) = inner.vpats[block.entry.environment()] else {
+                        return None;
+                    };
+                    Some(binding)
+                })
+                .expect("continuation must bind its saved scalar");
+            assert_eq!(uses[binding], 1);
+        }
+    }
+}
+
 #[test]
 fn multi_use_memory_kernel_fuses_load_square_store_without_boxing() {
     let mut fixture = Fixture::default();

@@ -106,7 +106,7 @@ for mutually dependent value, stack, and computation translation.
 Requests carry source IDs and indices into the conversion's renaming environments.
 Frames retain ordered captures, translated binders, and branch positions
 while typed result vectors hold completed children until their parent can be allocated.
-Capture bindings, recursive labels, block entries, and record metadata retain their established allocation order.
+The folder preserves the allocation order of capture bindings, recursive labels, and block entries.
 Each source occurrence creates fresh output syntax with its corresponding origins and protocols.
 
 [Pattern translation](../../../../lang/stackir/src/low/convert/pattern.rs) is a separate folder using the same driver.
@@ -116,7 +116,7 @@ and assignments in structural order.
 Pattern syntax has no edge back to values, stacks, or computations, so this subwalk does not retain a recursive cycle
 through the conversion folder.
 
-Bounded regressions check syntax, binder order, origins, layouts, entry protocols, and continuation capture metadata.
+Bounded regressions check syntax, binder order, origins, layouts, entry protocols, and continuation environments.
 Pattern regressions also cover empty field vectors and rejected layouts that cannot publish their parent.
 An 8,192-level alias fixture constructs, translates, and drops on a 512 KiB stack.
 Direct conversion fixtures additionally reconstruct and drop 4,096 nested bindings
@@ -138,7 +138,9 @@ Every incoming edge produces an entry event marked first, shared, or cyclic.
 Only the first occurrence expands children and receives an exit event.
 Block entry patterns precede their body in stack-consumption order;
 the tail of a stack let carries its immediate branch-join owner.
-Continuation metadata and provenance refer to existing syntax and add no executable edges.
+The traversal visits a continuation package's code and residual stack.
+The [scalar planner](../../../../lang/stackir/src/low/scalar.rs) counts each variable occurrence once,
+including each capture in the saved environment and each read of its fresh binding in the resumed body.
 `Together` sends the same events to independent observers.
 
 The [SPSLow variable rules](../../../../lang/stackir/src/low/variables.rs) extend the shared summaries,
@@ -147,9 +149,9 @@ Block labels and entry words bind only their body; record openings and local bin
 from their dependent body rather than from the record or bindee.
 A cyclic traversal exposes no usable variable summaries.
 The [structural validator](../../../../lang/stackir/src/low/check.rs) observes ownership
-and branch-join edges alongside these summaries, then checks block captures,
-continuation contexts, and root closure from the completed facts.
-This avoids rescanning each block body and continuation context.
+and branch-join edges alongside these summaries.
+It uses the completed facts to check that blocks, closed labels, and the root have no free variables,
+without rescanning their bodies.
 Malformed structure is rejected before dependent capture checks consume summaries.
 The temporary summaries are dropped before entry-contract and protocol validation.
 Validation still returns one error; broader diagnostic recovery remains

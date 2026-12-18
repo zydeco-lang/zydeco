@@ -41,8 +41,6 @@ pub enum SpsLowValidationError {
     ImplicitLabelCapture { label: DefId, captures: Vec<DefId> },
     #[error("SPSLow root still has free value variables: {variables:?}")]
     OpenRoot { variables: Vec<DefId> },
-    #[error("continuation {stack:?} has an invalid capture or entry context")]
-    ContinuationContext { stack: StackId },
     #[error(transparent)]
     EntryContract(#[from] super::contracts::EntryContractError),
     #[error(transparent)]
@@ -123,7 +121,6 @@ struct SpsLowValidator<'a> {
     scheme: SpsScheme,
     arena: &'a SpsLowInnerArena,
     error: Option<SpsLowValidationError>,
-    stacks: IdBitSet<StackId>,
     labels: IdBitSet<DefId>,
     blocks: Vec<ValueId>,
     /// Closed labels and their bodies, which must read no variable.
@@ -141,63 +138,6 @@ enum LabelScope {
     Block,
 }
 
-impl ContinuationEntry {
-    fn matches_package(
-        &self, arena: &SpsLowInnerArena, stack: StackId, variables: &Variables,
-    ) -> bool {
-        let Some(Stack::Ext(StackExt::ContinuationPackage(ContinuationPackage { code, residual }))) =
-            arena.stacks.get(stack)
-        else {
-            return false;
-        };
-        let Some(Value::Ext(ValueExt::Block(Block { label, entry, body }))) =
-            arena.values.get(code)
-        else {
-            return false;
-        };
-        let EntryParameters::Continuation { result, environment } = *entry else { return false };
-        if result != self.result || *body != self.body {
-            return false;
-        }
-        let Stack::Arg(Cons(value, ambient)) = arena.stacks[residual] else { return false };
-        if !matches!(arena.stacks[&ambient], Stack::Var(StackVar)) {
-            return false;
-        }
-        let single_value = [value];
-        let single_pattern = [environment];
-        let (values, patterns) = match (&arena.values[&value], &arena.vpats[&environment]) {
-            | (Value::Triv(_), ValuePattern::Triv(_)) => (&[][..], &[][..]),
-            | (Value::Var(_), ValuePattern::Var(_)) => (&single_value[..], &single_pattern[..]),
-            | (Value::VCons(values), ValuePattern::VCons(patterns)) if values.items.len() >= 2 => {
-                (values.items.as_slice(), patterns.items.as_slice())
-            }
-            | _ => return false,
-        };
-        if values.len() != self.captures.len() || patterns.len() != self.captures.len() {
-            return false;
-        }
-        if !values.iter().zip(patterns).zip(&self.captures).all(|((value, pattern), capture)| {
-            matches!(arena.values[value], Value::Var(source) if source == capture.source)
-                && matches!(arena.vpats[pattern], ValuePattern::Var(binding) if binding == capture.binding)
-        }) { return false; }
-        let mut bindings = IdBitSet::new();
-        for capture in &self.captures {
-            bindings.insert(capture.binding);
-        }
-        let free = variables
-            .free_variables(self.body.into())
-            .expect("validated continuation body")
-            .clone()
-            - variables
-                .bound_variables(self.result)
-                .expect("validated continuation result")
-                .clone();
-        bindings.len() == self.captures.len()
-            && !free.iter().any(|variable| variable == label)
-            && free.iter().all(|variable| bindings.contains(variable))
-    }
-}
-
 impl<'a> SpsLowValidator<'a> {
     fn validate(
         arena: &'a SpsLowInnerArena, root: CompuId, scheme: SpsScheme,
@@ -206,7 +146,6 @@ impl<'a> SpsLowValidator<'a> {
             scheme,
             arena,
             error: None,
-            stacks: IdBitSet::new(),
             labels: IdBitSet::new(),
             blocks: Vec::new(),
             closed_labels: Vec::new(),
@@ -243,12 +182,6 @@ impl<'a> SpsLowValidator<'a> {
                 return Err(SpsLowValidationError::ImplicitLabelCapture { label, captures });
             }
         }
-        for (stack, entry) in arena.continuations.iter() {
-            if !validator.stacks.contains(stack) || !entry.matches_package(arena, stack, &variables)
-            {
-                return Err(SpsLowValidationError::ContinuationContext { stack });
-            }
-        }
         Ok(variables)
     }
 
@@ -265,7 +198,6 @@ impl<'a> SpsLowValidator<'a> {
         }
         self.scopes.enter(node.id());
         match node {
-            | Node::Pattern(_, _) => {}
             | Node::Value(id, Value::Ext(ValueExt::Block(Block { label, .. }))) => {
                 if !self.labels.insert(*label) {
                     return Err(SpsLowValidationError::DuplicateBlockLabel { label: *label });
@@ -273,10 +205,7 @@ impl<'a> SpsLowValidator<'a> {
                 self.blocks.push(id);
                 self.scopes.push(node.id(), LabelScope::Block);
             }
-            | Node::Value(_, _) => {}
-            | Node::Stack(id, _) => {
-                self.stacks.insert(id);
-            }
+            | Node::Pattern(..) | Node::Value(..) | Node::Stack(..) => {}
             | Node::Computation(id, computation) => {
                 match computation {
                     | Computation::Ext(CompuExt::LetLabel(LetLabel {
@@ -805,59 +734,5 @@ mod tests {
         let root = labels.bind(LabelKind::Local, outer_body, inner);
         let label = labels.label;
         assert_eq!(labels.check(root), Err(SpsLowValidationError::DuplicateLabel { label }));
-    }
-
-    #[test]
-    fn single_capture_continuation_entries_require_direct_var_environments() {
-        let build_case = |boxed: bool| {
-            let mut arena = SpsLowArena::default();
-            let source = arena.admin.fresh_def();
-            let binding = arena.admin.fresh_def();
-            let label = arena.admin.fresh_def();
-            let result = Hole.build(&mut arena, None);
-            let read: ValueId = binding.build(&mut arena, None);
-            let body_ambient = StackVar.build(&mut arena, None);
-            let body_stack = Cons(read, body_ambient).build(&mut arena, None);
-            let body = SHole(body_stack).build(&mut arena, None);
-            let env_pat: VPatId = if boxed {
-                let item = binding.build(&mut arena, None);
-                VCons::new(vec![item]).build(&mut arena, None)
-            } else {
-                binding.build(&mut arena, None)
-            };
-            let entry = EntryParameters::Continuation { result, environment: env_pat };
-            let code = Block { label, entry, body }.build(&mut arena, None);
-            let env_val: ValueId = if boxed {
-                let item = source.build(&mut arena, None);
-                VCons::new(vec![item]).build(&mut arena, None)
-            } else {
-                source.build(&mut arena, None)
-            };
-            let ambient = StackVar.build(&mut arena, None);
-            let residual = Cons(env_val, ambient).build(&mut arena, None);
-            let package = ContinuationPackage { code, residual }.build(&mut arena, None);
-            arena.inner.continuations.insert_new(
-                package,
-                ContinuationEntry {
-                    result,
-                    body,
-                    captures: vec![CaptureBinding { source, binding }],
-                },
-            );
-            let tail = SHole(package).build(&mut arena, None);
-            let source_pat = source.build(&mut arena, None);
-            let unit = Triv.build(&mut arena, None);
-            let root = LetValue { binder: source_pat, bindee: unit, tail }.build(&mut arena, None);
-            (arena, root, package)
-        };
-
-        let (arena, root, _) = build_case(false);
-        assert!(SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).is_ok());
-
-        let (arena, root, package) = build_case(true);
-        assert_eq!(
-            SpsLowProgram::try_new(arena, root, SpsScheme::BranchJoin).unwrap_err(),
-            SpsLowValidationError::ContinuationContext { stack: package }
-        );
     }
 }

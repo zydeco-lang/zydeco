@@ -16,9 +16,6 @@ pub struct SpsLowInnerArena {
     pub case_protocols: SecondaryMap<CompuId, crate::protocol::StackProtocol>,
     /// The stack that each label's body expects, which every jump to the label supplies.
     pub label_protocols: SecondaryMap<DefId, crate::protocol::StackProtocol>,
-    /// Capture ownership before conversion erased it into products and code.
-    /// These references describe existing nodes; they do not add executable occurrences.
-    pub continuations: SecondaryMap<StackId, ContinuationEntry>,
     pub vpats: DenseArena<VPatId, ValuePattern>,
     pub values: DenseArena<ValueId, Value>,
     pub stacks: DenseArena<StackId, Stack>,

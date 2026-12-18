@@ -155,7 +155,7 @@ fn summaries_respect_block_entries_and_opening_scopes() {
 }
 
 #[test]
-fn entry_word_order_excludes_continuation_metadata_edges() {
+fn continuation_package_visits_entry_words_body_and_residual_in_order() {
     let mut arena = SpsLowArena::default();
     let label = arena.admin.fresh_def();
     let result = Hole.build(&mut arena, None);
@@ -168,10 +168,6 @@ fn entry_word_order_excludes_continuation_metadata_edges() {
     let ambient = StackVar.build(&mut arena, None);
     let residual = Cons(value, ambient).build(&mut arena, None);
     let package = ContinuationPackage { code, residual }.build(&mut arena, None);
-    arena
-        .inner
-        .continuations
-        .insert_new(package, ContinuationEntry { result, body, captures: vec![] });
     let (_, trace) = Fixture::analyze(&arena.inner, EntityId::Stack(package));
     let entries = trace
         .0

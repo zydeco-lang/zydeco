@@ -22,17 +22,17 @@ No new source lifetime guarantee or default frame representation is proposed her
 
 ## First milestone: same-activation native procedure entries
 
-Native continuation lowering can restore a retained caller activation instead of unpacking copied captures.
-Consequently, two portable blocks can execute in the same dynamic activation after native lowering.
-The proposed first optimization should recognize call sites already executing in the procedure's binding activation,
-then place its body in that owner and read captured definitions from their existing slots rather than push and pop them.
+The [native backend](../references/compiler/src/native-emission.md#activation-lifetime) passes continuation captures
+on the SPS stack.
+If a future backend restores a retained caller activation, two portable blocks could execute in that same activation.
+The proposed optimization would recognize calls that already run in the procedure's binding activation.
+The procedure body could then read its captures directly from that activation's slots.
 It should require no new runtime restoration operation.
 
 Preserve structured procedure provenance through closure conversion: the binding site,
 ordered captured definitions, their entry bindings, the original body boundary, and associated direct calls.
 This information should describe the executable SPSLow program, not introduce another executable copy of its body.
-Validate it against the actual capture pushes and entry preamble, following the existing treatment
-of [continuation provenance](../references/compiler/src/native-emission.md).
+Validate it against the actual capture pushes and entry parameters.
 Do not infer a source capture relation from generated names or from a coincidentally similar block layout.
 
 Native preparation must establish all of the following before replacing the closed entry:

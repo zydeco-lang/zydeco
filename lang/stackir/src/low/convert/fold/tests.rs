@@ -98,13 +98,16 @@ fn conversion_preserves_comparison_operands_successors_and_shared_stack() {
     let bindee = Kont { binder, body }.build(&mut arena, None);
     let root = Let { binder: StackVar, bindee, tail }.build(&mut arena, None);
     let output = Fixture::convert(&arena, root);
-    let low::Computation::LetStack(low::LetStack { tail, .. }) =
+    let low::Computation::LetStack(low::LetStack { bindee, tail, .. }) =
         output.arena().inner.compus[&output.root()]
     else {
         panic!("shared stack expected")
     };
     assert!(matches!(output.arena().inner.compus[&tail], low::Computation::Compare(_)));
-    assert_eq!(output.arena().inner.continuations.len(), 1);
+    assert!(matches!(
+        output.arena().inner.stacks[bindee],
+        low::Stack::Ext(low::StackExt::ContinuationPackage(_))
+    ));
 }
 
 #[test]

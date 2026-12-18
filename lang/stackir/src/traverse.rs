@@ -69,7 +69,7 @@ impl<P: Phase> Node<'_, P> {
     }
 
     /// Select one child in constant time, without retaining a node's child vector in a frame.
-    /// Provenance and continuation metadata describe syntax; they add no executable edges.
+    /// Provenance refers to existing syntax and adds no executable edges.
     pub fn child(self, position: usize) -> Option<(EntityId<P>, Edge<P>)> {
         use EntityId as E;
         let child = match self {
