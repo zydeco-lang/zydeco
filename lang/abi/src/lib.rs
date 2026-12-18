@@ -84,15 +84,6 @@ mod tests {
             let (abi_arity, abi_mode) = walk_classifier(&abi);
             assert_eq!(role.arity(), abi_arity, "arity mismatch for {role}");
             assert_eq!(role.call_mode(), abi_mode, "call_mode mismatch for {role}");
-
-            if role.may_allocate_gc() {
-                assert_eq!(
-                    role.spare_box(),
-                    None,
-                    "GC-allocating host op {role} cannot take a spare box"
-                );
-                assert!(role.arity() <= 5, "GC-allocating host op {role} exceeds 5 args");
-            }
         }
     }
 
@@ -116,15 +107,6 @@ mod tests {
             let (abi_arity, abi_mode) = walk_classifier(&abi);
             assert_eq!(op.arity(), abi_arity, "arity mismatch for {op}");
             assert_eq!(op.call_mode(), abi_mode, "call_mode mismatch for {op}");
-
-            if op.may_allocate_gc() {
-                assert_eq!(
-                    op.spare_box(),
-                    None,
-                    "GC-allocating intrinsic op {op} cannot take a spare box"
-                );
-                assert!(op.arity() <= 5, "GC-allocating intrinsic op {op} exceeds 5 args");
-            }
         }
 
         let all_roles: alloc::vec::Vec<_> = IntrinsicRole::all().collect();

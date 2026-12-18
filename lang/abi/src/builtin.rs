@@ -614,7 +614,6 @@ struct NamedBuiltinSpec {
     arity: usize,
     call_mode: HostCallMode,
     spare_box: Option<SpareBox>,
-    may_allocate_gc: bool,
 }
 
 type Atom = BuiltinValueAtom;
@@ -623,7 +622,7 @@ const INT: Atom = Atom::Integer(IntegerType::Int);
 macro_rules! define_builtins {
     (
         $(
-            ($variant:ident, $src:expr, $host:expr, $arity:expr, $mode:ident, $spare:expr, $gc:expr, $abi:expr)
+            ($variant:ident, $src:expr, $host:expr, $arity:expr, $mode:ident, $spare:expr, $abi:expr)
         ),* $(,)?
     ) => {
         /// Compiler-defined roles that may be assigned to host-provided value entries
@@ -644,7 +643,6 @@ macro_rules! define_builtins {
                     arity: $arity,
                     call_mode: HostCallMode::$mode,
                     spare_box: $spare,
-                    may_allocate_gc: $gc,
                 },
             )*
         ];
@@ -675,39 +673,39 @@ macro_rules! define_builtins {
 }
 
 define_builtins! {
-    (MemoryNull, "memory_null", "memory_null", 0, Returning, None, false, BuiltinOperationAbi::pure([], Atom::Addr)),
-    (MemoryCopy, "memory_copy", "memory_copy", 4, Control, None, false, BuiltinOperationAbi::memory_success([Atom::Addr, Atom::Addr, INT], None)),
-    (MemoryFill, "memory_fill", "memory_fill", 4, Control, None, false, BuiltinOperationAbi::memory_success([Atom::Addr, INT, Atom::Integer(IntegerType::UInt8)], None)),
-    (MemoryAllocate, "memory_allocate", "memory_allocate", 4, Control, None, false, BuiltinOperationAbi::memory_operation([INT, INT], Some(Atom::Addr))),
-    (MemoryFree, "memory_free", "memory_free", 5, Control, None, false, BuiltinOperationAbi::memory_operation([Atom::Addr, INT, INT], None)),
-    (MemoryRetain, "memory_retain", "memory_retain", 5, Control, None, false, BuiltinOperationAbi::memory_operation([Atom::Addr, INT, INT], None)),
-    (MemoryFromString, "memory_from_string", "memory_from_string", 3, Control, None, false, BuiltinOperationAbi::memory_operation([Atom::String], [Atom::Addr, INT])),
-    (MemoryToString, "memory_to_string", "memory_to_string", 4, Control, None, true, BuiltinOperationAbi::memory_operation([Atom::Addr, INT], Some(Atom::String))),
-    (MemoryOffset, "memory_offset", "memory_offset", 2, Returning, None, false, BuiltinOperationAbi::pure([Atom::Addr, INT], Atom::Addr)),
-    (MemoryLoadAddr, "memory_load_addr", "memory_load_addr", 2, Control, None, false, BuiltinOperationAbi::memory_success([Atom::Addr], Some(Atom::Addr))),
-    (MemoryStoreAddr, "memory_store_addr", "memory_store_addr", 3, Control, None, false, BuiltinOperationAbi::memory_success([Atom::Addr, Atom::Addr], None)),
-    (Stdin, "stdin", "stdin", 0, Returning, None, false, BuiltinOperationAbi::pure([], Atom::Reader)),
-    (Stdout, "stdout", "stdout", 0, Returning, None, false, BuiltinOperationAbi::pure([], Atom::Writer)),
-    (Stderr, "stderr", "stderr", 0, Returning, None, false, BuiltinOperationAbi::pure([], Atom::Writer)),
-    (IoRead, "io_read", "io_read", 4, Control, None, true, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Reader), BuiltinOperationAbi::atom(INT)], BuiltinOperationAbi::continuation_with([Atom::Addr, INT]))),
-    (IoReadLine, "io_read_line", "io_read_line", 4, Control, None, true, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(Atom::Reader), BuiltinOperationAbi::io_error_continuation(), BuiltinOperationAbi::os_continuation(), BuiltinOperationAbi::continuation_with([Atom::Addr, INT])])),
-    (IoReadAll, "io_read_all", "io_read_all", 3, Control, None, true, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Reader)], BuiltinOperationAbi::continuation_with([Atom::Addr, INT]))),
-    (IoWriteAll, "io_write_all", "io_write_all", 5, Control, None, true, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Writer), BuiltinOperationAbi::atom(Atom::Addr), BuiltinOperationAbi::atom(INT)], BuiltinOperationAbi::os_continuation())),
-    (IoFlush, "io_flush", "io_flush", 3, Control, None, true, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Writer)], BuiltinOperationAbi::os_continuation())),
-    (IoCloseReader, "io_close_reader", "io_close_reader", 3, Control, None, true, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Reader)], BuiltinOperationAbi::os_continuation())),
-    (IoCloseWriter, "io_close_writer", "io_close_writer", 3, Control, None, true, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Writer)], BuiltinOperationAbi::os_continuation())),
-    (FsOpenReader, "fs_open_reader", "fs_open_reader", 3, Control, None, true, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::String)], BuiltinOperationAbi::continuation(Atom::Reader))),
-    (FsCreateWriter, "fs_create_writer", "fs_create_writer", 3, Control, None, true, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::String)], BuiltinOperationAbi::continuation(Atom::Writer))),
-    (FsAppendWriter, "fs_append_writer", "fs_append_writer", 3, Control, None, true, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::String)], BuiltinOperationAbi::continuation(Atom::Writer))),
-    (WriteStr, "write_str", "write_str", 2, Control, None, false, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(Atom::String), BuiltinOperationAbi::os_continuation()])),
-    (WriteInt, "write_int", "write_int", 2, Control, None, false, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(INT), BuiltinOperationAbi::os_continuation()])),
-    (WriteLine, "write_line", "write_line", 2, Control, None, false, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(Atom::String), BuiltinOperationAbi::os_continuation()])),
-    (ReadLine, "read_line", "read_line", 1, Control, None, true, BuiltinOperationAbi::effect([BuiltinOperationAbi::continuation(Atom::String)])),
-    (ReadLineAsInt, "read_line_as_int", "read_line_as_int_branch", 2, Control, None, false, BuiltinOperationAbi::effect([BuiltinOperationAbi::os_continuation(), BuiltinOperationAbi::continuation(INT)])),
-    (ReadTillEof, "read_till_eof", "read_till_eof", 1, Control, None, true, BuiltinOperationAbi::effect([BuiltinOperationAbi::continuation(Atom::String)])),
-    (ArgAt, "arg_at", "arg_at", 3, Control, None, false, BuiltinOperationAbi::optional([INT], Atom::String)),
-    (RandomInt, "random_int", "random_int", 1, Control, None, false, BuiltinOperationAbi::effect([BuiltinOperationAbi::continuation(INT)])),
-    (Exit, "exit", "exit", 1, Control, None, false, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(INT)])),
+    (MemoryNull, "memory_null", "memory_null", 0, Returning, None, BuiltinOperationAbi::pure([], Atom::Addr)),
+    (MemoryCopy, "memory_copy", "memory_copy", 4, Control, None, BuiltinOperationAbi::memory_success([Atom::Addr, Atom::Addr, INT], None)),
+    (MemoryFill, "memory_fill", "memory_fill", 4, Control, None, BuiltinOperationAbi::memory_success([Atom::Addr, INT, Atom::Integer(IntegerType::UInt8)], None)),
+    (MemoryAllocate, "memory_allocate", "memory_allocate", 4, Control, None, BuiltinOperationAbi::memory_operation([INT, INT], Some(Atom::Addr))),
+    (MemoryFree, "memory_free", "memory_free", 5, Control, None, BuiltinOperationAbi::memory_operation([Atom::Addr, INT, INT], None)),
+    (MemoryRetain, "memory_retain", "memory_retain", 5, Control, None, BuiltinOperationAbi::memory_operation([Atom::Addr, INT, INT], None)),
+    (MemoryFromString, "memory_from_string", "memory_from_string", 3, Control, None, BuiltinOperationAbi::memory_operation([Atom::String], [Atom::Addr, INT])),
+    (MemoryToString, "memory_to_string", "memory_to_string", 4, Control, None, BuiltinOperationAbi::memory_operation([Atom::Addr, INT], Some(Atom::String))),
+    (MemoryOffset, "memory_offset", "memory_offset", 2, Returning, None, BuiltinOperationAbi::pure([Atom::Addr, INT], Atom::Addr)),
+    (MemoryLoadAddr, "memory_load_addr", "memory_load_addr", 2, Control, None, BuiltinOperationAbi::memory_success([Atom::Addr], Some(Atom::Addr))),
+    (MemoryStoreAddr, "memory_store_addr", "memory_store_addr", 3, Control, None, BuiltinOperationAbi::memory_success([Atom::Addr, Atom::Addr], None)),
+    (Stdin, "stdin", "stdin", 0, Returning, None, BuiltinOperationAbi::pure([], Atom::Reader)),
+    (Stdout, "stdout", "stdout", 0, Returning, None, BuiltinOperationAbi::pure([], Atom::Writer)),
+    (Stderr, "stderr", "stderr", 0, Returning, None, BuiltinOperationAbi::pure([], Atom::Writer)),
+    (IoRead, "io_read", "io_read", 4, Control, None, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Reader), BuiltinOperationAbi::atom(INT)], BuiltinOperationAbi::continuation_with([Atom::Addr, INT]))),
+    (IoReadLine, "io_read_line", "io_read_line", 4, Control, None, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(Atom::Reader), BuiltinOperationAbi::io_error_continuation(), BuiltinOperationAbi::os_continuation(), BuiltinOperationAbi::continuation_with([Atom::Addr, INT])])),
+    (IoReadAll, "io_read_all", "io_read_all", 3, Control, None, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Reader)], BuiltinOperationAbi::continuation_with([Atom::Addr, INT]))),
+    (IoWriteAll, "io_write_all", "io_write_all", 5, Control, None, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Writer), BuiltinOperationAbi::atom(Atom::Addr), BuiltinOperationAbi::atom(INT)], BuiltinOperationAbi::os_continuation())),
+    (IoFlush, "io_flush", "io_flush", 3, Control, None, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Writer)], BuiltinOperationAbi::os_continuation())),
+    (IoCloseReader, "io_close_reader", "io_close_reader", 3, Control, None, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Reader)], BuiltinOperationAbi::os_continuation())),
+    (IoCloseWriter, "io_close_writer", "io_close_writer", 3, Control, None, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::Writer)], BuiltinOperationAbi::os_continuation())),
+    (FsOpenReader, "fs_open_reader", "fs_open_reader", 3, Control, None, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::String)], BuiltinOperationAbi::continuation(Atom::Reader))),
+    (FsCreateWriter, "fs_create_writer", "fs_create_writer", 3, Control, None, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::String)], BuiltinOperationAbi::continuation(Atom::Writer))),
+    (FsAppendWriter, "fs_append_writer", "fs_append_writer", 3, Control, None, BuiltinOperationAbi::io_effect([BuiltinOperationAbi::atom(Atom::String)], BuiltinOperationAbi::continuation(Atom::Writer))),
+    (WriteStr, "write_str", "write_str", 2, Control, None, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(Atom::String), BuiltinOperationAbi::os_continuation()])),
+    (WriteInt, "write_int", "write_int", 2, Control, None, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(INT), BuiltinOperationAbi::os_continuation()])),
+    (WriteLine, "write_line", "write_line", 2, Control, None, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(Atom::String), BuiltinOperationAbi::os_continuation()])),
+    (ReadLine, "read_line", "read_line", 1, Control, None, BuiltinOperationAbi::effect([BuiltinOperationAbi::continuation(Atom::String)])),
+    (ReadLineAsInt, "read_line_as_int", "read_line_as_int_branch", 2, Control, None, BuiltinOperationAbi::effect([BuiltinOperationAbi::os_continuation(), BuiltinOperationAbi::continuation(INT)])),
+    (ReadTillEof, "read_till_eof", "read_till_eof", 1, Control, None, BuiltinOperationAbi::effect([BuiltinOperationAbi::continuation(Atom::String)])),
+    (ArgAt, "arg_at", "arg_at", 3, Control, None, BuiltinOperationAbi::optional([INT], Atom::String)),
+    (RandomInt, "random_int", "random_int", 1, Control, None, BuiltinOperationAbi::effect([BuiltinOperationAbi::continuation(INT)])),
+    (Exit, "exit", "exit", 1, Control, None, BuiltinOperationAbi::effect([BuiltinOperationAbi::atom(INT)])),
 }
 
 impl BuiltinValueRole {
@@ -797,14 +795,6 @@ impl BuiltinValueRole {
         match self {
             | Self::Integer(..) | Self::Float(..) => None,
             | role => role.named_spec().spare_box,
-        }
-    }
-
-    /// Whether executing this host operation can allocate a managed GC object (e.g. a `String`).
-    pub const fn may_allocate_gc(self) -> bool {
-        match self {
-            | Self::Integer(..) | Self::Float(..) => false,
-            | role => role.named_spec().may_allocate_gc,
         }
     }
 }
@@ -996,13 +986,12 @@ struct NamedIntrinsicSpec {
     arity: usize,
     call_mode: HostCallMode,
     spare_box: Option<SpareBox>,
-    may_allocate_gc: bool,
 }
 
 macro_rules! define_intrinsic_ops {
     (
         $(
-            ($variant:ident, $src:expr, $host:expr, $arity:expr, $mode:ident, $spare:expr, $gc:expr, $abi:expr)
+            ($variant:ident, $src:expr, $host:expr, $arity:expr, $mode:ident, $spare:expr, $abi:expr)
         ),* $(,)?
     ) => {
         /// Pure primitive thunk operations exposed via canonical `@(intrinsic(...))` forms.
@@ -1022,7 +1011,6 @@ macro_rules! define_intrinsic_ops {
                     arity: $arity,
                     call_mode: HostCallMode::$mode,
                     spare_box: $spare,
-                    may_allocate_gc: $gc,
                 },
             )*
         ];
@@ -1053,21 +1041,21 @@ macro_rules! define_intrinsic_ops {
 }
 
 define_intrinsic_ops! {
-    (Int64FromInt, "int64/from_int", "int64_from_int", 1, Returning, Some(SpareBox::Opaque), false, BuiltinOperationAbi::pure([INT], Atom::Integer(IntegerType::Int64))),
-    (Int64ToInt, "int64/to_int", "int64_to_int_branch", 3, Control, None, false, BuiltinOperationAbi::optional([Atom::Integer(IntegerType::Int64)], INT)),
-    (UInt64FromUInt, "uint64/from_uint", "uint64_from_uint", 1, Returning, Some(SpareBox::Opaque), false, BuiltinOperationAbi::pure([Atom::Integer(IntegerType::UInt)], Atom::Integer(IntegerType::UInt64))),
-    (UInt64ToUInt, "uint64/to_uint", "uint64_to_uint_branch", 3, Control, None, false, BuiltinOperationAbi::optional([Atom::Integer(IntegerType::UInt64)], Atom::Integer(IntegerType::UInt))),
-    (CharToString, "char/to_string", "char_to_str", 1, Returning, None, true, BuiltinOperationAbi::pure([Atom::Char], Atom::String)),
-    (CharCodepoint, "char/codepoint", "char_codepoint", 1, Returning, None, false, BuiltinOperationAbi::pure([Atom::Char], INT)),
-    (CharFromCodepoint, "char/from_codepoint", "char_from_codepoint_branch", 3, Control, None, false, BuiltinOperationAbi::optional([INT], Atom::Char)),
-    (StringLength, "string/length", "str_scalar_length", 1, Returning, None, false, BuiltinOperationAbi::pure([Atom::String], INT)),
-    (StringByteLength, "string/byte_length", "str_byte_length", 1, Returning, None, false, BuiltinOperationAbi::pure([Atom::String], INT)),
-    (StringAppend, "string/append", "str_append", 2, Returning, None, true, BuiltinOperationAbi::pure([Atom::String, Atom::String], Atom::String)),
-    (StringSplitOnce, "string/split_once", "str_split_once_branch", 4, Control, None, true, BuiltinOperationAbi::optional_pair([Atom::String, Atom::Char])),
-    (StringSplitAt, "string/split_at", "str_split_at_branch", 4, Control, None, true, BuiltinOperationAbi::optional_pair([Atom::String, INT])),
-    (StringEq, "string/eq", "str_eq_branch", 4, Control, None, false, BuiltinOperationAbi::branch([Atom::String, Atom::String])),
-    (StringGet, "string/get", "str_get_branch", 4, Control, None, false, BuiltinOperationAbi::optional([Atom::String, INT], Atom::Char)),
-    (StringParseInt, "string/parse_int", "str_parse_int_branch", 3, Control, None, false, BuiltinOperationAbi::optional([Atom::String], INT)),
+    (Int64FromInt, "int64/from_int", "int64_from_int", 1, Returning, Some(SpareBox::Opaque), BuiltinOperationAbi::pure([INT], Atom::Integer(IntegerType::Int64))),
+    (Int64ToInt, "int64/to_int", "int64_to_int_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::Integer(IntegerType::Int64)], INT)),
+    (UInt64FromUInt, "uint64/from_uint", "uint64_from_uint", 1, Returning, Some(SpareBox::Opaque), BuiltinOperationAbi::pure([Atom::Integer(IntegerType::UInt)], Atom::Integer(IntegerType::UInt64))),
+    (UInt64ToUInt, "uint64/to_uint", "uint64_to_uint_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::Integer(IntegerType::UInt64)], Atom::Integer(IntegerType::UInt))),
+    (CharToString, "char/to_string", "char_to_str", 1, Returning, None, BuiltinOperationAbi::pure([Atom::Char], Atom::String)),
+    (CharCodepoint, "char/codepoint", "char_codepoint", 1, Returning, None, BuiltinOperationAbi::pure([Atom::Char], INT)),
+    (CharFromCodepoint, "char/from_codepoint", "char_from_codepoint_branch", 3, Control, None, BuiltinOperationAbi::optional([INT], Atom::Char)),
+    (StringLength, "string/length", "str_scalar_length", 1, Returning, None, BuiltinOperationAbi::pure([Atom::String], INT)),
+    (StringByteLength, "string/byte_length", "str_byte_length", 1, Returning, None, BuiltinOperationAbi::pure([Atom::String], INT)),
+    (StringAppend, "string/append", "str_append", 2, Returning, None, BuiltinOperationAbi::pure([Atom::String, Atom::String], Atom::String)),
+    (StringSplitOnce, "string/split_once", "str_split_once_branch", 4, Control, None, BuiltinOperationAbi::optional_pair([Atom::String, Atom::Char])),
+    (StringSplitAt, "string/split_at", "str_split_at_branch", 4, Control, None, BuiltinOperationAbi::optional_pair([Atom::String, INT])),
+    (StringEq, "string/eq", "str_eq_branch", 4, Control, None, BuiltinOperationAbi::branch([Atom::String, Atom::String])),
+    (StringGet, "string/get", "str_get_branch", 4, Control, None, BuiltinOperationAbi::optional([Atom::String, INT], Atom::Char)),
+    (StringParseInt, "string/parse_int", "str_parse_int_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::String], INT)),
 }
 
 impl IntrinsicOp {
@@ -1177,14 +1165,6 @@ impl IntrinsicOp {
             | op => op.named_spec().spare_box,
         }
     }
-
-    pub const fn may_allocate_gc(self) -> bool {
-        match self {
-            | Self::Integer(_, operation) => matches!(operation, IntegerIntrinsicOp::ToString),
-            | Self::Float(_, operation) => matches!(operation, FloatIntrinsicOp::ToString),
-            | op => op.named_spec().may_allocate_gc,
-        }
-    }
 }
 
 impl Display for IntrinsicOp {
@@ -1274,13 +1254,6 @@ impl HostOp {
         match self {
             | Self::Intrinsic(op) => op.spare_box(),
             | Self::Builtin(role) => role.spare_box(),
-        }
-    }
-
-    pub const fn may_allocate_gc(self) -> bool {
-        match self {
-            | Self::Intrinsic(op) => op.may_allocate_gc(),
-            | Self::Builtin(role) => role.may_allocate_gc(),
         }
     }
 }

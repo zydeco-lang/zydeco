@@ -196,14 +196,6 @@ After a judgment failure the query preserves static facts, while `run_source` re
   or consolidating their orchestration with the query.
   Retain the rejected outcome and its facts.
 
-## Unused ZASM-era ABI helper
-
-Observed at `52633062` on 2026-12-18. `may_allocate_gc` on `BuiltinValueRole`, `IntrinsicOp`,
-and `HostOp` ([`lang/abi/src/builtin.rs`](../../lang/abi/src/builtin.rs)) is a leftover
-from the retired ZASM five-argument GC host ABI and is read only in `lang/abi/src/lib.rs` tests.
-
-- [ ] Confirm no planned consumer needs `may_allocate_gc`, then remove the dead code.
-
 ## In-place High-SPS passes leave dead arena nodes counted by `normalize`
 
 Observed at `52633062` on 2026-12-18.
