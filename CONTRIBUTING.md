@@ -62,6 +62,14 @@ cargo test-doc-all --release
 the [CI workflow](.github/workflows/rust.yml) records tool setup and checks.
 [AGENTS.local.md](AGENTS.local.md#validation-and-formatting) governs test selection for automated work.
 
+To reproduce the [installation check](.github/scripts/check-installed.py) on Ubuntu,
+run `python3 .github/scripts/check-installed.py`.
+It installs the CLI and TUI from a temporary copy of `HEAD` and builds the test executables
+in the same Cargo target directory using the development profile.
+After moving the copy away, it runs the quick start without a project, checks named packages,
+and runs a standard library test with the installed CLI.
+It also runs the headless TUI suite and selected session and CLI regressions.
+
 ### Iterate with Resumable Tests
 
 `cargo test-all` always runs every test.

@@ -64,6 +64,11 @@ jobs:
       run: |
         git add --intent-to-add --ignore-removal cli/completions
         git diff --exit-code -- cli/completions
+    - name: Check installed CLI and TUI without their build checkout
+      timeout-minutes: 15
+      env:
+        CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      run: python3 .github/scripts/check-installed.py
 
   tree-sitter:
 
