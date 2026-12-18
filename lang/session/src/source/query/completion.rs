@@ -7,11 +7,7 @@ use crate::source::{
     unit::{UnitSpec, check_unit_internal, unit_interface, unit_spec_from_graph},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::{
-    ops::Range,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{ops::Range, path::Path, sync::Arc};
 use thiserror::Error;
 use zydeco_foundation::{
     arena::ArenaAccess,
@@ -234,8 +230,6 @@ fn complete_source(
     })))
 }
 
-type CompletionUnitKey = (PathBuf, Option<usize>);
-
 enum DepProduct<'db> {
     Cached { spec: UnitSpec<'db>, interface: UnitInterface, monadic_body: Option<Arc<UnitBody>> },
     Transient(CheckedUnitOutput),
@@ -260,24 +254,14 @@ impl DepProduct<'_> {
     }
 }
 
-fn completion_unit_key(graph: &SourceGraph, source: SourceId) -> CompletionUnitKey {
-    let file = &graph.sources[&source];
-    let site = (file.root != file.template.unit.root).then(|| {
-        file.template
-            .package_sites
-            .iter()
-            .position(|site| site.term == file.root)
-            .expect("package root matches a parsed package site")
-    });
-    (file.template.path.clone(), site)
-}
-
+// Graph merging already separates copies with different resolved dependencies.
+// Keep the traversal order of strict UnitSpec dependencies for interface relocation.
 fn collect_postorder_deps(graph: &SourceGraph, root: SourceId) -> Vec<SourceId> {
     fn visit(
-        graph: &SourceGraph, source: SourceId, seen: &mut FxHashSet<CompletionUnitKey>,
+        graph: &SourceGraph, source: SourceId, seen: &mut FxHashSet<SourceId>,
         out: &mut Vec<SourceId>,
     ) {
-        if !seen.insert(completion_unit_key(graph, source)) {
+        if !seen.insert(source) {
             return;
         }
         let file = &graph.sources[&source];
@@ -303,7 +287,7 @@ fn collect_postorder_deps(graph: &SourceGraph, root: SourceId) -> Vec<SourceId> 
 
 fn boundary_deps_for_unit(
     graph: &SourceGraph, source: SourceId, resolved: &ResolvedUnitOut,
-    index: &FxHashMap<CompletionUnitKey, usize>,
+    index: &FxHashMap<SourceId, usize>,
 ) -> (Vec<(su::TermId, usize)>, Option<usize>) {
     let file = &graph.sources[&source];
     let import_map: FxHashMap<t::TermId, SourceId> = file
@@ -317,15 +301,12 @@ fn boundary_deps_for_unit(
     let mut boundary_deps: Vec<(su::TermId, usize)> = resolved
         .imports
         .iter()
-        .map(|&(t_term, boundary)| {
-            let dep = import_map[&t_term];
-            (boundary, index[&completion_unit_key(graph, dep)])
-        })
+        .map(|&(term, boundary)| (boundary, index[&import_map[&term]]))
         .collect();
     if let (Some(pre_boundary), Some(pre_source)) = (resolved.prelude_boundary, file.prelude) {
-        boundary_deps.push((pre_boundary, index[&completion_unit_key(graph, pre_source)]));
+        boundary_deps.push((pre_boundary, index[&pre_source]));
     }
-    let signature_dep = file.signature.map(|sig| index[&completion_unit_key(graph, sig)]);
+    let signature_dep = file.signature.map(|sig| index[&sig]);
     (boundary_deps, signature_dep)
 }
 
@@ -346,16 +327,16 @@ fn transient_check_dep<'db>(
         return DepProduct::Failed(UnitInterface::unresolved());
     };
     let own_deps = &dep_mappings[idx];
-    let own_index: FxHashMap<usize, usize> =
-        own_deps.iter().enumerate().map(|(local_i, &global_i)| (global_i, local_i)).collect();
-    let local_key_index: FxHashMap<CompletionUnitKey, usize> = own_deps
+    let local_index: FxHashMap<SourceId, usize> = own_deps
         .iter()
         .enumerate()
-        .map(|(local_i, &global_i)| (completion_unit_key(graph, dep_sources[global_i]), local_i))
+        .map(|(local_i, &global_i)| (dep_sources[global_i], local_i))
         .collect();
     let local_mappings: Vec<Vec<usize>> = own_deps
         .iter()
-        .map(|&global_i| dep_mappings[global_i].iter().map(|g| own_index[g]).collect())
+        .map(|&global_i| {
+            dep_mappings[global_i].iter().map(|&g| local_index[&dep_sources[g]]).collect()
+        })
         .collect();
     let extra_bodies: Vec<Option<Arc<UnitBody>>> = if dep_resolved.has_monadic {
         own_deps
@@ -387,7 +368,7 @@ fn transient_check_dep<'db>(
         })
         .collect();
     let (boundary_deps, signature_dep) =
-        boundary_deps_for_unit(graph, dep_source, &dep_resolved, &local_key_index);
+        boundary_deps_for_unit(graph, dep_source, &dep_resolved, &local_index);
     let dep_spans = Arc::new((*dep_file.spans).clone());
     let dep_scoped = Arc::new(dep_resolved.arena.into_inner());
     let checked = check_unit(
@@ -411,17 +392,14 @@ fn run_completion_check<'db>(
 ) -> CompletionSemantics {
     let root_path = &graph.sources[&graph.root].template.path;
     let dep_sources = collect_postorder_deps(graph, graph.root);
-    let global_index: FxHashMap<CompletionUnitKey, usize> = dep_sources
-        .iter()
-        .enumerate()
-        .map(|(idx, &src)| (completion_unit_key(graph, src), idx))
-        .collect();
+    let global_index: FxHashMap<SourceId, usize> =
+        dep_sources.iter().enumerate().map(|(idx, &source)| (source, idx)).collect();
     let dep_mappings: Vec<Vec<usize>> = dep_sources
         .iter()
         .map(|&src| {
             collect_postorder_deps(graph, src)
                 .into_iter()
-                .map(|child| global_index[&completion_unit_key(graph, child)])
+                .map(|child| global_index[&child])
                 .collect()
         })
         .collect();
@@ -430,8 +408,10 @@ fn run_completion_check<'db>(
     let mut products: Vec<DepProduct<'db>> = Vec::with_capacity(dep_sources.len());
     for (idx, &dep_source) in dep_sources.iter().enumerate() {
         let dep_file = &graph.sources[&dep_source];
-        let direct_children_touch_root = dep_mappings[idx].iter().any(|&c| touches_root[c]);
-        let is_transient = dep_file.template.path == *root_path || direct_children_touch_root;
+        // Every package in the edited file shares its recovered syntax. Keep
+        // those copies and anything depending on them out of the strict cache.
+        let is_transient = dep_file.template.path == *root_path
+            || dep_mappings[idx].iter().any(|&child| touches_root[child]);
         touches_root[idx] = is_transient;
 
         if !is_transient {

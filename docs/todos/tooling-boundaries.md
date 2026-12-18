@@ -25,37 +25,6 @@ Keep checkout-relative resolution working for development.
 - [ ] Choose the installed-layout source: a data directory or configuration, or a complete embedded standard library.
 - [ ] Route the prelude root and any affected test fixtures through the chosen resolution, retaining checkout behavior.
 
-## Completion across package contexts
-
-[Package resolution](../references/language/src/sources/packages.md#copy-resolve-merge-analyze) distinguishes copies
-with different resolved dependencies.
-[Completion](../references/compiler/src/tooling/interactive-and-docs.md#completion) must preserve this distinction
-when using classifier evidence to filter candidates.
-
-On 2026-12-18, a variation
-of the [shared-source test](../../lang/session/src/source/package/tests.rs) exposed an order-dependent result.
-Put `let value = @(import(data)) in value` in `copy.zy` and place the cursor immediately
-after the final `_` in this root.
-
-```zydeco
-let ((_, left), (_, right)) = (
-  @[package(library, name(a))] (@[package(library, name(data))] 41, @(import("copy.zy"))),
-  @[package(library, name(b))] (@[package(library, name(data))] "text", @(import("copy.zy")))
-) in (_ : Int)
-```
-
-Strict checking accepts only `left` for `Int` and only `right` for `String`.
-Among these two names, completion offered both for `Int` and neither for `String`.
-Reversing the packages and their corresponding binders reversed the error.
-Using two files with identical contents produced the correct candidates in all four cases.
-
-[Completion](../../lang/session/src/source/query/completion.rs) deduplicates by physical path and declaration site.
-[Strict unit selection](../../lang/session/src/source/unit.rs) includes the resolved dependencies.
-
-- [ ] Use the graph's merged source identity when selecting completion dependencies.
-  Keep the recovered root private.
-  Test both annotations, both orders, and the two-file control against insertion followed by strict checking.
-
 ## Target-specific benchmark counts
 
 [Policy selection](../references/compiler/src/representation-and-scalar-regions.md#policy-selection)

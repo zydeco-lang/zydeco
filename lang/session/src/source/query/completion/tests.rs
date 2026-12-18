@@ -74,6 +74,45 @@ impl Fixture {
             .find_map(|(definition, found)| (found.as_str() == name).then_some(*definition))?;
         Some(semantics.compatibility(definition))
     }
+
+    fn assert_insertions(&mut self, completion: &CompletionAnalysis, cases: [(&str, bool); 2]) {
+        for (candidate, accepted) in cases {
+            let mut source = completion.source.clone();
+            source.replace_range(completion.replacement.clone(), candidate);
+            self.session.set_overlay(&self.path, source).unwrap();
+            let analysis = self.session.analyze(&self.path).unwrap();
+            assert_eq!(analysis.outcome().root().is_some(), accepted, "{candidate}");
+            if !accepted {
+                assert!(analysis.outcome().diagnostics().unwrap().iter().any(|diagnostic| {
+                    diagnostic.code == zydeco_statics::TyckDiagnosticCode::TypeMismatch
+                }));
+            }
+        }
+    }
+
+    fn check_package_copies(bind: impl Fn(&str, &str) -> String) {
+        const COPY: &str = "let value = @(import(data)) in value";
+        let a = r#"@[package(library, name(a))] (@[package(library, name(data))] 41, @(import("copy.zy")))"#;
+        // Two files with identical text provide a control for the shared path.
+        for file in ["other.zy", "copy.zy"] {
+            let b = format!(
+                r#"@[package(library, name(b))] (@[package(library, name(data))] "text", @(import("{file}")))"#
+            );
+            let bindings = bind(a, &b);
+            for (ty, matching, other) in [("Int", "left", "right"), ("String", "right", "left")] {
+                let source = format!("{bindings} in (_¦ : {ty})");
+                let mut fixture = Self::new(&source)
+                    .with_dependency("copy.zy", COPY)
+                    .with_dependency("other.zy", COPY);
+                let completion = fixture.completion();
+                assert!(Arc::ptr_eq(&completion, &fixture.completion()));
+                assert_eq!(fixture.local_names(), [matching], "{source}");
+                assert_eq!(fixture.compatibility(matching), Some(AnnotationCompatibility::Equal));
+                assert_eq!(fixture.compatibility(other), Some(AnnotationCompatibility::Mismatch));
+                fixture.assert_insertions(&completion, [(matching, true), (other, false)]);
+            }
+        }
+    }
 }
 
 #[test]
@@ -235,18 +274,7 @@ fn rigid_candidate_evidence_agrees_with_checking_the_inserted_name() {
         Fixture::new("let matching = 1 in let other = 'x' in (_¦ : @[intrinsic(int)] _)");
     let completion = fixture.completion();
     assert_eq!(fixture.local_names(), ["matching"]);
-    for (candidate, accepted) in [("matching", true), ("other", false)] {
-        let mut source = completion.source.clone();
-        source.replace_range(completion.replacement.clone(), candidate);
-        fixture.session.set_overlay(&fixture.path, source).unwrap();
-        let analysis = fixture.session.analyze(&fixture.path).unwrap();
-        assert_eq!(analysis.outcome().root().is_some(), accepted);
-        if !accepted {
-            assert!(analysis.outcome().diagnostics().unwrap().iter().any(|diagnostic| {
-                diagnostic.code == zydeco_statics::TyckDiagnosticCode::TypeMismatch
-            }));
-        }
-    }
+    fixture.assert_insertions(&completion, [("matching", true), ("other", false)]);
 }
 
 #[test]
@@ -312,6 +340,16 @@ fn a_companion_signature_supplies_the_root_expectation() {
     assert_eq!(fixture.local_names(), ["matching"]);
     assert_eq!(fixture.compatibility("matching"), Some(AnnotationCompatibility::Equal));
     assert_eq!(fixture.compatibility("other"), Some(AnnotationCompatibility::Mismatch));
+}
+
+#[test]
+fn package_copy_completion_checks_integer_package_first() {
+    Fixture::check_package_copies(|a, b| format!("let ((_, left), (_, right)) = ({a}, {b})"));
+}
+
+#[test]
+fn package_copy_completion_checks_string_package_first() {
+    Fixture::check_package_copies(|a, b| format!("let ((_, right), (_, left)) = ({b}, {a})"));
 }
 
 #[test]
@@ -445,21 +483,40 @@ fn current_overlay_and_dependency_changes_invalidate_completion_results() {
 #[test]
 fn completion_uses_the_selected_project_and_package_context() {
     use crate::source::{PackageContext, Project};
-    let fixture = Fixture::new("let value = @(import(data)) in val¦")
+    let mut fixture = Fixture::new("let value = @(import(data)) in val¦")
         .with_dependency("packages.zy", "@[package(library, name(std/data))] 42");
     let mut project = Project::new(vec![fixture.directory.path().join("packages.zy")]);
     let root = PackageContext::at_root(project.root);
     project.entry_context = Some(root.with_package(root.resolve(&"std".parse().unwrap()).unwrap()));
-    let completion = fixture
-        .session
-        .complete_in(&fixture.path, fixture.offset, Arc::new(project))
-        .unwrap()
-        .unwrap();
+    let project = Arc::new(project);
+    let complete = |fixture: &Fixture| {
+        fixture
+            .session
+            .complete_in(&fixture.path, fixture.offset, project.clone())
+            .unwrap()
+            .unwrap()
+    };
+    let completion = complete(&fixture);
     assert_eq!(
         completion.candidates.iter().map(|candidate| candidate.name.as_str()).collect::<Vec<_>>(),
         ["value"]
     );
     assert!(completion.semantics.is_some());
+    assert!(fixture.session.query_counters().snapshot().check_unit > 0);
+    fixture.session.query_counters().reset();
+    assert!(Arc::ptr_eq(&completion, &complete(&fixture)));
+
+    // Rebuild the edited root, but keep the resolved package dependency.
+    fixture.edit("let value = @(import(data)) in (val¦ : Int)");
+    let edited = complete(&fixture);
+    assert!(!Arc::ptr_eq(&completion, &edited));
+    assert_eq!(edited.candidates[0].name.as_str(), "value");
+    let semantics = edited.semantics.as_ref().unwrap();
+    assert_eq!(
+        semantics.compatibility(edited.candidates[0].definition),
+        AnnotationCompatibility::Equal
+    );
+    assert_eq!(fixture.session.query_counters().snapshot().check_unit, 0);
     assert!(fixture.session.complete(&fixture.path, fixture.offset).is_err());
 }
 

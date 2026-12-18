@@ -4,8 +4,14 @@
 
 [Completion queries](../../../../../lang/session/src/source/query/completion.rs) track the exact cursor hole
 through recovery, resolution, and checking.
-The session recovers only the current root; imports and companions remain strict.
-Assembly remaps the exact cursor node into merged syntax, and desugaring provenance connects it to resolution.
+The session recovers the edited file and loads dependencies through ordinary source resolution.
+After [package resolution](../../../language/src/sources/packages.md#copy-resolve-merge-analyze),
+completion maps each import to its merged `SourceId`.
+Two copies of one file can resolve the same import to different providers and therefore have different classifiers.
+Equivalent copies share a node.
+Units that use recovered syntax, directly or through a dependency, are checked privately for this request.
+Other units reuse their strict interfaces.
+The resolver follows the cursor hole through desugaring in the recovered root.
 A resolver `ScopeSnapshot` enumerates names through ordinary lookup, preserving shadowing and binder introduction depth.
 General names require the original parser expectations to admit a term hole;
 a recovered hole in a field-name position is insufficient.
