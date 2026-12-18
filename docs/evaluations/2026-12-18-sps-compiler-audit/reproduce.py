@@ -66,7 +66,7 @@ def probes(rows):
     rows.writerow(["source", "fragment", "passes", "closures", "konts", "opens", "writes",
                    "interpreter", "native", "wasm", "native_bytes", "collections", "agreement"])
     for name in ("via-cbv", "applied-match", "nested-return"):
-        source = HERE / f"{name}.zy"
+        source = Path("lib/tests/core/nested-return.zy") if name == "nested-return" else HERE / f"{name}.zy"
         oracle = [run(CLI, "run", source, "--", *args) for args in ARGUMENTS]
         plans = EXIT_PLANS if name == "nested-return" else ("none", "normalize", PAIR, "default")
         for fragment in ("br", "dup", "full"):

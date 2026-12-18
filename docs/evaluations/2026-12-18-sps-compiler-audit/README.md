@@ -117,7 +117,8 @@ under `br` with `normalize`.
 
 ## A return that misses its caller
 
-In [nested-return](nested-return.zy), `loop +Use()` calls `helper`, ignores its result and returns `1`.
+In [nested-return](../../../lib/tests/core/nested-return.zy), `loop +Use()` calls `helper`,
+ignores its result and returns `1`.
 Its caller ignores that result and returns `2`.
 Supplying an argument bypasses the loop and returns `4`.
 Both targets exited successfully and passed `--verify-passes` in every row.
@@ -196,7 +197,7 @@ python3 "$study/reproduce.py" passes
 python3 "$study/reproduce.py" probes
 target/debug/zydeco build "$study/via-cbv.zy" -t zir --sps-passes normalize --dump-passes --verify-passes
 target/debug/zydeco build "$study/applied-match.zy" -t zir --sps-passes normalize --dump-passes --verify-passes
-target/debug/zydeco build "$study/nested-return.zy" -t zir --sps-passes default --dump-passes --verify-passes
+target/debug/zydeco build lib/tests/core/nested-return.zy -t zir --sps-passes default --dump-passes --verify-passes
 target/debug/zydeco build "$study/capture.zy" -t zir --sps-passes localize --dump-passes --verify-passes
 ```
 

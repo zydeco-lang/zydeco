@@ -1,4 +1,4 @@
-param (/args; /stdio; /process) : @(import("../../../lib/std/builtin.zy")) in
+param (/args; /stdio; /process) : @(import("../../std/builtin.zy")) in
 begin
   def Flag : VType =
     data

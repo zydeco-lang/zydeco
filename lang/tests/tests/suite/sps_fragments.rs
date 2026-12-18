@@ -73,6 +73,30 @@ fragments_agree! {
 }
 
 #[test]
+fn contify_preserves_the_caller_after_a_nested_return() {
+    use SpsPass::{Contify, Localize, Normalize, Specialize};
+
+    // The helper returns to the loop (1), then the loop returns to its caller (2).
+    // An argument bypasses the loop and keeps the helper shared between the two paths.
+    let plans = [
+        SpsPlan::Custom(vec![Normalize, Localize, Specialize]),
+        SpsPlan::Custom(vec![Normalize, Localize, Specialize, Contify]),
+        SpsPlan::Default,
+    ];
+    for &fragment in SpsFragment::ALL {
+        for plan in &plans {
+            for (argument, expected) in [(None, "2"), (Some("marker"), "4")] {
+                SourceProgram::setup("tests/core/nested-return.zy")
+                    .with_sps_fragment(fragment)
+                    .with_sps_passes(plan.clone())
+                    .with_args(argument)
+                    .test_io_all(expected, 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn full_compilation_names_every_frame_and_consumes_only_the_ambient_stack() {
     let branch_join = Fixture::unnormalized("dispatch.zy", SpsFragment::BranchJoin);
     let full = Fixture::unnormalized("dispatch.zy", SpsFragment::Full);

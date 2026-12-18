@@ -1042,6 +1042,59 @@ mod tests {
     use crate::high::normalize::Normalizer;
 
     #[test]
+    fn a_return_to_a_nested_continuation_keeps_the_callers_stack() {
+        let mut arena = SpsArena::default();
+        let step = arena.admin.fresh_def();
+        let done = DtorIdx { idx: 0, name: DtorName::new(".done") };
+        let nested = DtorIdx { idx: 1, name: DtorName::new(".nested") };
+        let again = DtorIdx { idx: 2, name: DtorName::new(".again") };
+        let direct = |arena: &mut SpsArena| {
+            let stack = StackVar.build(arena, None);
+            let value = Triv.build(arena, None);
+            SReturn { stack, value }.build(arena, None)
+        };
+        let kont = |arena: &mut SpsArena| {
+            let binder = Triv.build(arena, None);
+            let body = direct(arena);
+            Kont { binder, body }.build(arena, None)
+        };
+        let stack = kont(&mut arena);
+        let value = Triv.build(&mut arena, None);
+        let indirect = SReturn { stack, value }.build(&mut arena, None);
+        let ambient = StackVar.build(&mut arena, None);
+        let stack = Cons(done.clone(), ambient).build(&mut arena, None);
+        let recur = CallProc { procedure: step, stack }.build(&mut arena, None);
+        let scrut = StackVar.build(&mut arena, None);
+        let body = SCoMatch {
+            scrut,
+            arms: vec![
+                CoMatcher { dtor: Cons(done, StackVar), tail: direct(&mut arena) },
+                CoMatcher { dtor: Cons(nested.clone(), StackVar), tail: indirect },
+                CoMatcher { dtor: Cons(again, StackVar), tail: recur },
+            ],
+        }
+        .build(&mut arena, None);
+        let caller = kont(&mut arena);
+        let stack = Cons(nested, caller).build(&mut arena, None);
+        let tail = CallProc { procedure: step, stack }.build(&mut arena, None);
+        let root = LetProc { procedure: step, recursive: true, stack: StackVar, body, tail }
+            .build(&mut arena, None);
+        let program =
+            FragmentProgram::try_new(SpsProgram::new(arena, root), SpsFragment::BranchJoin)
+                .unwrap();
+        let out = Contifier.run_infallible(program).into_program();
+        let inner = &out.arena().inner;
+        let Computation::Ext(CompuExt::LetProc(proc)) = &inner.compus[&out.root()] else {
+            panic!("expected the original recursive binding");
+        };
+        assert!(
+            matches!(&inner.compus[&proc.tail], Computation::Ext(CompuExt::CallProc(call))
+                if call.procedure == step && call.stack == stack),
+            "the caller must still supply its continuation"
+        );
+    }
+
+    #[test]
     fn tail_rec_with_nested_helper_and_cocase_prefix_contify_their_trailing_kont() {
         // Case 1: Plain tail-rec proc containing a nested helper LetProc that calls back to it.
         {
@@ -1095,9 +1148,9 @@ mod tests {
             let step_body = Let { binder: Cons(x_pat, StackVar), bindee: s_in, tail: with_helper }
                 .build(&mut arena, None);
 
-            // call step ! arg(5) :: kont res -> ret res
+            // A non-forwarding continuation cannot disappear by normalization alone.
             let k_s = StackVar.build(&mut arena, None);
-            let res_u: ValueId = res.build(&mut arena, None);
+            let res_u = Literal::Integer(IntegerLiteral::Int(2)).build(&mut arena, None);
             let k_body = SReturn { stack: k_s, value: res_u }.build(&mut arena, None);
             let res_pat: VPatId = res.build(&mut arena, None);
             let kont = Kont { binder: res_pat, body: k_body }.build(&mut arena, None);
@@ -1164,7 +1217,7 @@ mod tests {
             .build(&mut arena, None);
 
             let k_s = StackVar.build(&mut arena, None);
-            let res_u: ValueId = res.build(&mut arena, None);
+            let res_u = Literal::Integer(IntegerLiteral::Int(2)).build(&mut arena, None);
             let k_body = SReturn { stack: k_s, value: res_u }.build(&mut arena, None);
             let res_pat: VPatId = res.build(&mut arena, None);
             let kont = Kont { binder: res_pat, body: k_body }.build(&mut arena, None);
