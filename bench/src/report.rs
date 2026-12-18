@@ -12,7 +12,7 @@ use crate::{
     stats::{ComparisonRatio, GeometricMean},
 };
 
-pub const ARTIFACT_SCHEMA_VERSION: u32 = 1;
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 2;
 
 /// Host hardware, operating-system, translation, and repository provenance for a benchmark run.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,8 +102,10 @@ pub struct ZydecoStaticCounts {
     pub product_cells: usize,
     pub closure_packages: usize,
     pub continuation_packages: usize,
-    pub eliminated_cells: usize,
-    pub unboxed_vars: usize,
+    /// Native product and closure cells removed, including flattened and inlined tuples.
+    /// Both local unboxing fields are absent on backends that do not run this analysis.
+    pub eliminated_cells: Option<usize>,
+    pub unboxed_vars: Option<usize>,
 }
 
 /// Probed version or unavailability status recorded for a toolchain.

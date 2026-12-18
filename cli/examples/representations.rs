@@ -1,17 +1,11 @@
-//! Compare static allocation sites for the local representation policies.
-//! These counts describe generated code, not executed allocations or peak memory.
+//! Compare native product and closure sites for the local representation policies.
+//! Each site contributes once, independent of its runtime execution count.
 
 use std::path::PathBuf;
 use zydeco_cli::{BackendProgram, CommandCompiler};
-use zydeco_stackir::{
-    SpsLowProgram,
-    low::{
-        representation::{
-            RepresentationPolicy, RepresentationStrategy, Shared, UnboxingOpportunity,
-        },
-        syntax::{ClosurePackage, Value, ValueExt},
-        unbox::LocalUnboxing,
-    },
+use zydeco_stackir::low::{
+    representation::{RepresentationPolicy, RepresentationStrategy, Shared, UnboxingOpportunity},
+    unbox::{CellCounts, LocalUnboxing},
 };
 
 /// A type-level policy experiment that needs no change to the analysis or emitters.
@@ -20,58 +14,6 @@ struct FieldLimit<P, const MAX: usize>(P);
 impl<P: RepresentationPolicy, const MAX: usize> RepresentationPolicy for FieldLimit<P, MAX> {
     fn unbox(&self, opportunity: UnboxingOpportunity) -> bool {
         opportunity.fields <= MAX && self.0.unbox(opportunity)
-    }
-}
-
-#[derive(Default)]
-struct Measurement {
-    cells: usize,
-    payload_words: usize,
-}
-
-impl Measurement {
-    fn collect(program: &SpsLowProgram, unboxing: &LocalUnboxing) -> Self {
-        program.arena().inner.values.iter().fold(Self::default(), |mut measurement, (id, value)| {
-            if unboxing.values.contains(id) {
-                return measurement;
-            }
-            match value {
-                | Value::VCons(vcons) => {
-                    measurement.cells += 1;
-                    measurement.payload_words += vcons.arity();
-                }
-                | Value::Ext(ValueExt::ClosurePackage(_)) => {
-                    measurement.cells += 1;
-                    measurement.payload_words += ClosurePackage::FIELDS;
-                }
-                | _ => {}
-            }
-            measurement
-        })
-    }
-
-    fn print(
-        &self, source: &std::path::Path, policy: &str, unboxing: &LocalUnboxing,
-        program: &SpsLowProgram,
-    ) {
-        let eliminated = unboxing
-            .values
-            .iter()
-            .filter(|id| {
-                matches!(
-                    program.arena().inner.values[id],
-                    Value::VCons(_) | Value::Ext(ValueExt::ClosurePackage(_))
-                )
-            })
-            .count();
-        println!(
-            "{},{policy},{},{},{},{}",
-            source.display(),
-            self.cells,
-            self.payload_words,
-            eliminated,
-            unboxing.unboxed_vars.len()
-        );
     }
 }
 
@@ -97,27 +39,27 @@ impl Experiment {
         for source in sources {
             let backend = compiler.lower(&source)?;
             for &strategy in RepresentationStrategy::ALL {
-                let unboxing = LocalUnboxing::with_policy(&backend.sps_low, &strategy);
-                Measurement::collect(&backend.sps_low, &unboxing).print(
-                    &source,
-                    strategy.name(),
-                    &unboxing,
-                    &backend.sps_low,
-                );
+                Self::measure(&source, &backend, strategy.name(), &strategy);
             }
-            Self::measure_static::<1>(&source, &backend);
-            Self::measure_static::<4>(&source, &backend);
+            Self::measure(&source, &backend, "shared-max-1", &FieldLimit::<_, 1>(Shared));
+            Self::measure(&source, &backend, "shared-max-4", &FieldLimit::<_, 4>(Shared));
         }
         Ok(())
     }
 
-    fn measure_static<const MAX: usize>(source: &std::path::Path, backend: &BackendProgram) {
-        let unboxing = LocalUnboxing::with_policy(&backend.sps_low, &FieldLimit::<_, MAX>(Shared));
-        Measurement::collect(&backend.sps_low, &unboxing).print(
-            source,
-            &format!("shared-max-{MAX}"),
-            &unboxing,
-            &backend.sps_low,
+    fn measure(
+        source: &std::path::Path, backend: &BackendProgram, name: &str,
+        policy: &impl RepresentationPolicy,
+    ) {
+        let unboxing = LocalUnboxing::with_policy(&backend.sps_low, policy);
+        let cells = CellCounts::collect(&backend.sps_low, Some(&unboxing));
+        println!(
+            "{},{name},{},{},{},{}",
+            source.display(),
+            cells.products + cells.closures,
+            cells.payload_words,
+            cells.eliminated,
+            unboxing.unboxed_vars.len()
         );
     }
 }

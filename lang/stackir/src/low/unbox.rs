@@ -50,6 +50,43 @@ impl LocalUnboxing {
     }
 }
 
+/// Static product and closure sites after applying the backend's layout decisions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CellCounts {
+    pub products: usize,
+    pub closures: usize,
+    pub payload_words: usize,
+    pub eliminated: usize,
+}
+
+impl CellCounts {
+    /// A backend without local unboxing keeps every product and closure.
+    pub fn collect(program: &SpsLowProgram, unboxing: Option<&LocalUnboxing>) -> Self {
+        let mut counts = Self::default();
+        for (id, value) in program.arena().inner.values.iter() {
+            // A flattened unit environment has no cell to eliminate.
+            let (sites, words) = match value {
+                | sk::Value::VCons(product) => (&mut counts.products, product.arity()),
+                | sk::Value::Ext(sk::ValueExt::ClosurePackage(_)) => {
+                    (&mut counts.closures, sk::ClosurePackage::FIELDS)
+                }
+                | _ => continue,
+            };
+            if unboxing.is_some_and(|plan| {
+                plan.values.contains(id)
+                    || plan.continuation_values.contains(id)
+                    || plan.inline_ctor_payloads.contains(id)
+            }) {
+                counts.eliminated += 1;
+            } else {
+                *sites += 1;
+                counts.payload_words += words;
+            }
+        }
+        counts
+    }
+}
+
 struct Collector<'a, P: ?Sized> {
     arena: &'a sk::SpsLowArena,
     policy: &'a P,
@@ -643,6 +680,46 @@ mod tests {
         assert!(selected.values.contains(package));
         assert!(selected.values.contains(env_value));
         assert!(selected.patterns.contains(environment));
+    }
+
+    #[test]
+    fn cell_counts_include_inlined_payloads_and_only_nonunit_continuation_tuples() {
+        for multi_capture in [false, true] {
+            let mut arena = sk::SpsLowArena::default();
+            let (captured, environment) = if multi_capture {
+                (Fixture::product(&mut arena), Fixture::pattern(&mut arena))
+            } else {
+                (sk::Triv.build(&mut arena, None), sk::Triv.build(&mut arena, None))
+            };
+            let entry = sk::EntryParameters::Continuation {
+                result: sk::Hole.build(&mut arena, None),
+                environment,
+            };
+            let label = Fixture::definition(&mut arena);
+            let body = Fixture::terminal(&mut arena);
+            let code = sk::Block { label, entry, body }.build(&mut arena, None);
+            let stack = sk::StackVar.build(&mut arena, None);
+            let residual = sk::Cons(captured, stack).build(&mut arena, None);
+            let stack = sk::ContinuationPackage { code, residual }.build(&mut arena, None);
+            let tail = sk::SHole(stack).build(&mut arena, None);
+            let payload = Fixture::product(&mut arena);
+            let bindee = sk::Ctor(sk::CtorIdx { name: "Pair".into(), idx: 0 }, payload)
+                .build(&mut arena, None);
+            let binder = sk::Hole.build(&mut arena, None);
+            let root = sk::LetValue { binder, bindee, tail }.build(&mut arena, None);
+            let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+
+            let products = 1 + usize::from(multi_capture);
+            let boxed = CellCounts::collect(&program, None);
+            assert_eq!((boxed.products, boxed.payload_words), (products, 2 * products));
+            let plan = Fixture::select(&program, &Direct);
+            assert!(plan.continuation_values.contains(captured));
+            assert!(plan.inline_ctor_payloads.contains(payload));
+            assert_eq!(
+                CellCounts::collect(&program, Some(&plan)),
+                CellCounts { eliminated: products, ..CellCounts::default() }
+            );
+        }
     }
 
     #[test]

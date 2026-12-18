@@ -1,8 +1,6 @@
 # Tooling boundary discrepancies
 
 The installed-binary paths were checked at `815a10bc`.
-Later entries give their own reproduction conditions.
-Each entry names its governing reference, the observed code path, and a bounded repair.
 The [reference ownership map](../references/README.md#rule-ownership) identifies the relevant chapters.
 
 ## Installed binaries and the build checkout
@@ -24,36 +22,3 @@ Keep checkout-relative resolution working for development.
 
 - [ ] Choose the installed-layout source: a data directory or configuration, or a complete embedded standard library.
 - [ ] Route the prelude root and any affected test fixtures through the chosen resolution, retaining checkout behavior.
-
-## Target-specific benchmark counts
-
-[Policy selection](../references/compiler/src/representation-and-scalar-regions.md#policy-selection)
-gives Wasm two scalar boxing modes.
-The [benchmark driver](../../bench/src/lib.rs) labels Wasm runs with all four native policies.
-[`count_sps_low`](../../bench/src/toolchain/zydeco.rs) applies native `LocalUnboxing`
-to both targets during the compile timer.
-[Cranelift](../../lang/cranelift/src/plan.rs) repeats the analysis for emission.
-[Wasm](../../lang/wasm-sps/src/emit.rs) never consumes those decisions.
-
-Reproduced on macOS arm64 on 2026-12-18 with Wasmtime 51.0.1 and the following smoke run.
-
-```sh
-cargo run --locked --bin zydeco-bench -- ablate --scale smoke --workload data-gc/avl-map \
-  --sps-fragments br --representations boxed,direct,local,shared --include-wasm \
-  --warmup 0 --samples 1 --save target/avl-ablation.json
-```
-
-All eight runs produced the expected `5459`.
-In policy order, the Wasm records reported `eliminated_cells` of `0, 9, 9, 9` and `product_cells` of `9, 0, 0, 0`.
-Separate `zydeco build --target wasm-sps` runs on [the same source](../../bench/suites/data-gc/avl-map/main.zy)
-with each `--representation` produced byte-identical binaries.
-This workload demonstrates the misleading counts.
-Other workloads can distinguish `Keep` from `Eliminate`.
-
-- [ ] Report emitted decisions by target, distinguish unmeasured fields from zero,
-  and identify equivalent Wasm settings in comparisons.
-  Test the AVL case and a scalar chain that actually changes under `Keep`.
-- [ ] Move statistics out of compilation timing or reuse the emitter’s plan.
-  Align the [representation example](../../cli/examples/representations.rs) with the native definition
-  of eliminated cells, including flattened continuation tuples and inlined constructor payloads
-  without counting unit values as cells.

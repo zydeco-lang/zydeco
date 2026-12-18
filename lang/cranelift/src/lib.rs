@@ -13,7 +13,8 @@ use std::fmt;
 use thiserror::Error;
 use zydeco_machine::word::WordError;
 use zydeco_stackir::{
-    SpsLowProgram, low::representation::RepresentationStrategy, low::syntax::DefId,
+    SpsLowProgram,
+    low::{LocalUnboxing, representation::RepresentationStrategy, syntax::DefId},
 };
 use zydeco_syntax::{ForeignImport, ForeignLibraryName, ForeignSymbolName, UnitImport};
 
@@ -196,6 +197,11 @@ impl<'a> Emitter<'a> {
     }
 
     pub fn run(self) -> Result<NativeArtifact, EmitError> {
+        self.run_with_unboxing().map(|(artifact, _)| artifact)
+    }
+
+    /// Return the exact decisions used by this emission for inspection after code generation.
+    pub fn run_with_unboxing(self) -> Result<(NativeArtifact, LocalUnboxing), EmitError> {
         let plan = plan::ModulePlan::new(self.program, self.representation)?;
         module::ModuleEmitter::new(self.program, self.target, &self.entry, plan)?.emit()
     }

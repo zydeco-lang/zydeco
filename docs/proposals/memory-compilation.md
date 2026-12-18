@@ -424,8 +424,9 @@ Early specialization and lowering work requires no new source lifetimes or linea
 ## 6. Establish costs and implement in slices
 
 Functional tests do not establish allocation, copying, dispatch, or space bounds.
-The [representation comparison](../../cli/examples/representations.rs) counts portable product/closure
-construction sites; it does not count their executions, all native allocations, or retained frames.
+The [representation comparison](../../cli/examples/representations.rs) counts product
+and closure sites under native layout policies.
+Execution counts, other native allocations, and retained frames require separate evidence.
 Add focused code-generation oracles and executed allocation/copy counters,
 then measure representative optimized native workloads, peak retained storage, code size, and compilation cost.
 Pair each abstraction with an equivalent direct implementation and keep target/profile information with results.

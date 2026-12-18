@@ -12,8 +12,9 @@ use zydeco_cli::{
 use zydeco_stackir::{
     SpsLowProgram,
     low::{
-        syntax::{Stack, StackExt, Value, ValueExt},
-        unbox::LocalUnboxing,
+        RepresentationPolicy as _,
+        syntax::{Stack, StackExt},
+        unbox::{CellCounts, LocalUnboxing},
     },
 };
 
@@ -68,16 +69,16 @@ impl ZydecoToolchain {
         repo_root: PathBuf, target_kind: ZydecoTargetKind, representation: RepresentationStrategy,
         sps_fragment: SpsFragment, sps_plan: SpsPlan,
     ) -> Self {
-        let prefix = match target_kind {
-            | ZydecoTargetKind::NativeExe => "zydeco-exe",
-            | ZydecoTargetKind::WasmSps => "zydeco-wasm",
+        let (prefix, policy) = match target_kind {
+            | ZydecoTargetKind::NativeExe => ("zydeco-exe", representation.name()),
+            | ZydecoTargetKind::WasmSps => ("zydeco-wasm", representation.scalar_boxing().name()),
         };
-        // Keep saved ablation IDs comparable with earlier benchmark runs.
+        // Preserve the fragment spelling in saved ablation IDs.
         let fragment_name = match sps_fragment {
             | SpsFragment::BranchJoin => "branch-join",
             | other => other.name(),
         };
-        let id = ToolchainId(format!("{prefix}[{},{fragment_name}]", representation.name()));
+        let id = ToolchainId(format!("{prefix}[{policy},{fragment_name}]"));
         Self { id, repo_root, target_kind, representation, sps_fragment, sps_plan }
     }
 
@@ -121,35 +122,12 @@ impl ZydecoToolchain {
         Ok(())
     }
 
+    /// Measure sites after linking. Only native emission supplies a local unboxing plan.
     pub fn count_sps_low(
-        program: &SpsLowProgram, representation: RepresentationStrategy,
+        program: &SpsLowProgram, unboxing: Option<&LocalUnboxing>,
     ) -> ZydecoStaticCounts {
-        let unboxing = LocalUnboxing::with_policy(program, &representation);
         let arena = &program.arena().inner;
-        let compus = arena.compus.iter().count();
-        let mut product_cells = 0_usize;
-        let mut closure_packages = 0_usize;
-        let mut eliminated_cells = 0_usize;
-
-        for (id, value) in arena.values.iter() {
-            let is_box_candidate =
-                matches!(value, Value::VCons(_) | Value::Ext(ValueExt::ClosurePackage(_)));
-            let is_unboxed = unboxing.values.contains(id)
-                || unboxing.continuation_values.contains(id)
-                || unboxing.inline_ctor_payloads.contains(id);
-            if is_unboxed {
-                if is_box_candidate {
-                    eliminated_cells += 1;
-                }
-                continue;
-            }
-            match value {
-                | Value::VCons(_) => product_cells += 1,
-                | Value::Ext(ValueExt::ClosurePackage(_)) => closure_packages += 1,
-                | _ => {}
-            }
-        }
-
+        let cells = CellCounts::collect(program, unboxing);
         let continuation_packages = arena
             .stacks
             .iter()
@@ -157,12 +135,12 @@ impl ZydecoToolchain {
             .count();
 
         ZydecoStaticCounts {
-            compus,
-            product_cells,
-            closure_packages,
+            compus: arena.compus.iter().count(),
+            product_cells: cells.products,
+            closure_packages: cells.closures,
             continuation_packages,
-            eliminated_cells,
-            unboxed_vars: unboxing.unboxed_vars.len(),
+            eliminated_cells: unboxing.map(|_| cells.eliminated),
+            unboxed_vars: unboxing.map(|plan| plan.unboxed_vars.len()),
         }
     }
 }
@@ -206,9 +184,9 @@ impl Toolchain for ZydecoToolchain {
                     &["--version"],
                 )?;
                 Ok(format!(
-                    "zydeco {} (wasm-sps, repr={}, {wt_ver})",
+                    "zydeco {} (wasm-sps, scalar-boxing={}, {wt_ver})",
                     env!("CARGO_PKG_VERSION"),
-                    self.representation.name()
+                    self.representation.scalar_boxing().name()
                 ))
             }
         }
@@ -246,13 +224,15 @@ impl Toolchain for ZydecoToolchain {
                 message: err.to_string(),
             }
         })?;
-        let sps_counts = Self::count_sps_low(&backend.sps_low, self.representation);
         let artifact_stem = format!("{}__{}", workload.id.slug(), implementation.name);
 
         match self.target_kind {
             | ZydecoTargetKind::NativeExe => {
-                let native = backend
-                    .emit_native(build_options.architecture, build_options.operating_system)
+                let (native, unboxing) = backend
+                    .emit_native_with_unboxing(
+                        build_options.architecture,
+                        build_options.operating_system,
+                    )
                     .map_err(|err| ToolchainError::CompileFailed {
                         toolchain: self.id.to_string(),
                         workload: workload.id.to_string(),
@@ -269,7 +249,8 @@ impl Toolchain for ZydecoToolchain {
                     })?;
                 let compile_seconds = started.elapsed().as_secs_f64();
                 let mut static_metrics = BinaryInspector::inspect_native(exe.path());
-                static_metrics.sps_low = Some(sps_counts);
+                static_metrics.sps_low =
+                    Some(Self::count_sps_low(&backend.sps_low, Some(&unboxing)));
                 let invocation = PreparedInvocation {
                     program: exe.path().to_owned(),
                     prefix_args: Vec::new(),
@@ -300,7 +281,7 @@ impl Toolchain for ZydecoToolchain {
                 })?;
                 let compile_seconds = started.elapsed().as_secs_f64();
                 let mut static_metrics = BinaryInspector::inspect_wasm(wasm.path());
-                static_metrics.sps_low = Some(sps_counts);
+                static_metrics.sps_low = Some(Self::count_sps_low(&backend.sps_low, None));
                 let wasmtime = Self::detect_wasmtime().map_err(|message| {
                     ToolchainError::SetupFailed { toolchain: self.id.to_string(), message }
                 })?;

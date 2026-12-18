@@ -77,9 +77,15 @@ and constant division rewrites.
 Local representation selection remains intraprocedural.
 Multi-way selection among unboxed fields, frame cells, and region-allocated products,
 as well as interprocedural escape propagation, remains in [escape and unboxing](../../../proposals/escape-unboxing.md).
-The [policy example](../../../../cli/examples/representations.rs) counts ordinary product
-and closure sites selected through `LocalUnboxing::values`.
-It omits the separate continuation and constructor payload sets.
+The [policy example](../../../../cli/examples/representations.rs)
+and [benchmark driver](../../../../bench/README.md#telemetry-and-reproducibility) use the
+same [cell counts](../../../../lang/stackir/src/low/unbox.rs) for native layouts.
+Each product or closure site contributes once.
+Flattening a continuation tuple or inlining a constructor payload eliminates its separate product cell.
+A unit environment has no cell to eliminate.
+The example combines retained products and closures in its `product_cells` column and sums their payload words.
+The benchmark reports the two kinds separately and uses the plan returned by Cranelift.
+
 The [execution fixture](../../../../lib/tests/core/representation-policies.zy) exercises
 locally opened recursive closures with live captured values across collection;
 see [the CLI guide](../../../../cli/README.md#representation-experiments) for reproducible commands.

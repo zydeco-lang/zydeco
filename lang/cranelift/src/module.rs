@@ -17,7 +17,7 @@ use zydeco_machine::clif::{
     CLIF_FAIL_SYMBOL, CLIF_GROW_SPS_SYMBOL, CLIF_HOST_PREFIX, CLIF_REIFY_CTOR_PAYLOAD_SYMBOL,
     VMCTX_SPS_SP,
 };
-use zydeco_stackir::SpsLowProgram;
+use zydeco_stackir::{SpsLowProgram, low::LocalUnboxing};
 use zydeco_syntax::{ForeignSymbolName, HostOp};
 
 const RETURN_CONT_SYMBOL: &str = "zydeco_clif_return_cont";
@@ -73,7 +73,7 @@ impl<'a> ModuleEmitter<'a> {
         Ok(Self { program, entry, plan, module, symbols })
     }
 
-    pub(crate) fn emit(mut self) -> Result<NativeArtifact, EmitError> {
+    pub(crate) fn emit(mut self) -> Result<(NativeArtifact, LocalUnboxing), EmitError> {
         let arena = self.program.arena();
         let mut fb_ctx = FunctionBuilderContext::new();
         let mut ctx = self.module.make_context();
@@ -109,12 +109,13 @@ impl<'a> ModuleEmitter<'a> {
             .emit()
             .map_err(|err| EmitError::Target(format!("object emission failed: {err}")))?;
 
-        Ok(NativeArtifact {
+        let artifact = NativeArtifact {
             object,
             foreign_libraries: self.plan.foreign_libraries,
             foreign_imports: self.plan.foreign_imports,
             unit_imports: self.plan.unit_imports,
-        })
+        };
+        Ok((artifact, self.plan.unboxing))
     }
 
     fn emit_process_entry(

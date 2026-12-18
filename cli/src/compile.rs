@@ -11,6 +11,7 @@ use zydeco_session::{
 };
 use zydeco_stackir::{
     FragmentProgram, RootLowerer, SpsFragment, SpsLowPipeline, SpsLowProgram,
+    low::LocalUnboxing,
     passes::{SpsFailure, SpsInspection, SpsObserver, SpsPlan, SpsSelection},
 };
 
@@ -328,34 +329,40 @@ impl BackendProgram {
     pub fn emit_native(
         &self, architecture: TargetArchitecture, operating_system: TargetOs,
     ) -> Result<NativeArtifact, CompileError> {
-        self.emit_with_entry(architecture, operating_system, zydeco_cranelift::NativeEntry::Process)
+        self.native_emitter(architecture, operating_system).run().map_err(CompileError::Cranelift)
+    }
+
+    /// Emit a process entry and retain the local layout plan for static measurements.
+    pub fn emit_native_with_unboxing(
+        &self, architecture: TargetArchitecture, operating_system: TargetOs,
+    ) -> Result<(NativeArtifact, LocalUnboxing), CompileError> {
+        self.native_emitter(architecture, operating_system)
+            .run_with_unboxing()
+            .map_err(CompileError::Cranelift)
     }
 
     pub fn emit_c_export(
         &self, architecture: TargetArchitecture, operating_system: TargetOs, entry: CExportEntry,
     ) -> Result<NativeArtifact, CompileError> {
-        self.emit_with_entry(
-            architecture,
-            operating_system,
-            zydeco_cranelift::NativeEntry::C(entry),
-        )
+        self.native_emitter(architecture, operating_system)
+            .with_entry(zydeco_cranelift::NativeEntry::C(entry))
+            .run()
+            .map_err(CompileError::Cranelift)
     }
 
     pub fn emit_unit(
         &self, architecture: TargetArchitecture, operating_system: TargetOs,
         symbol: zydeco_syntax::ForeignSymbolName,
     ) -> Result<NativeArtifact, CompileError> {
-        self.emit_with_entry(
-            architecture,
-            operating_system,
-            zydeco_cranelift::NativeEntry::Unit(symbol),
-        )
+        self.native_emitter(architecture, operating_system)
+            .with_entry(zydeco_cranelift::NativeEntry::Unit(symbol))
+            .run()
+            .map_err(CompileError::Cranelift)
     }
 
-    fn emit_with_entry(
+    fn native_emitter(
         &self, architecture: TargetArchitecture, operating_system: TargetOs,
-        entry: zydeco_cranelift::NativeEntry,
-    ) -> Result<NativeArtifact, CompileError> {
+    ) -> zydeco_cranelift::Emitter<'_> {
         let arch = match architecture {
             | TargetArchitecture::X86_64 => zydeco_cranelift::NativeArch::X86_64,
             | TargetArchitecture::Aarch64 => zydeco_cranelift::NativeArch::Aarch64,
@@ -366,10 +373,7 @@ impl BackendProgram {
         };
         let target = zydeco_cranelift::NativeTarget::new(arch, os);
         zydeco_cranelift::Emitter::new(&self.sps_low, target)
-            .with_entry(entry)
             .with_representation(self.representation)
-            .run()
-            .map_err(CompileError::Cranelift)
     }
 
     pub fn emit_wasm_sps(&self) -> Result<Vec<u8>, CompileError> {

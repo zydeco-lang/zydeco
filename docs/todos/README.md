@@ -9,8 +9,7 @@ Remove resolved entries once their repair and durable rationale have reached the
   pass descriptions, and stale backend terminology.
 - [Compiler boundaries](compiler-boundaries.md) covers inference, diagnostics, monadic closure validation,
   formatting scope, packages, SPS traversals, labels, and bounded GC.
-- [Tooling boundaries](tooling-boundaries.md) covers installed standard-library resolution
-  and target-specific benchmark counts.
+- [Tooling boundaries](tooling-boundaries.md) covers installed standard-library resolution.
 
 ## Work that needs a new baseline
 

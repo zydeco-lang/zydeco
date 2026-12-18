@@ -72,6 +72,7 @@ impl SuiteRunner {
         include_wasm: bool,
     ) -> Vec<Box<dyn Toolchain>> {
         let mut list: Vec<Box<dyn Toolchain>> = Vec::new();
+        let mut wasm_ids = std::collections::BTreeSet::new();
         for &fragment in fragments {
             for &repr in representations {
                 list.push(Box::new(ZydecoToolchain::with_ablation(
@@ -82,13 +83,17 @@ impl SuiteRunner {
                     SpsPlan::Default,
                 )));
                 if include_wasm {
-                    list.push(Box::new(ZydecoToolchain::with_ablation(
+                    let wasm = ZydecoToolchain::with_ablation(
                         repo_root.to_owned(),
                         ZydecoTargetKind::WasmSps,
                         repr,
                         fragment,
                         SpsPlan::Default,
-                    )));
+                    );
+                    // Direct, local and shared request the same Wasm scalar mode.
+                    if wasm_ids.insert(wasm.id().clone()) {
+                        list.push(Box::new(wasm));
+                    }
                 }
             }
         }

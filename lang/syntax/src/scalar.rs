@@ -115,6 +115,15 @@ pub enum ScalarBoxing {
     Eliminate,
 }
 
+impl ScalarBoxing {
+    pub fn name(self) -> &'static str {
+        match self {
+            | Self::Keep => "keep",
+            | Self::Eliminate => "eliminate",
+        }
+    }
+}
+
 /// Unchecked input to the representation verifier, also used by rewrites.
 #[derive(Clone, Debug)]
 pub struct ScalarRegion {
