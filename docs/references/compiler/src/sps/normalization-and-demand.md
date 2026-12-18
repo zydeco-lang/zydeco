@@ -73,8 +73,14 @@ The popped head argument is bound before the consumer executes.
 
 ## Sharing and Discardability
 
-A directly forced closure literal reduces, and a variable-bound general closure moves into its force
-when it has one syntactic occurrence; counts conservatively include dead code.
+Before rebuilding the tree, the [normalizer](../../../../../lang/stackir/src/high/normalize.rs) counts variable reads,
+procedure calls, and computations reachable from the current root.
+This excludes nodes left behind by earlier rewrites while retaining uses in branches
+that normalization may later discard.
+Each invocation starts with a multi-use inlining budget of `max(6 × reachable computations, 4096)` cost units.
+
+A directly forced closure literal reduces, and a variable-bound general closure moves
+into its force when it has one syntactic occurrence.
 Recursion (`SFix` and recursive `LetProc`) is never unfolded.
 Small non-recursive closures and known-tag comatch arms within a conservative,
 scheme-invariant cost budget (`MAX_INLINE_COST = 12`, ignoring administrative `LetStack` frames) may also inline

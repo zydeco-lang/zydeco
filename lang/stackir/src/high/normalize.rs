@@ -10,6 +10,7 @@ use super::{
     check::FragmentProgram,
     demand::{Demand, Demands},
     syntax::*,
+    traverse::{Node, Traversal, Visitor},
     variables::Vars as _,
 };
 use crate::scheme::SpsScheme;
@@ -131,6 +132,29 @@ struct StackResidual {
     demands: Demands,
 }
 
+/// Count the current tree, excluding nodes abandoned by earlier in-place rewrites.
+#[derive(Default)]
+struct InputCounts {
+    occurrences: HashMap<DefId, usize>,
+    calls: HashMap<DefId, usize>,
+    computations: usize,
+}
+
+impl Visitor<Sps> for InputCounts {
+    fn exit(&mut self, node: Node<'_>) {
+        match node {
+            | Node::Value(_, Value::Var(def)) => *self.occurrences.entry(*def).or_default() += 1,
+            | Node::Computation(_, compu) => {
+                self.computations += 1;
+                if let Computation::Ext(CompuExt::CallProc(call)) = compu {
+                    *self.calls.entry(call.procedure).or_default() += 1;
+                }
+            }
+            | _ => {}
+        }
+    }
+}
+
 /// Consume a lexical program and rebuild its normalized tree with fresh nodes.
 /// Moving a single-use body preserves its definition IDs; multi-use inlined bodies freshen every
 /// binder in their scope so output definition IDs stay unique.
@@ -145,10 +169,7 @@ struct Normalization {
     delayed_stacks: Vec<ScopedStack>,
     /// Whether each delayed stack and every frame beneath it already freshens its binders.
     delayed_stacks_freshened: Vec<bool>,
-    /// Conservative syntactic occurrence counts, including currently dead uses.
-    occurrences: HashMap<DefId, usize>,
-    /// Conservative syntactic counts of the calls of each procedure.
-    calls: HashMap<DefId, usize>,
+    counts: InputCounts,
     /// Remaining program-wide cost budget for multi-use inlining.
     inlined_nodes_remaining: usize,
     /// The scheme whose fragment both the input and the output belong to.
@@ -159,20 +180,9 @@ impl Normalization {
     fn new(program: FragmentProgram) -> Self {
         let scheme = program.scheme();
         let SpsRebuild { source, target: arena, root } = program.into_program().into_rebuild();
-        let occurrences =
-            source.inner.values.iter().fold(HashMap::new(), |mut counts, (_, value)| {
-                if let Value::Var(def) = value {
-                    *counts.entry(*def).or_default() += 1;
-                }
-                counts
-            });
-        let calls = source.inner.compus.iter().fold(HashMap::new(), |mut counts, (_, compu)| {
-            if let Computation::Ext(CompuExt::CallProc(CallProc { procedure, .. })) = compu {
-                *counts.entry(*procedure).or_default() += 1;
-            }
-            counts
-        });
-        let inlined_nodes_remaining = source.inner.compus.len().saturating_mul(6).max(4096);
+        let mut counts = InputCounts::default();
+        Traversal { arena: &source.inner }.run(root.into(), &mut counts);
+        let inlined_nodes_remaining = counts.computations.saturating_mul(6).max(4096);
         let envs = vec![Environment {
             parent: None,
             bindings: HashMap::new(),
@@ -186,17 +196,20 @@ impl Normalization {
             envs,
             delayed_stacks: Vec::new(),
             delayed_stacks_freshened: Vec::new(),
-            occurrences,
-            calls,
+            counts,
             inlined_nodes_remaining,
             scheme,
         }
     }
 
+    fn value_uses(&self, def: DefId) -> usize {
+        self.counts.occurrences.get(&def).copied().unwrap_or(0)
+    }
+
     /// A procedure called once moves its body to the call; a small non-recursive CPS combinator
     /// procedure may also inline across multiple call sites with freshened binders.
     fn procedure_fact(&self, procedure: DefId, body: CompuId, env: EnvId) -> Rc<KnownValue> {
-        if self.calls.get(&procedure) == Some(&1) {
+        if self.counts.calls.get(&procedure) == Some(&1) {
             Rc::new(KnownValue::Procedure { body, env })
         } else if inline::is_small_cps_procedure(&self.source.inner, body) {
             Rc::new(KnownValue::SmallClosure { body, env, fallback: None })
@@ -452,7 +465,7 @@ impl Normalization {
             | KnownValue::Unknown | KnownValue::Product(_) | KnownValue::Constructor { .. } => {
                 Some(output)
             }
-            | KnownValue::Literal(_) if self.occurrences.get(&def) != Some(&1) => Some(output),
+            | KnownValue::Literal(_) if self.value_uses(def) != 1 => Some(output),
             | _ => None,
         }
     }
@@ -460,7 +473,7 @@ impl Normalization {
     fn binding_fact(&self, binder: VPatId, value: ScopedValue) -> Rc<KnownValue> {
         let known = self.known(value.node, value.env);
         let single = matches!(self.source.inner.vpats[&binder], ValuePattern::Var(def)
-            if self.occurrences.get(&def) == Some(&1));
+            if self.value_uses(def) == 1);
         if single {
             if matches!(known.as_ref(), KnownValue::Unknown)
                 && let Value::Ext(ValueExt::Closure(Closure { body, .. })) =
@@ -906,7 +919,7 @@ impl Normalization {
         match &self.source.inner.vpats[&pat] {
             | ValuePattern::Triv(_) | ValuePattern::Hole(_) => true,
             | ValuePattern::Var(def) => {
-                let uses = self.occurrences.get(def).copied().unwrap_or(0);
+                let uses = self.value_uses(*def);
                 uses == 0
                     || matches!(known, KnownValue::Alias(_) | KnownValue::Triv)
                     || (uses <= 1 && matches!(known, KnownValue::Literal(_)))
@@ -1998,6 +2011,76 @@ mod tests {
             Computation::Ext(CompuExt::Ret(_))
         ));
         assert_eq!(procedure_forms(&program), (0, 0));
+    }
+
+    #[test]
+    fn normalization_after_specialization_counts_only_live_uses_and_calls() {
+        use crate::high::specialize::Specializer;
+
+        // Specializing a forwarding wrapper copies the recursive body. Only the new
+        // body can call the identity procedure or read the captured literal.
+        for uses in [1, 2] {
+            let mut f = Fixture::default();
+            let captured = f.def("captured");
+            let tail = f.identity_procedure(|f, identity| {
+                let outer = f.def("outer");
+                let inner = f.def("inner");
+                let stack = f.build(StackVar);
+                let recur = f.build(CallProc { procedure: inner, stack });
+                let again = DtorIdx { idx: 0, name: DtorName::new("again") };
+                let mut arms = vec![CoMatcher { dtor: Cons(again, StackVar), tail: recur }];
+                for name in ["get", "also"].into_iter().take(uses) {
+                    let value: ValueId = f.build(captured);
+                    let rest = f.build(StackVar);
+                    let stack = f.build(Cons(value, rest));
+                    let tail = f.build(CallProc { procedure: identity, stack });
+                    let tag = DtorIdx { idx: arms.len(), name: DtorName::new(name) };
+                    arms.push(CoMatcher { dtor: Cons(tag, StackVar), tail });
+                }
+                let scrut = f.build(StackVar);
+                let body = f.build(SCoMatch { scrut, arms });
+                let stack = f.build(StackVar);
+                let tail = f.build(CallProc { procedure: inner, stack });
+                let body = f.build(LetProc {
+                    procedure: inner,
+                    recursive: true,
+                    stack: StackVar,
+                    body,
+                    tail,
+                });
+                let stack = f.build(StackVar);
+                let tail = f.build(CallProc { procedure: outer, stack });
+                f.build(LetProc { procedure: outer, recursive: false, stack: StackVar, body, tail })
+            });
+            let binder = f.build(captured);
+            let bindee = f.build(Literal::Integer(IntegerLiteral::Int(42)));
+            let root = f.build(LetValue { binder, bindee, tail });
+            let input = FragmentProgram::try_new(SpsProgram::new(f.arena, root), f.scheme).unwrap();
+            let specialized = Specializer.run_infallible(input);
+            // The forwarding wrapper is gone. The recursive procedure still has its
+            // entry call and self-call, and each getter calls the identity procedure.
+            assert_eq!(procedure_forms(specialized.as_program()), (2, 2 + uses));
+            let normalized = Normalizer.run_infallible(specialized).into_program();
+            let arena = &normalized.arena().inner;
+            if uses == 1 {
+                assert_eq!(procedure_forms(&normalized), (1, 2));
+                let Computation::Ext(CompuExt::LetProc(proc)) = &arena.compus[normalized.root()]
+                else {
+                    panic!("only the recursive procedure should remain")
+                };
+                let Computation::CoCase(case) = &arena.compus[proc.body] else { unreachable!() };
+                let Computation::Ext(CompuExt::Ret(ret)) = &arena.compus[case.arms[1].tail] else {
+                    panic!("the getter should return directly")
+                };
+                assert!(matches!(
+                    arena.values[ret.value],
+                    Value::Literal(Literal::Integer(IntegerLiteral::Int(42)))
+                ));
+            } else {
+                assert_eq!(procedure_forms(&normalized), (2, 4));
+                assert!(matches!(arena.compus[normalized.root()], Computation::LetValue(_)));
+            }
+        }
     }
 
     #[test]

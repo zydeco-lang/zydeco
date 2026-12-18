@@ -196,24 +196,6 @@ After a judgment failure the query preserves static facts, while `run_source` re
   or consolidating their orchestration with the query.
   Retain the rejected outcome and its facts.
 
-## In-place High-SPS passes leave dead arena nodes counted by `normalize`
-
-Observed at `52633062` on 2026-12-18.
-[C8](../references/compiler/src/sps/normalization-and-demand.md#sharing-and-discardability) notes
-that occurrence counts conservatively include dead code,
-and [`SpsPlan::Default`](../../lang/stackir/src/passes.rs) runs `normalize` a second time
-after `localize`, `specialize`, and `contify`.
-Unlike `normalize` (which rebuilds a fresh arena via `into_rebuild()`), `localize`,
-`specialize`, and `contify` mutate `SpsArena` in place via `into_parts()`,
-abandoning replaced nodes in `arena.inner.values` and `arena.inner.compus`.
-Because [`Normalization::new`](../../lang/stackir/src/high/normalize.rs) (`162-174`) counts `occurrences` and `calls`
-by iterating every slot in `source.inner.values` and `source.inner.compus` rather than reachable nodes from `root`,
-unreachable garbage left by earlier in-place passes inflates counts and can block single-use moves or inlining.
-
-- [ ] Count `occurrences` and `calls` over nodes reachable from `root` (or compact dead arena nodes before counting).
-- [ ] Add a regression verifying that dead nodes abandoned by in-place passes do not suppress single-use reductions
-  on a subsequent `normalize`.
-
 ## Duplicated High-SPS pipeline schedule, traversals, and drifted helpers
 
 Observed at `52633062` on 2026-12-18. [AGENTS.local.md](../../AGENTS.local.md#compiler-work)

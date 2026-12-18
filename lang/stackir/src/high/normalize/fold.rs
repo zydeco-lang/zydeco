@@ -322,7 +322,7 @@ impl<'a> NormalizationFolder<'a> {
                         ((*alias).into(), Demands::singleton(*alias, demand))
                     }
                     | KnownValue::Triv => (Triv.into(), Demands::default()),
-                    | KnownValue::Literal(literal) if self.norm.occurrences.get(&def) == Some(&1) => {
+                    | KnownValue::Literal(literal) if self.norm.value_uses(def) == 1 => {
                         (literal.clone().into(), Demands::default())
                     }
                     | _ => (output.into(), Demands::singleton(output, demand)),
