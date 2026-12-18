@@ -1,0 +1,27 @@
+param (/OS; /args; /stdio; /process) : @(import("../../../lib/std/builtin.zy")) in
+let Choice : VType =
+  data
+  | +Left : Int
+  | +Right : Int
+  end
+in
+do input <- ! args/at (Ret Choice) 0 { ret +Left(3) } { fn (_ : String) => ret +Right(11) };
+do pick <- @[cbv] (
+  let VType = @(intrinsic(vtype)) that
+  let Int : VType = @(intrinsic(int)) that
+  let Choice : VType =
+    data
+    | +Left : Int
+    | +Right : Int
+    end
+  that
+  fn (choice : Choice) =>
+    (
+      match choice
+      | +Left(_) => fn (x : Int) => x
+      | +Right(r) => fn (_ : Int) => r
+      end
+    ) 7
+);
+do answer <- ! pick input;
+! stdio/write_int answer { ! process/exit 0 }

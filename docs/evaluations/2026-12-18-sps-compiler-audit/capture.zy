@@ -1,0 +1,27 @@
+param (/process) : @(import("../../../lib/std/builtin.zy")) in
+begin
+  def ! via_continuation (a : Int) (b : Int) (c : Int) (f : Thk (Ret Int)) : Ret (Int * Int * Int) =
+    let work : Thk (Ret (Int * Int * Int)) = { ret (a, b, c) } in
+    do _ <- ! f;
+    ! work
+  that
+
+  def ! via_wrapper (a : Int) (b : Int) (c : Int) (f : Thk (Ret Int)) : Ret (Int * Int * Int) =
+    let work : Thk (Ret (Int * Int * Int)) = { ret (a, b, c) } in
+    let wrapped : Thk (Ret (Int * Int * Int)) = { ! work } in
+    do run <- ret wrapped;
+    ! run
+  that
+
+  def ! two_captures (a : Int) (b : Int) (c : Int) (f : Thk (Ret Int)) : Ret (Int * Int * Int) =
+    let work : Thk (Ret (Int * Int * Int)) = { ret (a, b, a) } in
+    let wrapped : Thk (Ret (Int * Int * Int)) = { ! work } in
+    do run <- ret wrapped;
+    ! run
+  that
+
+  do (_, _, _) <- ! via_continuation 1 2 3 { ret 1 };
+  do (_, _, _) <- ! via_wrapper 1 2 3 { ret 1 };
+  do (_, _, _) <- ! two_captures 1 2 3 { ret 1 };
+  ! process/exit 0
+end

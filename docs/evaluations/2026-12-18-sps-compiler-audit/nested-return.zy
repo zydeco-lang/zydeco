@@ -1,0 +1,33 @@
+param (/args; /stdio; /process) : @(import("../../../lib/std/builtin.zy")) in
+begin
+  def Flag : VType =
+    data
+    | +Done : Unit
+    | +Use : Unit
+    | +Again : Unit
+    end
+  that
+  def fix helper (x : Flag) : Ret Int =
+    match x
+    | +Done(_) => ret 0
+    | +Use(_) => ret 4
+    | +Again(_) =>
+      do _ <- ! helper +Done();
+      ret 5
+    end
+  that
+  def fix loop (x : Flag) : Ret Int =
+    match x
+    | +Done(_) => ret 0
+    | +Use(_) =>
+      do _ <- ! helper +Done();
+      ret 1
+    | +Again(_) => ! loop +Done()
+    end
+  that
+  do result <- ! args/at (Ret Int) 0 {
+    do _ <- ! loop +Use();
+    ret 2
+  } { fn (_ : String) => ! helper +Use() };
+  ! stdio/write_int result { ! process/exit 0 }
+end

@@ -202,6 +202,34 @@ The following differences matter when consolidating the implementations.
 - [ ] Share common predicates and test both matchers with recursive prefixes, repeated stack bindings,
   duplicate tags and potentially trapping operands before changing their accepted shapes.
 
+## Recursive exits through nested continuations
+
+[C8](../references/compiler/src/sps/normalization-and-demand.md#continuation-contification-and-case-of-join)
+describes moving a trailing continuation into a join.
+At `edd09facecb4`,
+the [nested-return control](../evaluations/2026-12-18-sps-compiler-audit/README.md#a-return-that-misses-its-caller)
+shows a call to another procedure whose inner continuation still returns through the caller’s stack.
+[Contification](../../lang/stackir/src/high/contify.rs) removes the outer continuation without redirecting that exit.
+
+- [ ] Require every returning exit to reach the join before removing the caller’s continuation.
+  Conservatively decline unproved calls and returns, including in the single-caller case.
+  Use the same exit analysis for eligibility and rewriting.
+  Test stdout `2` and `4` on the two inputs under all fragments and both backends, with and without `contify`.
+  Retain a positive tail-loop rewrite test.
+
+## Capture budget across continuations
+
+[C8](../references/compiler/src/sps/normalization-and-demand.md#second-class-procedures) includes continuations
+in the cross-boundary capture policy.
+At `edd09facecb4`,
+[the three capture cases](../evaluations/2026-12-18-sps-compiler-audit/maintenance.md#capture-policy-check) show
+that [localization](../../lang/stackir/src/high/localize.rs) counts closure and fixed-point barriers
+while [placement](../../lang/stackir/src/low/convert/procedures.rs) also treats continuations as separate frames.
+
+- [ ] Reconcile the two-capture policy with continuation calls.
+  Check both sides of the threshold for a remaining closure and a continuation,
+  including the number of lifted arguments on closed-label jumps.
+
 ## Jumps from closed labels to outer local labels
 
 [C9](../references/compiler/src/closure-conversion.md#correspondence-with-sps_l) confines `Local` jumps
