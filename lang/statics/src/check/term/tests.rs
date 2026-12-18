@@ -46,7 +46,7 @@ fn prepared_annotations_survive_lexical_environment_extensions() {
         assert_eq!(prepared, target);
 
         let extended_environment = prepared_environment.clone() + [(inner_def, unit.into())];
-        let hole = tycker.data.root(tycker.db);
+        let hole = tycker.root;
         let checked = TyEnvT::new(extended_environment, hole)
             .tyck(tycker, Action::ana_prepared(prepared.into(), &prepared_environment))
             .unwrap();
@@ -92,7 +92,7 @@ fn forall_bodies_preserve_prepared_expected_types() {
                 &(),
             );
             let environment = TyEnv::from_iter([(target_def, terminal.into())]);
-            let root = tycker.data.root(tycker.db);
+            let root = tycker.root;
 
             let checked = TyEnvT::new(environment.clone(), root)
                 .tyck(tycker, Action::ana_prepared(expected.into(), &environment))
@@ -185,7 +185,7 @@ fn synthesized_ascriptions_preserve_current_annotations() {
             tycker.statics.annotations_var.insert_new(source_def, vtype.into());
             let environment =
                 TyEnv::from_iter([(source_def, annotation.into()), (target_def, unit.into())]);
-            let root = tycker.data.root(tycker.db);
+            let root = tycker.root;
 
             let checked = TyEnvT::new(environment, root).tyck(tycker, Action::syn()).unwrap();
 

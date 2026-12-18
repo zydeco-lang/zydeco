@@ -8,18 +8,19 @@ use crate::check::source::{
     TyckDiagnostics, TyckObservation,
 };
 use std::sync::Arc;
+use zydeco_foundation::arena::KeySpaceRegistry;
 
 impl<'a> Tycker<'a> {
     /// Create a type checker with fresh statics arenas.
     pub fn new(
-        db: &'a dyn crate::query::TyckDb, data: crate::query::ScopedData<'a>, spans: &'a SpanArena,
+        spaces: &KeySpaceRegistry<su::TermId>, root: su::TermId, spans: &'a SpanArena,
         scoped: &'a ScopedArena,
     ) -> Self {
         let mut statics = StaticsArena::default();
         let intrinsics = IntrinsicStatics::new(&mut statics);
         Self::with_preloaded(
-            db,
-            data,
+            spaces,
+            root,
             spans,
             scoped,
             statics,
@@ -30,24 +31,33 @@ impl<'a> Tycker<'a> {
 
     /// Create a type checker seeded with preloaded dependency interfaces or bodies.
     pub(crate) fn with_preloaded(
-        db: &'a dyn crate::query::TyckDb, data: crate::query::ScopedData<'a>, spans: &'a SpanArena,
+        spaces: &KeySpaceRegistry<su::TermId>, root: su::TermId, spans: &'a SpanArena,
         scoped: &'a ScopedArena, mut statics: StaticsArena, intrinsics: IntrinsicStatics,
         preloaded: PreloadedState,
     ) -> Self {
         statics.reserve(scoped);
-        let source_contexts = TermContexts::collect(scoped, data.root(db));
-        Self::build_tycker(db, data, spans, scoped, statics, intrinsics, source_contexts, preloaded)
+        let source_contexts = TermContexts::collect(scoped, root);
+        Self::build_tycker(
+            spaces,
+            root,
+            spans,
+            scoped,
+            statics,
+            intrinsics,
+            source_contexts,
+            preloaded,
+        )
     }
 
     /// Reconstruct a post-judgment checker over an already-assembled `StaticsArena`
     /// without scanning `TermContexts` again.
     pub(crate) fn from_assembled(
-        db: &'a dyn crate::query::TyckDb, data: crate::query::ScopedData<'a>, spans: &'a SpanArena,
+        spaces: &KeySpaceRegistry<su::TermId>, root: su::TermId, spans: &'a SpanArena,
         scoped: &'a ScopedArena, statics: StaticsArena, intrinsics: IntrinsicStatics,
     ) -> Self {
         let mut tycker = Self::build_tycker(
-            db,
-            data,
+            spaces,
+            root,
             spans,
             scoped,
             statics,
@@ -61,24 +71,22 @@ impl<'a> Tycker<'a> {
 
     /// Prepare a library entry in a private copy of the assembled arena.
     pub(crate) fn for_export(
-        db: &'a dyn crate::query::TyckDb, spans: &'a Arc<SpanArena>, scoped: &'a Arc<ScopedArena>,
+        spaces: &KeySpaceRegistry<su::TermId>, spans: &'a SpanArena, scoped: &'a ScopedArena,
         statics: &StaticsArena, root: su::TermId,
     ) -> Self {
-        let data = crate::query::ScopedData::new(db, spans.clone(), scoped.clone(), root);
         let intrinsics = IntrinsicStatics::from_existing(statics);
-        Self::from_assembled(db, data, spans, scoped, statics.clone(), intrinsics)
+        Self::from_assembled(spaces, root, spans, scoped, statics.clone(), intrinsics)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn build_tycker(
-        db: &'a dyn crate::query::TyckDb, data: crate::query::ScopedData<'a>, spans: &'a SpanArena,
+        spaces: &KeySpaceRegistry<su::TermId>, root: su::TermId, spans: &'a SpanArena,
         scoped: &'a ScopedArena, statics: StaticsArena, intrinsics: IntrinsicStatics,
         source_contexts: TermContexts, preloaded: PreloadedState,
     ) -> Self {
         Self {
-            allocator: DefGenAllocator::new(db.generated_def_spaces(), data.root(db)),
-            db,
-            data,
+            allocator: DefGenAllocator::new(spaces, root),
+            root,
             spans,
             scoped,
             source_contexts,
@@ -204,8 +212,10 @@ impl<'a> Tycker<'a> {
     pub fn run_source(&mut self, root: su::TermId) -> Result<TermAnnId> {
         let root = self.run_judgments(root);
         self.finish_judgments();
+        // Even a rejected judgment can leave useful solutions for tooling.
+        self.resolve_holes_and_collect();
         let root = root?;
-        self.finish_check()?;
+        self.normalize_and_validate()?;
         self.elaborate_static_root(root)?;
         Ok(root)
     }
@@ -230,23 +240,21 @@ impl<'a> Tycker<'a> {
 
     /// Check a source while retaining static facts from a rejected term.
     pub fn check_source_outcome(mut self, root: su::TermId) -> SourceCheckOutcome {
-        match self.run_source(root) {
+        let result = self.run_source(root);
+        self.into_source_outcome(result)
+    }
+
+    pub(crate) fn into_source_outcome(mut self, result: Result<TermAnnId>) -> SourceCheckOutcome {
+        let result = result.map_err(|_| self.error_diagnostics());
+        self.strip_checker_state();
+        let statics = Arc::new(self.statics);
+        let observations = self.observations;
+        match result {
             | Ok(root) => {
-                self.strip_checker_state();
-                SourceCheckOutcome::Checked(CheckedSource {
-                    statics: std::sync::Arc::new(self.statics),
-                    root,
-                    observations: self.observations,
-                })
+                SourceCheckOutcome::Checked(CheckedSource { statics, root, observations })
             }
-            | Err(ReportedError) => {
-                let diagnostics = self.error_diagnostics();
-                self.strip_checker_state();
-                SourceCheckOutcome::Rejected(RejectedSource {
-                    statics: std::sync::Arc::new(self.statics),
-                    diagnostics,
-                    observations: self.observations,
-                })
+            | Err(diagnostics) => {
+                SourceCheckOutcome::Rejected(RejectedSource { statics, diagnostics, observations })
             }
         }
     }

@@ -1,25 +1,14 @@
 //! Checker regressions for source reuse, inference, projection, and completion.
 
 use super::*;
-
-use std::sync::{Arc, Mutex};
+use crate::environment::TyEnv;
+use std::sync::Arc;
 
 #[salsa::db]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct TestDb {
     storage: salsa::Storage<Self>,
     generated_def_spaces: Arc<zydeco_foundation::arena::KeySpaceRegistry<su::TermId>>,
-    pub(super) pending: Arc<Mutex<Option<Arc<crate::query::PendingParts>>>>,
-}
-
-impl Default for TestDb {
-    fn default() -> Self {
-        Self {
-            storage: salsa::Storage::default(),
-            generated_def_spaces: Default::default(),
-            pending: Arc::new(Mutex::new(None)),
-        }
-    }
 }
 
 #[salsa::db]
@@ -30,12 +19,7 @@ impl crate::query::TyckDb for TestDb {
     fn generated_def_spaces(&self) -> &Arc<zydeco_foundation::arena::KeySpaceRegistry<su::TermId>> {
         &self.generated_def_spaces
     }
-
-    fn pending_parts(&self) -> &Arc<Mutex<Option<Arc<crate::query::PendingParts>>>> {
-        &self.pending
-    }
 }
-use crate::environment::TyEnv;
 
 pub(super) fn with_tycker<T>(
     build: impl FnOnce(
@@ -49,14 +33,7 @@ pub(super) fn with_tycker<T>(
     let (root, context) = build(&mut allocator, &mut scoped);
 
     let spans = su::SpanArena::default();
-    let db = TestDb::default();
-    *db.pending.lock().unwrap() = Some(Arc::new(crate::query::PendingParts {
-        spans: spans.clone(),
-        scoped: scoped.clone(),
-        root,
-    }));
-    let data = crate::query::intern_pending(&db);
-    let mut tycker = Tycker::new(&db, data, &spans, &scoped);
+    let mut tycker = Tycker::new(&Default::default(), root, &spans, &scoped);
     test(&mut tycker, context);
 }
 
@@ -75,7 +52,7 @@ pub(super) fn with_empty_tycker(test: impl FnOnce(&mut Tycker<'_>)) {
 fn kind_normalization_stores_only_changed_forms() {
     with_empty_tycker(|tycker| {
         let unchanged = Alloc::alloc(tycker, ss::VType, (), &());
-        let root = tycker.data.root(tycker.db);
+        let root = tycker.root;
         let fill = Alloc::alloc(tycker, root, (), &());
         let pending = Alloc::alloc(tycker, fill, (), &());
         tycker.statics.solus.insert_new(fill, unchanged.into());

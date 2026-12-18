@@ -84,7 +84,7 @@ fn repeated_field_search_reuses_materialization_until_inference_changes() {
         assert!(after_first > before);
         assert_eq!(after_second, after_first);
 
-        let site = tycker.data.root(tycker.db);
+        let site = tycker.root;
         let fill: ss::FillId = Alloc::alloc(tycker, ss::InferenceSite::Term(site), (), &());
         assert!(fill.fill(tycker, unit.into()).is_ok());
         let third =

@@ -18,7 +18,7 @@ fn lexical_substitution_specializes_a_solved_hole_without_mutating_its_solution(
         let source_def: DefId = tycker.fresh_def();
         let source = Alloc::alloc(tycker, source_def, vtype, &());
         let solution = Alloc::alloc(tycker, Prod(vec![source, source]), vtype, &());
-        let site = tycker.data.root(tycker.db);
+        let site = tycker.root;
         let fill: FillId = Alloc::alloc(tycker, InferenceSite::Term(site), (), &());
         let hole: TypeId = Alloc::alloc(tycker, fill, vtype, &Default::default());
         assert!(fill.fill(tycker, solution.into()).is_ok());

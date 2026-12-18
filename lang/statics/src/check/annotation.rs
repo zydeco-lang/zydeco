@@ -117,7 +117,7 @@ mod tests {
             let environment = TyEnv::new();
             let vtype = ss::VType.build(tycker, &environment);
             let unit = ss::UnitTy.build(tycker, &environment);
-            let root = tycker.data.root(tycker.db);
+            let root = tycker.root;
             let fill = Alloc::alloc(tycker, root, (), &());
             let pending: ss::TypeId = Alloc::alloc(tycker, fill, vtype, environment.skolem_scope());
             let scopes = tycker.statics.fill_scopes.iter().count();
@@ -150,7 +150,7 @@ mod tests {
             let unit = ss::UnitTy.build(tycker, &environment);
             let integer = ss::PrimitiveTy(ss::PrimitiveType::Integer(ss::IntegerType::Int))
                 .build(tycker, &environment);
-            let root = tycker.data.root(tycker.db);
+            let root = tycker.root;
             let fill = Alloc::alloc(tycker, root, (), &());
             let pending: ss::TypeId = Alloc::alloc(tycker, fill, vtype, environment.skolem_scope());
             let partly_unknown: ss::TypeId =
@@ -179,7 +179,7 @@ mod tests {
             let environment = TyEnv::new();
             let vtype = ss::VType.build(tycker, &environment);
             let unit = ss::UnitTy.build(tycker, &environment);
-            let root = tycker.data.root(tycker.db);
+            let root = tycker.root;
             let fill = Alloc::alloc(tycker, root, (), &());
             let pending: ss::TypeId = Alloc::alloc(tycker, fill, vtype, environment.skolem_scope());
             tycker.statics.solus.insert_new(fill, unit.into());

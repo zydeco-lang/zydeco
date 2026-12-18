@@ -12,21 +12,6 @@ pub trait TyckDb: salsa::Database {
     fn generated_def_spaces(
         &self,
     ) -> &std::sync::Arc<zydeco_foundation::arena::KeySpaceRegistry<su::TermId>>;
-
-    /// The slot through which programs assembled outside the source pipeline
-    /// cross into the query graph; salsa requires an active query to create
-    /// tracked structs. See [`intern_pending`].
-    fn pending_parts(
-        &self,
-    ) -> &std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<PendingParts>>>>;
-}
-
-/// A resolved program assembled outside the source pipeline, waiting to enter
-/// the query graph through [`intern_pending`].
-pub struct PendingParts {
-    pub spans: su::SpanArena,
-    pub scoped: su::ScopedArena,
-    pub root: su::TermId,
 }
 
 /// The name-resolved program of one source snapshot.

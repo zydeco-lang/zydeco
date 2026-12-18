@@ -4,11 +4,10 @@ use crate::StaticsArena;
 use crate::check::judgment::Tyck;
 use crate::check::source::InferenceRegion;
 use crate::check::{
-    Action, CheckedExport, CheckedLibrary, CheckedSource, CheckedUnit, CompletionTyping,
-    LibraryCheckError, PreloadedState, RejectedSource, ReportedError, SourceCheckOutcome,
-    TyckDiagnostics, TyckError, Tycker,
+    Action, CheckedExport, CheckedLibrary, CheckedUnit, CompletionTyping, LibraryCheckError,
+    PreloadedState, ReportedError, TyckDiagnostics, TyckError, Tycker,
 };
-use crate::query::{ScopedData, TyckDb, TyckOutput};
+use crate::query::{TyckDb, TyckOutput};
 use crate::surface_syntax as su;
 use crate::syntax::*;
 use std::sync::Arc;
@@ -229,13 +228,12 @@ fn take_preloaded_state(
 
 /// Check one closed compilation unit against preloaded dependency interfaces (and bodies for `@[monadic]`).
 pub fn check_unit(db: &dyn TyckDb, input: UnitCheckInput<'_>) -> CheckedUnitOutput {
-    let data = ScopedData::new(db, Arc::clone(input.spans), Arc::clone(input.scoped), input.root);
     let mut preloaded = transplant::preload_for_unit_check(input.deps, input.has_monadic);
     let prechecked = take_preloaded_state(&mut preloaded, input.boundary_deps);
     let local_base = ArenaOffsets::current(&preloaded.statics);
     let mut tycker = Tycker::with_preloaded(
-        db,
-        data,
+        db.generated_def_spaces(),
+        input.root,
         input.spans,
         input.scoped,
         preloaded.statics,
@@ -313,41 +311,23 @@ pub fn assemble_program(
         assembled.statics.retain_normalized_annotations();
     }
 
-    let data = ScopedData::new(db, spans.clone(), scoped.clone(), root_term);
-    let mut tycker =
-        Tycker::from_assembled(db, data, &spans, &scoped, assembled.statics, assembled.intrinsics);
+    let mut tycker = Tycker::from_assembled(
+        db.generated_def_spaces(),
+        root_term,
+        &spans,
+        &scoped,
+        assembled.statics,
+        assembled.intrinsics,
+    );
     tycker.errors = assembled.errors;
     tycker.observations = assembled.observations;
 
-    let outcome = if !any_rejected && let Some(root) = assembled.root {
-        match tycker.elaborate_static_root(root) {
-            | Ok(()) => {
-                tycker.strip_checker_state();
-                SourceCheckOutcome::Checked(CheckedSource {
-                    statics: Arc::new(tycker.statics),
-                    root,
-                    observations: tycker.observations,
-                })
-            }
-            | Err(ReportedError) => {
-                let diagnostics = tycker.error_diagnostics();
-                tycker.strip_checker_state();
-                SourceCheckOutcome::Rejected(RejectedSource {
-                    statics: Arc::new(tycker.statics),
-                    diagnostics,
-                    observations: tycker.observations,
-                })
-            }
-        }
+    let result = if !any_rejected && let Some(root) = assembled.root {
+        tycker.elaborate_static_root(root).map(|()| root)
     } else {
-        let diagnostics = tycker.error_diagnostics();
-        tycker.strip_checker_state();
-        SourceCheckOutcome::Rejected(RejectedSource {
-            statics: Arc::new(tycker.statics),
-            diagnostics,
-            observations: tycker.observations,
-        })
+        Err(ReportedError)
     };
+    let outcome = tycker.into_source_outcome(result);
     TyckOutput { scoped, outcome }
 }
 
@@ -355,13 +335,12 @@ pub fn assemble_program(
 pub fn check_unit_completion(
     db: &dyn TyckDb, input: UnitCompletionInput<'_>,
 ) -> UnitCompletionOutput {
-    let data = ScopedData::new(db, Arc::clone(input.spans), Arc::clone(input.scoped), input.root);
     let mut preloaded = transplant::preload_for_unit_check(input.deps, input.has_monadic);
     let prechecked = take_preloaded_state(&mut preloaded, input.boundary_deps);
     let local_base = ArenaOffsets::current(&preloaded.statics);
     let mut tycker = Tycker::with_preloaded(
-        db,
-        data,
+        db.generated_def_spaces(),
+        input.root,
         input.spans,
         input.scoped,
         preloaded.statics,
@@ -402,7 +381,8 @@ pub fn prepare_assembled_library(
     db: &dyn TyckDb, spans: Arc<SpanArena>, scoped: Arc<ScopedArena>, statics: &StaticsArena,
     root_term: su::TermId, root: TermAnnId, contract: &LibraryContract,
 ) -> std::result::Result<CheckedLibrary, LibraryCheckError> {
-    let mut tycker = Tycker::for_export(db, &spans, &scoped, statics, root_term);
+    let mut tycker =
+        Tycker::for_export(db.generated_def_spaces(), &spans, &scoped, statics, root_term);
     let exports: Vec<CheckedExport> = tycker.prepare_library(root, contract)?;
     tycker.strip_checker_state();
     Ok(CheckedLibrary { exports })
@@ -413,7 +393,8 @@ pub fn prepare_assembled_unit(
     db: &dyn TyckDb, spans: Arc<SpanArena>, scoped: Arc<ScopedArena>, statics: &StaticsArena,
     root_term: su::TermId, root: TermAnnId,
 ) -> std::result::Result<CheckedUnit, LibraryCheckError> {
-    let mut tycker = Tycker::for_export(db, &spans, &scoped, statics, root_term);
+    let mut tycker =
+        Tycker::for_export(db.generated_def_spaces(), &spans, &scoped, statics, root_term);
     let initializer = tycker.prepare_unit(root)?;
     tycker.strip_checker_state();
     Ok(CheckedUnit { initializer })
@@ -422,6 +403,7 @@ pub fn prepare_assembled_unit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::SourceCheckOutcome;
     use crate::check::tests::TestDb;
     use zydeco_foundation::arena::KeySpaceRegistry;
     use zydeco_surface::scoped::{ResolveFolder, ResolvedUnitOut, UnitResolveConfig};
@@ -549,7 +531,8 @@ mod tests {
             AssembledUnitInput { interface: &unit.interface, body: &unit.body, dep_to_global: &[] };
         let assembled = assemble_program(db, spans.clone(), scoped.clone(), root, &[input]);
         let checked = assembled.outcome.into_result().unwrap();
-        let mut tycker = Tycker::for_export(db, &spans, &scoped, &checked.statics, root);
+        let mut tycker =
+            Tycker::for_export(db.generated_def_spaces(), &spans, &scoped, &checked.statics, root);
         if let Some(contract) = contract {
             tycker.prepare_library(checked.root, &contract).unwrap();
         } else {

@@ -180,22 +180,6 @@ This difference is not reported.
   so the [existential cases](../../lang/tests/cases/existential) establish intended uses.
   Any semantic change belongs in the package-introduction account, not in this item.
 
-## Unused non-query source lifecycle
-
-Observed at `e2dd8979` on 2026-11-05 and still present on 2026-12-18.
-[C3 query and checker ownership](../references/compiler/src/sessions-and-queries.md#query-and-checker-ownership)
-assigns checking to a mutable `Tycker` run within the per-unit pipeline.
-The public [checker methods](../../lang/statics/src/check/driver.rs) also expose a separate entry point.
-`check_source` calls `check_source_outcome`, which calls `run_source`.
-There are no other in-tree callers of these three `Tycker` methods.
-They repeat the judgment, finalization and static elaboration steps
-of the [coarse source request](../../lang/statics/src/query/source.rs) used by `check_resolved`.
-After a judgment failure the query preserves static facts, while `run_source` returns early.
-
-- [ ] Check external use before removing `Tycker::{run_source, check_source, check_source_outcome}`
-  or consolidating their orchestration with the query.
-  Retain the rejected outcome and its facts.
-
 ## Duplicated High-SPS traversals and helpers
 
 [C2](../references/compiler/src/compiler-data.md#choosing-and-composing-traversals) calls
@@ -217,23 +201,6 @@ The following differences matter when consolidating the implementations.
 - [ ] Share structural child updates while keeping binder freshening, scope and stack rules explicit.
 - [ ] Share common predicates and test both matchers with recursive prefixes, repeated stack bindings,
   duplicate tags and potentially trapping operands before changing their accepted shapes.
-
-## Repeated checks of externally resolved trees
-
-On 2026-12-18, two calls to [`CompilerSession::check_resolved`](../../lang/session/src/source/query.rs)
-in one session returned the first result twice.
-Supply separate scoped arenas and fresh roots for `Triv` and `Hole` without an intervening revision.
-In this order both calls succeed. In reverse order both fail.
-In either order the second output lacks its input root.
-Each tree checked in a fresh session gets the expected result.
-
-Writing `PendingParts` into the session mutex does not change a tracked input
-of [`intern_pending`](../../lang/statics/src/query/source.rs). Ordinary source analysis uses the
-[per-unit queries](../references/compiler/src/sessions-and-queries.md#query-and-checker-ownership).
-
-- [ ] Give the external request an input identity or pass the supplied parts directly to the checker.
-  Assert acceptance of `Triv`, rejection of `Hole`, and ownership of the returned root in both orders.
-  Preserve the rejected facts when consolidating the [checker entry points](#unused-non-query-source-lifecycle).
 
 ## Jumps from closed labels to outer local labels
 

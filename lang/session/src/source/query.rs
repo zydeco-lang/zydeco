@@ -242,45 +242,15 @@ pub(super) trait SourceQueryDb: salsa::Database + zydeco_statics::query::TyckDb 
 
 /// Long-lived source inputs and memoized compiler queries.
 #[salsa::db]
+#[derive(Clone, Default)]
 pub struct CompilerSession {
     storage: Storage<Self>,
     generated_def_spaces: Arc<KeySpaceRegistry<zydeco_statics::surface_syntax::TermId>>,
     unit_def_spaces: Arc<KeySpaceRegistry<usize>>,
     next_file_id: Arc<AtomicU32>,
     files: DashMap<PathBuf, SourceInput>,
-    pending: Arc<std::sync::Mutex<Option<Arc<zydeco_statics::query::PendingParts>>>>,
     #[cfg(test)]
     counters: Arc<super::unit::QueryCounters>,
-}
-
-impl Clone for CompilerSession {
-    fn clone(&self) -> Self {
-        Self {
-            storage: self.storage.clone(),
-            generated_def_spaces: self.generated_def_spaces.clone(),
-            unit_def_spaces: self.unit_def_spaces.clone(),
-            next_file_id: self.next_file_id.clone(),
-            files: self.files.clone(),
-            pending: Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(test)]
-            counters: self.counters.clone(),
-        }
-    }
-}
-
-impl Default for CompilerSession {
-    fn default() -> Self {
-        Self {
-            storage: Storage::default(),
-            generated_def_spaces: Default::default(),
-            unit_def_spaces: Default::default(),
-            next_file_id: Arc::new(AtomicU32::new(0)),
-            files: DashMap::new(),
-            pending: Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(test)]
-            counters: Default::default(),
-        }
-    }
 }
 
 #[salsa::db]
@@ -292,12 +262,6 @@ impl zydeco_statics::query::TyckDb for CompilerSession {
         &self,
     ) -> &Arc<KeySpaceRegistry<zydeco_statics::surface_syntax::TermId>> {
         &self.generated_def_spaces
-    }
-
-    fn pending_parts(
-        &self,
-    ) -> &Arc<std::sync::Mutex<Option<Arc<zydeco_statics::query::PendingParts>>>> {
-        &self.pending
     }
 }
 
@@ -666,18 +630,14 @@ impl CompilerSession {
 
     /// Check a resolved program constructed outside the source pipeline.
     ///
-    /// Salsa requires an active query to create tracked structs, so the arenas
-    /// cross into the query graph through the session's pending-parts slot.
-    /// Intended for tests and tools that own the intermediate arenas.
+    /// Caller-owned arenas can change even when the root ID stays the same.
+    /// Check them directly so they neither reuse nor invalidate file-backed queries.
     pub fn check_resolved(
         &self, spans: zydeco_surface::textual::syntax::SpanArena,
         scoped: zydeco_surface::scoped::arena::ScopedArena,
         root: zydeco_surface::scoped::syntax::TermId,
     ) -> zydeco_statics::query::TyckOutput {
-        *self.pending.lock().expect("pending check slot poisoned") =
-            Some(Arc::new(zydeco_statics::query::PendingParts { spans, scoped, root }));
-        let data = zydeco_statics::query::intern_pending(self);
-        zydeco_statics::query::check_source(self, data)
+        zydeco_statics::query::TyckOutput::check_resolved(self, &spans, Arc::new(scoped), root)
     }
 
     /// The normalized type of a typed node, memoized per analysis.
@@ -937,6 +897,8 @@ fn term_annotation_at<'db>(
 mod tests {
     use super::{CompilerSession, SourcePath, SourceQueryDb};
     use std::{path::Path, sync::Arc};
+    use zydeco_foundation::arena::IdAllocator;
+    use zydeco_surface::scoped::{arena::ScopedScope, syntax as su};
     use zydeco_surface::textual::SourceNumber;
 
     struct Fixture {
@@ -1187,10 +1149,79 @@ mod tests {
         assert_eq!(identities, IdentitySnapshot::new(&after.statics));
     }
 
+    impl CompilerSession {
+        fn assert_resolved_triv(&self, root: su::TermId) {
+            let mut scoped = su::ScopedArena::default();
+            scoped.terms.insert_new(root, su::Triv.into());
+            let output = self.check_resolved(su::SpanArena::default(), scoped, root);
+            let checked = output.outcome.into_result().expect("Triv must check");
+            assert!(matches!(output.scoped.terms[&root], su::Term::Triv(_)));
+            assert!(matches!(checked.root, zydeco_statics::TermAnnId::Value(_, _)));
+            assert_eq!(checked.statics.term_annotation(root), Some(checked.root));
+        }
+
+        fn assert_resolved_hole(&self, root: su::TermId) {
+            let mut scoped = su::ScopedArena::default();
+            scoped.terms.insert_new(root, su::Hole.into());
+            let output = self.check_resolved(su::SpanArena::default(), scoped, root);
+            let zydeco_statics::SourceCheckOutcome::Rejected(rejected) = output.outcome else {
+                panic!("a bare Hole must be rejected");
+            };
+            assert!(matches!(output.scoped.terms[&root], su::Term::Hole(_)));
+            assert!(
+                rejected
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == zydeco_statics::TyckDiagnosticCode::SortMismatch)
+            );
+            assert!(
+                rejected
+                    .statics
+                    .fills
+                    .iter()
+                    .any(|(_, &site)| site == zydeco_statics::InferenceSite::Term(root))
+            );
+        }
+    }
+
+    #[test]
+    fn check_resolved_rejects_hole_after_triv() {
+        let session = CompilerSession::default();
+        session.assert_resolved_triv(IdAllocator::<ScopedScope>::new().alloc());
+        session.assert_resolved_hole(IdAllocator::<ScopedScope>::new().alloc());
+    }
+
+    #[test]
+    fn check_resolved_accepts_triv_after_hole() {
+        let session = CompilerSession::default();
+        session.assert_resolved_hole(IdAllocator::<ScopedScope>::new().alloc());
+        session.assert_resolved_triv(IdAllocator::<ScopedScope>::new().alloc());
+    }
+
+    #[test]
+    fn check_resolved_uses_current_arena_without_invalidating_file_queries() {
+        let fixture = Fixture::new();
+        let file = fixture.write("root.zy", "ret 1");
+        let session = CompilerSession::default();
+        let analysis = session.analyze(&file).unwrap();
+        let program = session.checked_program(&analysis).unwrap();
+        session.query_counters().reset();
+
+        // A new arena can even reuse the same root ID in a cloned session.
+        let root = IdAllocator::<ScopedScope>::new().alloc();
+        session.assert_resolved_triv(root);
+        session.clone().assert_resolved_hole(root);
+        session.assert_resolved_triv(root);
+
+        let repeated = session.analyze(&file).unwrap();
+        let reused = session.checked_program(&repeated).unwrap();
+        assert!(Arc::ptr_eq(&analysis, &repeated));
+        assert!(Arc::ptr_eq(&program.statics, &reused.statics));
+        assert_eq!(session.query_counters().snapshot(), Default::default());
+    }
+
     #[test]
     fn independent_sessions_separate_identical_source_ids_and_release_their_registries() {
-        use zydeco_foundation::arena::IdAllocator;
-        use zydeco_surface::scoped::{arena::ScopedScope, syntax as su};
         let root = IdAllocator::<ScopedScope>::new().alloc();
         let mut scoped = su::ScopedArena::default();
         scoped.terms.insert_new(root, su::Triv.into());

@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn completion_capture_keeps_distinct_analytic_constraints() {
         with_empty_tycker(|tycker| {
-            let root = tycker.data.root(tycker.db);
+            let root = tycker.root;
             tycker.set_completion_target(root);
             let environment = TyEnv::new();
             let vtype = ss::VType.build(tycker, &environment);
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn completion_capture_uses_the_prepared_lexical_annotation() {
         with_empty_tycker(|tycker| {
-            let root = tycker.data.root(tycker.db);
+            let root = tycker.root;
             tycker.set_completion_target(root);
             let empty = TyEnv::new();
             let vtype = ss::VType.build(tycker, &empty);
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn completion_capture_preserves_an_unresolved_expected_type_category() {
         with_empty_tycker(|tycker| {
-            let root = tycker.data.root(tycker.db);
+            let root = tycker.root;
             tycker.set_completion_target(root);
             let environment = TyEnv::new();
             let vtype = ss::VType.build(tycker, &environment);

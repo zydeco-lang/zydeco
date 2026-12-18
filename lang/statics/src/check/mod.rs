@@ -76,10 +76,8 @@ pub struct Tycker<'a> {
     /// Issuer of generated [`DefId`]s for this type-checking run.
     #[as_mut(DefGenAllocator)]
     allocator: DefGenAllocator,
-    /// The salsa database this check runs within.
-    pub db: &'a dyn crate::query::TyckDb,
-    /// The name-resolved program snapshot being checked.
-    pub data: crate::query::ScopedData<'a>,
+    /// The resolved root for this run's lexical contexts and generated definitions.
+    pub root: su::TermId,
     pub spans: &'a SpanArena,
     #[as_ref(ScopedArena)]
     pub scoped: &'a ScopedArena,

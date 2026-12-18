@@ -145,13 +145,20 @@ that preserve its exported classifier and residual static interface backdate imp
 Only units containing `@[monadic]` request dependency bodies directly during unit checking.
 
 For interactive submissions, `CompilerSession::install_repl_entry`, `check_repl_path`,
-and `check_repl_entry` check each numbered entry directly against the session graph
-and return a `ReplEntry` without writing synthetic wrapper files.
+and `check_repl_entry` check each numbered entry directly against the session graph and return a `ReplEntry`
+without writing synthetic wrapper files.
+
+`CompilerSession::check_resolved` checks the supplied root and arenas on every call.
+The caller can supply different syntax under the same root ID without changing a file revision.
+This path shares the [checker](../../../../lang/statics/src/check/driver.rs) with the tracked `check_source` query
+and leaves its memo and the file-backed queries untouched.
+Both paths retain partial static facts and diagnostics when checking fails.
+
 `Tycker::new` allocates shared intrinsic singletons directly into a fresh `StaticsArena`
 via [`IntrinsicStatics`](../../../../lang/statics/src/check/intrinsics.rs),
 and uses a root-keyed `DefGenAllocator` (`KeySpaceRegistry<su::TermId>`) for generated `DefId`s.
 Checking, unification, fill resolution, substitutions, opening of packed values, copattern elaboration,
-and monadic/static elaboration all execute directly inside one mutable `Tycker` pass over `ScopedData`.
+and monadic/static elaboration all execute inside one mutable `Tycker` pass over the resolved syntax.
 Unfinished intermediate state (`fill_trail`, `tasks`, `lub_cache`,
 `field_materializations`) stays inside `Tycker` without per-node Salsa keys or mirrored arena tables,
 and `Tycker::strip_checker_state` releases construction-only kind-interning indexes

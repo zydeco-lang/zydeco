@@ -40,7 +40,7 @@ fn raw_folder_preserves_identities_and_leaves_visit_policy_to_the_client() {
 fn hole_resolution_reuses_changed_shared_tails_and_collects_distinct_missing_solutions() {
     TestFixture::run(|tycker| {
         let (vtype, _) = TestFixture::kinds(tycker);
-        let site = InferenceSite::Term(tycker.data.root(tycker.db));
+        let site = InferenceSite::Term(tycker.root);
         let solved: FillId = Alloc::alloc(tycker, site, (), &());
         let missing: FillId = Alloc::alloc(tycker, site, (), &());
         let other: FillId = Alloc::alloc(tycker, site, (), &());

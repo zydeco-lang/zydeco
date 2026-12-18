@@ -267,8 +267,7 @@ impl Tycker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::tests::{TestDb, with_tycker};
-    use std::sync::Arc;
+    use crate::check::tests::with_tycker;
 
     #[test]
     fn expected_kinds_do_not_elaborate_imported_sources() {
@@ -280,14 +279,7 @@ mod tests {
         scoped.terms.insert_new(boundary, su::SourceBoundary(hole).into());
 
         let spans = su::SpanArena::default();
-        let db = TestDb::default();
-        *db.pending.lock().unwrap() = Some(Arc::new(crate::query::PendingParts {
-            spans: spans.clone(),
-            scoped: scoped.clone(),
-            root: boundary,
-        }));
-        let data = crate::query::intern_pending(&db);
-        let mut tycker = Tycker::new(&db, data, &spans, &scoped);
+        let mut tycker = Tycker::new(&Default::default(), boundary, &spans, &scoped);
         let env = TyEnv::default();
         let expected = Alloc::alloc(&mut tycker, ss::VType, (), &());
         let checked = TyEnvT::new(env, boundary).tyck(&mut tycker, Action::ana(expected.into()));
@@ -312,14 +304,7 @@ mod tests {
         scoped.terms.insert_new(boundary, su::SourceBoundary(hole).into());
 
         let spans = su::SpanArena::default();
-        let db = TestDb::default();
-        *db.pending.lock().unwrap() = Some(Arc::new(crate::query::PendingParts {
-            spans: spans.clone(),
-            scoped: scoped.clone(),
-            root: boundary,
-        }));
-        let data = crate::query::intern_pending(&db);
-        let mut tycker = Tycker::new(&db, data, &spans, &scoped);
+        let mut tycker = Tycker::new(&Default::default(), boundary, &spans, &scoped);
         let result =
             TyEnvT::new(TyEnv::default(), boundary).tyck(&mut tycker, Action::ana(AnnId::Set));
 
@@ -348,7 +333,7 @@ mod tests {
                 (root, (provider, first, second))
             },
             |tycker, (provider, first, second)| {
-                let root = tycker.data.root(tycker.db);
+                let root = tycker.root;
 
                 let checked = TyEnvT::new(TyEnv::new(), root).tyck(tycker, Action::syn()).unwrap();
 
@@ -448,7 +433,7 @@ mod tests {
                 (root, (provider, first, second))
             },
             |tycker, (provider, first, second)| {
-                let root = tycker.data.root(tycker.db);
+                let root = tycker.root;
                 assert!(tycker.run_judgments(root).is_err());
                 for source in [provider, first, second] {
                     assert!(tycker.visited_terms.contains(&source));
