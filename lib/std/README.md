@@ -499,13 +499,20 @@ See the [search contract](../../docs/references/library/src/memory/views-and-buf
 for equality, prefix and suffix removal, overlapping matches and empty patterns.
 
 `str/split view separator` returns a `List Str`
-of [shared fields](../../docs/references/library/src/memory/views-and-buffers.md#splitting-into-shared-views),
-preserving leading, trailing and consecutive empty fields.
-An empty separator returns `Nil`. With a nonempty separator, even an empty input produces one field.
-For directional traversal use `match_indices` or `rmatch_indices`.
+of [shared fields](../../docs/references/library/src/memory/views-and-buffers.md#splitting-into-shared-views).
+It preserves leading, trailing and consecutive empty fields.
+An empty separator returns `Nil`.
+With a nonempty separator, even an empty input produces one field.
+
+Use `match_indices` or `rmatch_indices` for directional traversal.
 See [matches](../../docs/references/library/src/memory/views-and-buffers.md#traversing-matches) and
 [split variants and lines](../../docs/references/library/src/memory/views-and-buffers.md#directional-splits-and-lines)
 for empty patterns, field limits and line endings.
+
+`str` and `byte_slice` share
+[ASCII checks and trimming](../../docs/references/library/src/memory/views-and-buffers.md#ascii-operations-on-both-view-types).
+`str/split_ascii_whitespace` keeps only nonempty words.
+
 `str/uncons` reads one scalar and returns the remaining view.
 `str/fold_char_indices` supplies each scalar and its relative byte offset.
 See the [view contract](../../docs/references/library/src/memory/views-and-buffers.md#utf-8-text-views)

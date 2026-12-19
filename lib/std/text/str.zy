@@ -1,5 +1,6 @@
 let (/ByteSlice; /byte_slice; /bool; /option; /List; /list) = @(import("../data/package.zy")) in
 let search = @(import("../data/byte-search.zy")) in
+let ascii = @(import("../data/byte-ascii.zy")) in
 let (/uint8) = @(import("../numeric/package.zy")) in
 let (/numeric; /text) = @(import("../primitive/package.zy")) in
 let int = numeric/int in
@@ -39,6 +40,12 @@ let StrSig =
           * (#split_terminator :: Thk (Str -> Str -> Ret (List Str)))
           * (#rsplit_terminator :: Thk (Str -> Str -> Ret (List Str)))
           * (#lines :: Thk (Str -> Ret (List Str)))
+          * (#is_ascii :: Thk (Str -> Ret Bool))
+          * (#eq_ignore_ascii_case :: Thk (Str -> Str -> Ret Bool))
+          * (#trim_ascii :: Thk (Str -> Ret Str))
+          * (#trim_ascii_start :: Thk (Str -> Ret Str))
+          * (#trim_ascii_end :: Thk (Str -> Ret Str))
+          * (#split_ascii_whitespace :: Thk (Str -> Ret (List Str)))
           * (#uncons :: Thk (Str -> Ret (Option (Char * Str))))
           * (#fold_left :: Thk (forall (A : VType) . Str -> A -> Thk (A -> Char -> Ret A) -> Ret A))
           * (
@@ -330,6 +337,20 @@ let ! lines (view : Str) : Ret (List Str) =
   do newline <- ! as_str "\n";
   ! split_fields view newline bool/false +Lines()
 in
+-- ASCII whitespace cannot occur within a multi-byte scalar.
+let ! split_ascii_whitespace (view : Str) : Ret (List Str) =
+  let R = Ret (List Str) in
+  do size <- ! byte_length view;
+  let fix scan (edge : Int) (fields : List Str) : R =
+    do start <- ! ascii/skip view edge bool/false bool/true;
+    ! int/eq R start size { ! list/reverse Str fields } {
+      do stop <- ! ascii/skip view start bool/false bool/false;
+      do word <- ! range view start stop;
+      ! scan stop +Cons(word, fields)
+    }
+  in
+  ! scan 0 +Nil()
+in
 -- A nonempty Str starts with a complete scalar. Failed reads or invalid code points
 -- here would violate the seal, so they must not be treated as ordinary exhaustion.
 let ! read (view : Str) (index : Int) : Ret Int =
@@ -438,6 +459,12 @@ seal (
     = split_terminator,
     = rsplit_terminator,
     = lines,
+    #is_ascii = byte_slice/is_ascii,
+    #eq_ignore_ascii_case = byte_slice/eq_ignore_ascii_case,
+    #trim_ascii = byte_slice/trim_ascii,
+    #trim_ascii_start = byte_slice/trim_ascii_start,
+    #trim_ascii_end = byte_slice/trim_ascii_end,
+    = split_ascii_whitespace,
     = uncons,
     = fold_left,
     = fold_char_indices

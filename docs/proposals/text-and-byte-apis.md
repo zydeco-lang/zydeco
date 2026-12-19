@@ -15,17 +15,17 @@ and the existing [UTF-8 construction plan](utf8-text.md).
 
 ## Scope and dependencies
 
-P0 establishes shared read operations.
-P1 serves common consumers. P2 depends on concrete usage.
-A through C are implemented. D can proceed independently.
-For E and F, the ASCII conversions depend on D, while repeat and snapshots can proceed separately.
+P0 establishes shared read operations. P1 serves common consumers.
+P2 depends on concrete usage. A through D are implemented.
+E and F can reuse their search and ASCII operations.
+Keep text construction and byte snapshots separate so each can preserve its own validation and failure rules.
 
 | Batch | Priority | State | Depends on | Scope |
 | --- | --- | --- | --- | --- |
 | A | P0 | Implemented | Checked byte windows | Text comparison, prefix and suffix handling, forward and reverse search, one-shot splits |
 | B | P0 | Implemented | Shared comparison helper and existing slices | Byte endpoints, splits, comparison and membership, text boundary rounding |
 | C | P1 | Implemented | A | Directional, limited, inclusive and terminator splits, matches, match indices and lines |
-| D | P1 | Proposed | Byte reads only | ASCII classification, case-insensitive comparison, trimming and ASCII whitespace splitting |
+| D | P1 | Implemented | Byte reads only | ASCII classification, case-insensitive comparison, trimming and ASCII whitespace splitting |
 | E | P1 | Proposed | Existing materialization, A for replacement, D for ASCII conversion | Repeat, replace, replacen and ASCII case conversion with checked construction |
 | F | P1 | Proposed | Byte windows, managed imports, D for ASCII conversion | Independent byte snapshots, validated shared text, binary repeat and ASCII case conversion |
 | G | P2 | Proposed | A and B, numeric parsing | Optional and repeated affix removal, circumfix removal and integer parsing on views |
@@ -49,6 +49,9 @@ and reconstruction with `str/join`.
   Check [matches](../../lib/tests/std/str-matches.zy)
   and [directional splits and lines](../../lib/tests/std/str-fields.zy), including reverse overlap,
   bounded output and CRLF.
+- D follows the
+  [ASCII contract](../references/library/src/memory/views-and-buffers.md#ascii-operations-on-both-view-types).
+  Run the [ASCII view tests](../../lib/tests/std/ascii-views.zy) over the entire byte domain, including VT and FF.
 
 For subsequent batches, test both pure package imports and the assembled library.
 Compare compatible behavior with Rust and test deliberate differences separately.
@@ -59,10 +62,6 @@ window and split regressions passing.
 
 These are candidate names. Settle the return types, invalid inputs and traversal order before implementing each group.
 
-- **D, ASCII.** Share byte classification across `is_ascii`, `eq_ignore_ascii_case`,
-  `trim_ascii`, `trim_ascii_start` and `trim_ascii_end` on both view types.
-  Add `str/split_ascii_whitespace`.
-  Test every octet, including VT and FF.
 - **E, text construction.** Build `repeat`, `replace`, `replacen`, `to_ascii_lowercase` and `to_ascii_uppercase` on the
   [materialization protocol](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string).
   Decide how empty replacement patterns behave.

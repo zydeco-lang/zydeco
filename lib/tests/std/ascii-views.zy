@@ -1,0 +1,135 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/Str; /str; /string; /int; /List; /bool; /byte_slice; /ByteSlice; /bytes) = builtin |> (
+  @(import(/std))
+) in
+let (/str = pure) = @(import(/std/text)) in
+let (/byte_slice = binary) = @(import(/std/data)) in
+let (/numeric) = @(import(/std/primitive/ops)) in
+let fix fields (parts : List Str) (expected : List String) : Ret Unit =
+  match expected
+  | +Nil() =>
+    @[partial]
+    let +Nil() = parts in
+    ret ()
+  | +Cons(want, more) =>
+    @[partial]
+    let +Cons(piece, rest) = parts in
+    do actual <- ! str/to_string piece;
+    @[partial]
+    do +True() <- ! string/eq actual want;
+    ! fields rest more
+  end
+in
+let ! window (s : String) : Ret ByteSlice =
+  do raw <- ! string/as_byte_array s;
+  ! binary/from_byte_array raw
+in
+-- One managed array contains the entire byte domain in index order.
+let fix octets (b : UInt8) (tail : List UInt8) : Ret (List UInt8) =
+  match b
+  | 0 => ret +Cons(0, tail)
+  | _ =>
+    do previous <- ! numeric/uint8/sub b 1;
+    ! octets previous +Cons(b, tail)
+  end
+in
+do values <- ! octets 255 +Nil();
+do raw <- ! bytes/from_list values;
+@[partial]
+do +Some(array) <- ! bytes/to_byte_array raw;
+do all <- ! binary/from_byte_array array;
+do spaces <- ! window " \t\n\r\u{c}";
+do capitals <- ! window "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+let fix verify (i : Int) : Ret Unit =
+  @[partial]
+  do +Some(one) <- ! binary/slice all i 1;
+  @[partial]
+  do +Some(b) <- ! binary/first one;
+  do expected <- ! int/lt i 128;
+  do ascii <- ! byte_slice/is_ascii one;
+  @[partial]
+  do +True() <- ! bool/eq expected ascii;
+  do space <- ! binary/contains spaces b;
+  do trimmed <- ! binary/trim_ascii one;
+  do blank <- ! byte_slice/is_empty trimmed;
+  @[partial]
+  do +True() <- ! bool/eq space blank;
+  @[partial]
+  do +True() <- ! binary/eq_ignore_ascii_case one one;
+  -- Only ASCII capitals compare equal to the byte 32 positions above them.
+  do offset <- ! numeric/int/gt (Ret Int) i 223 { ret 0 } { ! int/add i 32 };
+  @[partial]
+  do +Some(other) <- ! byte_slice/slice all offset 1;
+  do letter <- ! binary/contains capitals b;
+  do equal <- ! byte_slice/eq_ignore_ascii_case one other;
+  @[partial]
+  do +True() <- ! bool/eq letter equal;
+  ! numeric/int/eq (Ret Unit) i 255 { ret () } {
+    do next <- ! int/add i 1;
+    ! verify next
+  }
+in
+do _ <- ! verify 0;
+-- Nested binary windows and text windows share classification without changing other bytes.
+do padded <- ! window "[\t\0a\u{b}\u{c} ]";
+@[partial]
+do +Some(inner) <- ! binary/slice padded 1 6;
+@[partial]
+do +True() <- ! binary/is_ascii inner;
+do head <- ! binary/trim_ascii_start inner;
+do tail <- ! byte_slice/trim_ascii_end inner;
+do both <- ! byte_slice/trim_ascii inner;
+@[partial]
+do 5 <- ! binary/length head;
+@[partial]
+do 4 <- ! binary/length tail;
+@[partial]
+do 3 <- ! binary/length both;
+@[partial]
+do +Some(0) <- ! binary/first both;
+@[partial]
+do +Some(11) <- ! binary/last both;
+@[partial]
+do +False() <- ! byte_slice/eq_ignore_ascii_case head both;
+do outer <- ! string/as_str "[ \téA\u{b}中\u{c}\r]";
+@[partial]
+do +Some(view) <- ! pure/get outer 1 12;
+@[partial]
+do +False() <- ! str/is_ascii view;
+do start <- ! str/trim_ascii_start view;
+do stop <- ! pure/trim_ascii_end view;
+do token <- ! pure/trim_ascii view;
+do _ <- ! fields +Cons(start, +Cons(stop, +Cons(token, +Nil()))) +Cons(
+  "éA\u{b}中\u{c}\r",
+  +Cons(" \téA\u{b}中", +Cons("éA\u{b}中", +Nil()))
+);
+do lower <- ! string/as_str "éa\u{b}中";
+do upper <- ! string/as_str "ÉA\u{b}中";
+@[partial]
+do +True() <- ! pure/eq_ignore_ascii_case lower token;
+@[partial]
+do +False() <- ! str/eq_ignore_ascii_case upper token;
+do actual <- ! pure/split_ascii_whitespace view;
+do _ <- ! fields actual +Cons("éA\u{b}中", +Nil());
+do empty <- ! string/as_str "";
+do blank <- ! string/as_str " \t\n\r\u{c}";
+@[partial]
+do +True() <- ! pure/is_ascii empty;
+@[partial]
+do +True() <- ! str/is_ascii blank;
+@[partial]
+do +True() <- ! str/eq_ignore_ascii_case empty empty;
+do trimmed <- ! str/trim_ascii blank;
+@[partial]
+do +True() <- ! pure/is_empty trimmed;
+do actual <- ! str/split_ascii_whitespace empty;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/split_ascii_whitespace blank;
+do _ <- ! fields actual +Nil();
+do mixed <- ! string/as_str "a \t\n中\u{a0}Z\u{c}\0\r🙂";
+do actual <- ! str/split_ascii_whitespace mixed;
+do _ <- ! fields actual +Cons("a", +Cons("中\u{a0}Z", +Cons("\0", +Cons("🙂", +Nil()))));
+! process/exit 0

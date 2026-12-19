@@ -1,0 +1,110 @@
+-- ASCII operations preserve every byte outside the ASCII range.
+let (/ByteSlice; /byte_slice) = @(import("byte-slice.zy")) in
+let (/numeric) = @(import("../primitive/package.zy")) in
+let int = numeric/int in
+let byte = numeric/uint8 in
+let ! is_ascii (view : ByteSlice) : Ret Bool =
+  let fix scan (at : Int) : Ret Bool =
+    do item <- ! byte_slice/get view at;
+    match item
+    | +None() => ret +True()
+    | +Some(b) =>
+      ! byte/lt (Ret Bool) b 128 {
+        do next <- ! int/add at 1;
+        ! scan next
+      } { ret +False() }
+    end
+  in
+  ! scan 0
+in
+let ! lowercase (b : UInt8) : Ret UInt8 =
+  let same = { ret b } in
+  ! byte/lt (Ret UInt8) b 65 same {
+    ! byte/gt (Ret UInt8) b 90 same { ! byte/add b 32 }
+  }
+in
+let ! eq_ignore_ascii_case (left : ByteSlice) (right : ByteSlice) : Ret Bool =
+  let R = Ret Bool in
+  do size <- ! byte_slice/length left;
+  do other <- ! byte_slice/length right;
+  let different : Thk R = { ret +False() } in
+  ! int/eq R size other {
+    let fix scan (at : Int) : R =
+      ! int/eq R at size { ret +True() } {
+        @[partial]
+        do +Some(a) <- ! byte_slice/get left at;
+        @[partial]
+        do +Some(b) <- ! byte_slice/get right at;
+        do x <- ! lowercase a;
+        do y <- ! lowercase b;
+        ! byte/eq R x y {
+          do next <- ! int/add at 1;
+          ! scan next
+        } different
+      }
+    in
+    ! scan 0
+  } different
+in
+-- HT, LF, FF, CR and space. Vertical tab (11) is not ASCII whitespace in Rust.
+let ! whitespace (b : UInt8) : Ret Bool =
+  match b
+  | 9 => ret +True()
+  | 10 => ret +True()
+  | 12 => ret +True()
+  | 13 => ret +True()
+  | 32 => ret +True()
+  | _ => ret +False()
+  end
+in
+-- An edge lies between bytes. Return the opposite edge of the run, even at an empty window.
+let ! skip (view : ByteSlice) (start : Int) (backward : Bool) (spaces : Bool) : Ret Int =
+  let fix scan (edge : Int) : Ret Int =
+    do index <-
+      match backward
+      | +True() => ! int/sub edge 1
+      | +False() => ret edge
+      end;
+    do item <- ! byte_slice/get view index;
+    match item
+    | +None() => ret edge
+    | +Some(b) =>
+      do space <- ! whitespace b;
+      match (space, spaces)
+      | (+True(), +False()) => ret edge
+      | (+False(), +True()) => ret edge
+      | _ =>
+        match backward
+        | +True() => ! scan index
+        | +False() =>
+          do next <- ! int/add index 1;
+          ! scan next
+        end
+      end
+    end
+  in
+  ! scan start
+in
+let ! trim_ascii_start (view : ByteSlice) : Ret ByteSlice =
+  do lo <- ! skip view 0 +False() +True();
+  do size <- ! byte_slice/length view;
+  do count <- ! int/sub size lo;
+  @[partial]
+  do +Some(rest) <- ! byte_slice/slice view lo count;
+  ret rest
+in
+let ! trim_ascii_end (view : ByteSlice) : Ret ByteSlice =
+  do size <- ! byte_slice/length view;
+  do hi <- ! skip view size +True() +True();
+  @[partial]
+  do +Some(rest) <- ! byte_slice/slice view 0 hi;
+  ret rest
+in
+let ! trim_ascii (view : ByteSlice) : Ret ByteSlice =
+  do rest <- ! trim_ascii_start view;
+  ! trim_ascii_end rest
+in
+(
+  = skip,
+  #ops = (= is_ascii, = eq_ignore_ascii_case, = trim_ascii, = trim_ascii_start, = trim_ascii_end)
+)

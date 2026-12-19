@@ -263,6 +263,26 @@ Empty input returns `Nil`, a single LF gives `[""]` and a final LF adds no extra
 The [field tests](../../../../../lib/tests/std/str-fields.zy) cover both directions, count limits,
 nested UTF-8 windows and partial line endings.
 
+### ASCII Operations on Both View Types
+
+`byte_slice` and `str` share the [same ASCII operations](../../../../../lib/std/data/byte-ascii.zy).
+`is_ascii` accepts an empty view or any view containing only bytes below 128.
+`eq_ignore_ascii_case` requires equal byte lengths and compares corresponding bytes
+after folding ASCII `A` through `Z` to lowercase.
+Other bytes compare exactly, so `éA` matches `éa` and `ÉA` does not.
+
+`trim_ascii_start`, `trim_ascii_end` and `trim_ascii` return a shared view of the same type,
+removing whitespace from the start, the end or both ends respectively.
+ASCII whitespace consists of HT, LF, FF, CR and space (bytes 9, 10, 12, 13 and 32).
+Vertical tab (11), NUL and nonbreaking space stay intact.
+Removing whole ASCII bytes preserves scalar boundaries in text.
+Binary windows need no encoding validation.
+
+`str/split_ascii_whitespace` returns a `List Str` of nonempty runs between those same whitespace bytes.
+Empty input and all-whitespace input yield `Nil`.
+The [ASCII tests](../../../../../lib/tests/std/ascii-views.zy) check all 256 byte values
+as well as text and binary windows.
+
 ### Scalar Traversal
 
 `str/uncons` returns `Some` with the first `Char` and the remaining `Str`, or `None` for an empty view.

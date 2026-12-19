@@ -4,6 +4,7 @@ let (/Option) = @(import("option.zy")) in
 let (/Either) = @(import("either.zy")) in
 let (/ByteSlice; /byte_slice) = @(import("byte-slice.zy")) in
 let slice_ops = @(import("byte-slice-ops.zy")) in
+let ascii = @(import("byte-ascii.zy")) in
 let (/numeric; /byte_array) = @(import("../primitive/package.zy")) in
 let int = numeric/int in
 begin
@@ -417,7 +418,7 @@ begin
       = tail,
       = get
     ),
-    #byte_slice = (byte_slice, slice_ops),
+    #byte_slice = (byte_slice, slice_ops, ascii/ops),
     #byte_array = (
       #length = byte_array/length,
       #get = byte_array_get,
