@@ -545,6 +545,9 @@ surrogate code points, and values above the Unicode range with `none`.
 Read it through `byte_array` from `std/data` or the assembled `std`.
 `string/as_byte_array` shares the UTF-8 bytes of a `String` in constant time.
 `byte_array/to_string` validates the entire array and returns `Option String`, sharing the same storage on success.
+For a subrange, `byte_slice/to_str` from `std/text` or `std`
+[validates the visible window](../../docs/references/library/src/memory/views-and-buffers.md#validating-a-byte-window)
+and returns `Option Str` sharing the original storage.
 See the [UTF-8 round trips and rejected encodings](../tests/std/byte-array-utf8.zy).
 The [primitive contract](../../docs/references/language/src/primitives-and-capabilities.md#managed-byte-arrays)
 describes bounds and the raw import requirements.

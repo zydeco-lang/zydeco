@@ -11,7 +11,7 @@ let (
 =
   @(import("numeric/package.zy"))
 in
-let (/Str; /char; /string; /str) = @(import("text/package.zy")) in
+let (/Str; /char; /string; /str; /byte_slice = text_slice) = @(import("text/package.zy")) in
 let (/Additive; /Multiplicative; /PartialEquality; /PartialOrder; /Numeric) = @(import(
   "numeric/dictionary.zy"
 )) in
@@ -53,7 +53,7 @@ begin
       = either,
       = list,
       = byte_array,
-      #byte_slice = (byte_slice, materialize/byte_slice)
+      #byte_slice = (byte_slice, text_slice, materialize/byte_slice)
     ),
     (
       #int8 = (int8, codecs/int8),

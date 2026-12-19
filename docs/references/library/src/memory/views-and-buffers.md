@@ -141,6 +141,21 @@ into a [`ByteSlice`](#managed-byte-slices) and maintains the invariant that both
 An arbitrary byte slice cannot be used as a `Str`.
 Nested views share the original array, so a small token can keep the entire input alive.
 
+### Validating a Byte Window
+
+`byte_slice/to_str : Thk (ByteSlice -> Ret (Option Str))` is available from `std/text` and `std`.
+The [validator](../../../../../lib/std/text/validate-utf8.zy) reads only the visible window.
+It checks the leading and continuation bytes of each scalar, including the restrictions
+that exclude overlong encodings, surrogates and values above U+10FFFF.
+A truncated final sequence or an invalid interior byte returns `None`.
+A valid window returns `Some` of a sealed `Str` sharing the same byte range.
+The surrounding bytes need not be valid text.
+Empty windows and embedded NUL bytes are valid, even if an empty window sits inside a scalar of the surrounding array.
+A successful scan takes linear time without scratch storage or a payload copy.
+
+The [window tests](../../../../../lib/tests/std/byte-slice-utf8.zy) compare the result with whole-array validation
+after copying just the selected bytes.
+
 ### Checked Byte Ranges
 
 All offsets are relative to the current view.

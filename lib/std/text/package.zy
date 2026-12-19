@@ -2,7 +2,7 @@
 let (/List; /bool; /option; /list) = @(import("../data/package.zy")) in
 let (/int) = @(import("../numeric/package.zy")) in
 let (/text) = @(import("../primitive/package.zy")) in
-let (/Str; /as_str; /str) = @(import("str.zy")) in
+let (/Str; /as_str; /to_str; /str) = @(import("str.zy")) in
 let char = text/char in
 let string = text/string in
 begin
@@ -111,6 +111,7 @@ begin
   pack (= Str as Str)
   where
     = str,
+    #byte_slice = = to_str,
     #char = (
       #to_string = char/to_string,
       #codepoint = char/codepoint,

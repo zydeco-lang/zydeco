@@ -1,0 +1,48 @@
+-- Validate exactly one managed window, with no reads into the surrounding array.
+let (/ByteSlice; /byte_slice; /bool) = @(import("../data/package.zy")) in
+let (/numeric) = @(import("../primitive/package.zy")) in
+let byte = numeric/uint8 in
+let int = numeric/int in
+let ! valid (view : ByteSlice) : Ret Bool =
+  let R = Ret Bool in
+  let bad : Thk R = { ret bool/false } in
+  -- After the first continuation every remaining byte is in 80..BF.
+  let fix scan (index : Int) (remaining : Int) (lo : UInt8) (hi : UInt8) : R =
+    do item <- ! byte_slice/get view index;
+    match item
+    | +None() => ! int/eq R remaining 0 { ret bool/true } bad
+    | +Some(b) =>
+      do next <- ! int/add index 1;
+      let ! resume (count : Int) : R = ! scan next count 128 191 in
+      match remaining
+      | 0 =>
+        match b
+        -- E0 and F0 exclude overlong encodings. ED excludes surrogates. F4 caps U+10FFFF.
+        | 224 => ! scan next 2 160 191
+        | 237 => ! scan next 2 128 159
+        | 240 => ! scan next 3 144 191
+        | 244 => ! scan next 3 128 143
+        | _ =>
+          ! byte/lt R b 128 { ! resume 0 } {
+            ! byte/lt R b 194 bad {
+              ! byte/lt R b 224 { ! resume 1 } {
+                ! byte/lt R b 240 { ! resume 2 } {
+                  ! byte/lt R b 244 { ! resume 3 } bad
+                }
+              }
+            }
+          }
+        end
+      | _ =>
+        ! byte/lt R b lo bad {
+          ! byte/gt R b hi bad {
+            do rest <- ! int/sub remaining 1;
+            ! resume rest
+          }
+        }
+      end
+    end
+  in
+  ! scan 0 0 128 191
+in
+valid

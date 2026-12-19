@@ -17,7 +17,8 @@ and the existing [UTF-8 construction plan](utf8-text.md).
 
 P0 establishes shared read operations. P1 serves common consumers.
 P2 depends on concrete usage. A through E are implemented.
-F already shares repetition, byte snapshots and ASCII conversion with E. Window validation remains.
+F shares repetition, byte snapshots and ASCII conversion with E. Validated shared text is available.
+Independent text snapshots from byte windows remain.
 Keep text construction and byte snapshots separate so each can preserve its own validation and failure rules.
 
 | Batch | Priority | State | Depends on | Scope |

@@ -1,0 +1,196 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/Str; /str; /string; /int; /List; /ByteSlice; /bytes; /byte_array; /byte_slice) = builtin |> (
+  @(import(/std))
+) in
+let (/numeric) = @(import(/std/primitive/ops)) in
+let (/byte_slice = pure) = @(import(/std/text)) in
+let ! window (octets : List UInt8) : Ret ByteSlice =
+  do raw <- ! bytes/from_list octets;
+  @[partial]
+  do +Some(array) <- ! bytes/to_byte_array raw;
+  ! byte_slice/from_byte_array array
+in
+-- The runtime checks the exact same bytes after an independent copy.
+let ! compare (view : ByteSlice) : Ret Unit =
+  do copy <- ! byte_slice/to_byte_array view;
+  do expected <- ! byte_array/to_string copy;
+  do actual <- ! pure/to_str view;
+  match expected
+  | +None() =>
+    @[partial]
+    let +None() = actual in
+    ret ()
+  | +Some(text) =>
+    @[partial]
+    let +Some(shared) = actual in
+    do bytes <- ! str/as_byte_slice shared;
+    @[partial]
+    do +True() <- ! byte_slice/eq bytes view;
+    do chars <- ! str/length shared;
+    do count <- ! string/length text;
+    @[partial]
+    do +True() <- ! int/eq chars count;
+    ret ()
+  end
+in
+-- Include ASCII on each side to defeat validators that inspect only the endpoints.
+let ! reject (middle : List UInt8) : Ret Unit =
+  do view <- ! window +Cons(97, middle);
+  @[partial]
+  do +None() <- ! byte_slice/to_str view;
+  ! compare view
+in
+do _ <- ! reject +Cons(128, +Cons(98, +Nil()));
+do _ <- ! reject +Cons(191, +Cons(98, +Nil()));
+do _ <- ! reject +Cons(192, +Cons(128, +Cons(98, +Nil())));
+do _ <- ! reject +Cons(193, +Cons(191, +Cons(98, +Nil())));
+do _ <- ! reject +Cons(194, +Cons(98, +Nil()));
+do _ <- ! reject +Cons(194, +Cons(127, +Cons(98, +Nil())));
+do _ <- ! reject +Cons(194, +Cons(192, +Cons(98, +Nil())));
+do _ <- ! reject +Cons(224, +Cons(159, +Cons(191, +Cons(98, +Nil()))));
+do _ <- ! reject +Cons(237, +Cons(160, +Cons(128, +Cons(98, +Nil()))));
+do _ <- ! reject +Cons(237, +Cons(191, +Cons(191, +Cons(98, +Nil()))));
+do _ <- ! reject +Cons(225, +Cons(128, +Cons(98, +Nil())));
+do _ <- ! reject +Cons(225, +Cons(128, +Cons(192, +Cons(98, +Nil()))));
+do _ <- ! reject +Cons(240, +Cons(143, +Cons(191, +Cons(191, +Cons(98, +Nil())))));
+do _ <- ! reject +Cons(244, +Cons(144, +Cons(128, +Cons(128, +Cons(98, +Nil())))));
+do _ <- ! reject +Cons(245, +Cons(128, +Cons(128, +Cons(128, +Cons(98, +Nil())))));
+do _ <- ! reject +Cons(255, +Cons(98, +Nil()));
+do _ <- ! reject +Cons(240, +Cons(159, +Cons(153, +Cons(65, +Cons(98, +Nil())))));
+do _ <- ! reject +Cons(240, +Cons(159, +Cons(153, +Cons(98, +Nil()))));
+-- Shortest and longest encodings on either side of reserved ranges.
+do value <- ! window +Cons(194, +Cons(128, +Nil()));
+@[partial]
+do +Some(letter) <- ! byte_slice/to_str value;
+@[partial]
+do 1 <- ! str/length letter;
+do _ <- ! compare value;
+do value <- ! window +Cons(223, +Cons(191, +Nil()));
+@[partial]
+do +Some(letter) <- ! byte_slice/to_str value;
+@[partial]
+do 1 <- ! str/length letter;
+do _ <- ! compare value;
+do value <- ! window +Cons(224, +Cons(160, +Cons(128, +Nil())));
+@[partial]
+do +Some(letter) <- ! byte_slice/to_str value;
+@[partial]
+do 1 <- ! str/length letter;
+do _ <- ! compare value;
+do value <- ! window +Cons(237, +Cons(159, +Cons(191, +Nil())));
+@[partial]
+do +Some(letter) <- ! byte_slice/to_str value;
+@[partial]
+do 1 <- ! str/length letter;
+do _ <- ! compare value;
+do value <- ! window +Cons(238, +Cons(128, +Cons(128, +Nil())));
+@[partial]
+do +Some(letter) <- ! byte_slice/to_str value;
+@[partial]
+do 1 <- ! str/length letter;
+do _ <- ! compare value;
+do value <- ! window +Cons(239, +Cons(191, +Cons(191, +Nil())));
+@[partial]
+do +Some(letter) <- ! byte_slice/to_str value;
+@[partial]
+do 1 <- ! str/length letter;
+do _ <- ! compare value;
+do value <- ! window +Cons(240, +Cons(144, +Cons(128, +Cons(128, +Nil()))));
+@[partial]
+do +Some(letter) <- ! byte_slice/to_str value;
+@[partial]
+do 1 <- ! str/length letter;
+do _ <- ! compare value;
+do value <- ! window +Cons(244, +Cons(143, +Cons(191, +Cons(191, +Nil()))));
+@[partial]
+do +Some(letter) <- ! byte_slice/to_str value;
+@[partial]
+do 1 <- ! str/length letter;
+do _ <- ! compare value;
+-- Exhaust all subwindows. Include empty windows inside scalars and truncated final sequences.
+do full <- ! window +Cons(
+  255,
+  +Cons(
+    0,
+    +Cons(
+      195,
+      +Cons(
+        169,
+        +Cons(
+          228,
+          +Cons(
+            184,
+            +Cons(
+              173,
+              +Cons(240, +Cons(159, +Cons(153, +Cons(130, +Cons(97, +Cons(255, +Nil()))))))
+            )
+          )
+        )
+      )
+    )
+  )
+);
+let fix ranges (start : Int) (count : Int) : Ret Unit =
+  do part <- ! byte_slice/slice full start count;
+  match part
+  | +None() =>
+    do next <- ! int/add start 1;
+    ! numeric/int/gt (Ret Unit) next 13 { ret () } { ! ranges next 0 }
+  | +Some(view) =>
+    do _ <- ! compare view;
+    do longer <- ! int/add count 1;
+    ! ranges start longer
+  end
+in
+do _ <- ! ranges 0 0;
+-- Only the sealed text escapes. Both surrounding sentinel bytes are invalid UTF-8.
+let ! saved : Ret Str =
+  do outer <- ! window +Cons(
+    255,
+    +Cons(
+      0,
+      +Cons(
+        195,
+        +Cons(
+          169,
+          +Cons(
+            228,
+            +Cons(
+              184,
+              +Cons(
+                173,
+                +Cons(240, +Cons(159, +Cons(153, +Cons(130, +Cons(97, +Cons(255, +Nil()))))))
+              )
+            )
+          )
+        )
+      )
+    )
+  );
+  @[partial]
+  do +Some(inner) <- ! byte_slice/slice outer 1 12;
+  @[partial]
+  do +Some(view) <- ! byte_slice/slice inner 0 11;
+  @[partial]
+  do +Some(text) <- ! pure/to_str view;
+  ret text
+in
+do text <- ! saved;
+let fix grow (s : String) (n : Int) : Ret Int =
+  match n
+  | 0 => ! string/byte_length s
+  | _ =>
+    do larger <- ! string/append s s;
+    do next <- ! int/sub n 1;
+    ! grow larger next
+  end
+in
+@[partial]
+do 524288 <- ! grow "0123456789abcdef" 15;
+do result <- ! str/to_string text;
+@[partial]
+do +True() <- ! string/eq result "\0é中🙂a";
+! process/exit 0

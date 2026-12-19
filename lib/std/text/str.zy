@@ -1,12 +1,14 @@
 let (/ByteSlice; /byte_slice; /bool; /option; /List; /list) = @(import("../data/package.zy")) in
 let search = @(import("../data/byte-search.zy")) in
 let ascii = @(import("../data/byte-ascii.zy")) in
+let valid_utf8 = @(import("validate-utf8.zy")) in
 let (/uint8) = @(import("../numeric/package.zy")) in
 let (/numeric; /text) = @(import("../primitive/package.zy")) in
 let int = numeric/int in
 let StrSig =
   exists (= Str : VType) .
       (#as_str :: Thk (String -> Ret Str))
+    * (#to_str :: Thk (ByteSlice -> Ret (Option Str)))
     * (
         #str :: (
             (#as_byte_slice :: Thk (Str -> Ret ByteSlice))
@@ -56,11 +58,15 @@ let StrSig =
         )
       )
 in
--- Only a complete String or a subrange with two scalar boundaries can enter the seal.
+-- Full strings, validated byte windows and boundary-preserving subranges enter the seal.
 let Str = ByteSlice in
 let ! as_str (source : String) : Ret Str =
   do array <- ! text/string/as_byte_array source;
   ! byte_slice/from_byte_array array
+in
+let ! to_str (bytes : ByteSlice) : Ret (Option Str) =
+  do valid <- ! valid_utf8 bytes;
+  ! bool/if (Ret (Option Str)) valid { ret +Some(bytes) } { ret +None() }
 in
 let ! as_byte_slice (view : Str) : Ret ByteSlice = ret view in
 let byte_length = byte_slice/length in
@@ -426,6 +432,7 @@ in
 seal (
   = Str,
   = as_str,
+  = to_str,
   #str = (
     = as_byte_slice,
     = byte_length,
