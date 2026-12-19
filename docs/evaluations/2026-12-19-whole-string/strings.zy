@@ -1,0 +1,46 @@
+-- Run with operation (0 append, 1 split_at, 2 split_once), iterations and blocks per half.
+param (/OS; /process; builtin) : @(import("lib/std/builtin.zy")) in
+let (/numeric) = @(import("lib/std/primitive/package.zy")) in
+let (/string) = builtin |> (@(import("lib/std/std.zy"))) in
+let (/run; /report) = builtin |> (@(import("bench/support/three.zy"))) in
+let int = numeric/int in
+let ! measure (kind : Int) (count : Int) (blocks : Int) : OS =
+  let fix make (n : Int) (unit : String) (acc : String) : Ret String =
+    ! int/eq (Ret String) n 0 { ret acc } {
+      do next <- ! int/sub n 1;
+      do text <- ! string/append acc unit;
+      ! make next unit text
+    }
+  in
+  do left <- ! make blocks "éλ🙂" "";
+  do rest <- ! int/sub blocks 1;
+  do right <- ! make rest "abcdefgh" ":bcdefgh";
+  do source <- ! string/append left right;
+  do boundary <- ! int/mul blocks 3;
+  let fix loop (n : Int) (a : Int) (b : Int) : OS =
+    ! int/eq OS n 0 { ! report a b count } {
+      do next <- ! int/sub n 1;
+      ! int/eq OS kind 0 {
+        do text <- ! string/append left right;
+        do size <- ! string/byte_length text;
+        do total <- ! int/add a size;
+        ! loop next total b
+      } {
+        do pieces <- ! int/eq (Ret (Option (String * String))) kind 1 {
+          ! string/split_at source boundary
+        } { ! string/split_once source ':' };
+        match pieces
+        | +None() => ! process/exit 3
+        | +Some(x, y) =>
+          do size_x <- ! string/byte_length x;
+          do size_y <- ! string/byte_length y;
+          do sum_x <- ! int/add a size_x;
+          do sum_y <- ! int/add b size_y;
+          ! loop next sum_x sum_y
+        end
+      }
+    }
+  in
+  ! loop count 0 0
+in
+! run measure
