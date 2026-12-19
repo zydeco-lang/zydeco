@@ -1,17 +1,16 @@
-# A small UTF-8 text interface
+# UTF-8 construction and traversal costs
 
-A scanner needs to advance through text.
-A parser also needs to save a position and return part of the input.
-Neither needs to choose an allocator or decide what happens on the first write.
-The [read-only text view](../references/library/src/memory/views-and-buffers.md#utf-8-text-views)
-already supports both tasks.
-This proposal builds on it to move whole-string algorithms into Zydeco source.
-Construction and copy-on-write belong to separate libraries.
-The [library roadmap](text-and-byte-apis.md) tracks API batches and their dependencies.
+[Whole-string algorithms](../references/library/src/memory/views-and-buffers.md#whole-string-operations) now live
+in Zydeco source.
+The [language boundary](../references/language/src/primitives-and-capabilities.md#text-and-raw-scalar-storage)
+keeps the immutable UTF-8 representation and checked scalar construction.
+The [library roadmap](text-and-byte-apis.md) records the completed API batches.
 
-This is a design draft. The
-[current scalar-indexed contract](../references/language/src/primitives-and-capabilities.md#text-and-raw-scalar-storage)
-and [standard library](../../lib/std/text/package.zy) still apply.
+The open questions concern copying during publication, ownership of a future growable buffer
+and the cost of scanning shared text.
+A parser can save a `Str`, try a branch and reuse the original value on failure.
+A token spanning two positions can be cut from the saved input using the number of bytes consumed.
+A scanner can count and hash scalars without a separate length pass.
 
 ## What to take from Rust
 
@@ -36,185 +35,19 @@ This lets `Cow<str>` start with a literal.
 `Cow<String>` would borrow `&String`, requiring an existing buffer object.
 Neither form belongs in the representation of every immutable string.
 
-## Which operations require compiler support?
+## Cost of the baseline and direct construction
 
-Keep the current literal types, the immutable flat representation and the guarantee
-that every `Char` is a Unicode scalar.
-Source algorithms can use the [existing byte projection and checked load](#reading-managed-storage).
-Creating a new flat value also needs a trusted way to publish text, already present in the memory interface.
-
-The distinction is about what source programs can express.
-A primitive can lower to a load or a checked conversion without a host call.
-Conversely a source algorithm may compile to a bulk operation without making that operation part of the language.
-The table covers the `String` and `Char` operations in [the primitive package](../../lib/std/primitive/package.zy).
-Literals, numeric rendering, I/O and foreign value exchange continue to use the same valid representations.
-
-| Current operation | Final home | Implementation and observable behavior |
-| --- | --- | --- |
-| `string/byte_length` | Primitive | Read the encoded size of a whole value, including embedded NUL bytes. |
-| `string/as_byte_array` | Primitive | Share the entire encoding for checked byte access. |
-| `char/codepoint` | Primitive | Project a `Char` to its exact nonnegative `Int` value. |
-| `char/from_codepoint` | Primitive | Construct `Char` only for `0..=0x10FFFF` excluding `0xD800..=0xDFFF`. |
-| `string/length` | Source | Count leading bytes in validated text. No need to construct each `Char`. |
-| `string/get` | Source | Reject negative indices, advance to the scalar ordinal and decode there. The end index fails. |
-| `string/eq` | Source | Compare byte lengths and octets, stopping at the first mismatch. No normalization. |
-| `string/parse_int` | Source | Parse signed decimal in the numeric library using the byte reader. |
-| `string/split_at` | Source with publication | Locate a scalar boundary, accepting both endpoints. Materialize the two ranges only for the whole-string API. |
-| `string/split_once` | Source with publication | Find the first matching scalar, exclude its entire encoding and allow empty pieces. Absence selects failure. |
-| `string/append` | Source with publication | Place two ranges consecutively with a checked total size. |
-| `char/to_string` | Source with publication | Encode one scalar into one to four octets and publish the initialized bytes. |
-
-The runtime knows how to read a `String` and construct an abstract `Char`.
-Ordinary integer tests alone cannot produce that typed value.
-Keep the check and construction together so direct intrinsic calls cannot forge a surrogate.
-Test the full `Int` before narrowing, including values above `0xFFFFFFFF`.
-The [interpreter](../../lang/dynamics/src/impls.rs) distinguishes character and integer literals even
-when the [native implementation](../../runtime/clif.rs) can reuse the same tagged bits.
-With these boundaries, decoding uses `from_codepoint` and encoding uses `codepoint`.
-Neither needs the other text algorithm.
-
-Match the [existing parser](../../lang/host/src/string.rs) on an optional ASCII sign followed
-by one or more ASCII digits.
-Reject whitespace, separators, trailing bytes and values outside the
-[machine integer range](../references/language/src/primitives-and-capabilities.md#scalar-ranges-and-conversions).
-Accumulate a nonpositive `n` from zero so the most negative `Int` remains representable.
-Set `limit` to `Int.MIN` for a minus sign and `-Int.MAX` otherwise.
-For each digit `d`, reject `n < limit / 10` before multiplication, with division truncating toward zero.
-Then reject `10 * n < limit + d` before setting `n = 10 * n - d`.
-Negate the result only for a positive sign or no sign.
-This avoids relying on overflow detection after wrapping arithmetic.
-
-## Reading managed storage
-
-Use the [managed byte array operations](../references/language/src/primitives-and-capabilities.md#managed-byte-arrays)
-to read UTF-8.
-Project the whole string once with `string/as_byte_array`, then read each octet
-with `byte_array/get`, including continuation bytes.
-The reverse operation `byte_array/to_string` validates the entire array.
-Neither direction copies the payload.
-The [backend contract](../references/compiler/src/builtins-and-foreign-calls.md) describes storage sharing.
-The [byte slice library](../references/library/src/memory/views-and-buffers.md#managed-byte-slices)
-already supports arbitrary byte ranges.
-A text slice also needs to establish scalar boundaries.
-
-Keep the managed or static object intact.
-The [native collector](../references/compiler/src/native-runtime.md#safepoint-roots-and-control-stack)
-relocates managed objects through payload bases.
-An interior address cannot serve as the root for a substring.
-A text view keeps the underlying byte array as an ordinary traced value through its byte slice.
-For numeric decoding, [the numeric library](../../lib/std/numeric/package.zy) supplies exact widening
-through `uint8/to_int`.
-
-The existing [`Bytes`](../references/library/src/memory/views-and-buffers.md#immutable-owners-and-source-bytes)
-has a different storage contract.
-Its allocations are retained until runtime teardown.
-Routing every read through `bytes/from_string` would copy the input into that storage.
-Rust’s `as_bytes()` motivates a read-only interpretation of the same bytes.
-In Zydeco a byte iterator can use the checked load directly.
-Keep `bytes/from_string` as an explicit export and `bytes/to_string` as a checked UTF-8 import.
-Arbitrary bytes enter the text domain only after validation.
-
-## Scanning and parsing
-
-The [read-only `Str` interface](../references/library/src/memory/views-and-buffers.md#utf-8-text-views) provides
-checked subranges, [shared fields](../references/library/src/memory/views-and-buffers.md#splitting-into-shared-views)
-from `str/split`, `uncons` and scalar folds in source.
-A parser can save a `Str`, try a branch and reuse the original value on failure.
-A token spanning two positions can be cut from the saved input using the number of bytes consumed.
-A scanner can accumulate count and checksum together without a length pass.
-The remaining work is to migrate consumers and measure their costs.
-
-## Constructing and materializing text
-
-A view already has a live owner. Only a caller requesting an independent `String` needs to publish bytes.
-Use the existing [raw memory interface](../../lib/std/builtin/memory/raw.zy) as the baseline for all producers.
-In particular, omit the previously considered `string/copy_range` intrinsic.
-A range is one input to the same construction algorithm that handles multiple pieces.
-
-### One publication boundary
-
-`memory/to_string` takes a caller-established readable, initialized address range.
-The [interpreter](../../lang/dynamics/src/memory.rs), [native host](../../runtime/clif_memory.rs)
-and [Wasm host](../../lang/host/src/wasm.rs) validate UTF-8 and copy valid input into an independent string.
-Invalid text reports `InvalidEncoding`.
-Bounds, lifetime and initialization are obligations of the caller.
-This operation bridges unmanaged memory and a language value.
-Even if a library validates its inputs, a direct call must still protect the invariant relied on
-by unchecked runtime readers.
-
-| Producer | How to obtain the bytes |
-| --- | --- |
-| Existing initialized raw range or `Bytes` | Import the selected range directly while its owner is live. |
-| Existing `Buffer` | Inside the buffer module, import its initialized prefix. Keep ownership with the caller for a snapshot. |
-| `Str` or `List Str` | Use [str/to_string, str/concat or str/join](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string). |
-| `string/append` | Reuse the same write loop for two strings without building a list. |
-| `char/to_string` or `from_chars` | Compute UTF-8 widths and emit leading and continuation bytes into the common destination. |
-
-For encoding, choose widths at `0x80`, `0x800` and `0x10000`.
-For a multibyte scalar emit the low six-bit groups as `0x80 + group` from right to left,
-then add the remaining high bits to `0xC0`, `0xE0` or `0xF0`.
-Use a checked numeric `Int` to `UInt8` conversion for stores, alongside the widening operation used for reads.
-Both conversions belong to general numeric support.
-
-For new producers with scattered bytes, follow the construction sequence used by `str/concat`.
-
-1. Check each nonnegative length against `Int.MAX - total` before adding.
-   Check target layout limits before writing. Return the empty literal for an empty result.
-   Only reuse a whole string when the API allows sharing.
-2. Request exactly `total` bytes at alignment 1 from the [chosen allocator](../../lib/std/memory/allocation.zy).
-   Track the initialized prefix.
-   Use `store_u8` for generated bytes and `memory/copy` only between valid unmanaged ranges.
-   Read managed input via `byte_array/get` and keep the original reference live.
-3. Require the prefix to equal `total` before calling `memory/to_string`.
-   Pass only that prefix, never spare capacity or padding.
-   A validation error publishes no value.
-4. On every normal exit after allocation, including fill and import failures, release the original base once
-   through the same allocator with its original size and alignment before invoking any client continuation.
-   Report cleanup failure separately and never retry a potentially completed release.
-   Allocation failure before obtaining a base requires no release.
-
-Keep the write loop private.
-[Ordinary thunks](../references/library/src/memory/manual-memory.md#unsafe-obligations) may escape,
-be dropped or run more than once.
-A public fill callback handed an `Addr` could duplicate a completion or retain an alias.
-The safe surface accepts data, such as a list of views, and owns all writes.
-A custom allocator must satisfy the allocation and release contract.
-No managed pointer goes into raw storage.
-
-The reverse direction can use `byte_array/get` to fill [retained bytes](../../lib/std/text/bytes.zy) directly
-when an explicit export is requested.
-Avoid `memory/from_string` as temporary access to a managed input.
-It creates a retained copy. Likewise `buffer/unsafe/finish_heap` publishes retained `Bytes` until teardown.
-Neither path transfers an allocation into the collector.
-
-### Where to supply memory
-
-[Pure text](../../lib/std/text/package.zy) currently has no provider.
-Leave views, searching, decoding and equality there.
-Delegate `string/parse_int` to a numeric function over the primitive byte reader
-so the numeric module needs no dependency on the text library.
-Extend the [shared materializer](../../lib/std/text/materialize.zy) for additional constructors.
-It already takes the narrow `MemoryBuiltin` supplied by [standard library assembly](../../lib/std/std.zy).
-`Str` itself stays independent of the allocator. A provider-free consumer such
-as the [search test helper](../../lib/tests/effects/nondet-test-basis.zy) can take an `append` function
-from its caller without acquiring raw memory access.
-
-Follow the
-[str/try_concat cleanup contract](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string)
-to preserve both the original error and a subsequent release failure. Distinguish size overflow, layout, allocation and
-encoding errors. Preserve the existing `Ret String` contract for ordinary construction and the existing optional
-branches for absent splits. Resource exhaustion must follow the runtime allocation failure policy. It must never turn
-into an empty string, a missing delimiter or invalid UTF-8. The current
-[native managed allocator](../../runtime/clif.rs) terminates on exhaustion. A raw allocator can report failure. Retire
-the old producers only once this difference has a defined and tested mapping on each target.
-
-### Cost of the baseline and direct construction
+The [shared materializer](../../lib/std/text/materialize.zy) accepts data and keeps its writers private.
+A public callback with a raw address could retain an alias or duplicate a completion.
+The [fault tests](../../lib/tests/std/str-to-string.zy) exercise allocation rejection,
+import failure and release failure, including simultaneous faults.
+Any optimization must preserve those outcomes.
 
 For an output of `N` bytes assembled from pieces, the baseline writes `N` bytes into scratch,
 validates them and copies `N` bytes into the result.
 Peak payload includes both buffers. A preexisting raw range skips scratch.
-The [native append helper](../../runtime/clif.rs) already writes both inputs directly to one result.
-Keep that cost as a target for lowering.
+The previous native append helper filled one result directly.
+Use that cost as a target for lowering.
 A semantic implementation in source alone proves no speedup.
 
 First try fusing a private, fully initialized temporary with its only import.
@@ -233,7 +66,13 @@ Keep the final checked text import specialized.
 Direct initialization still needs a protocol for rooting, exclusive writes and final validation.
 Avoid a public operation accepting an arbitrary result type or exposing uninitialized managed storage.
 
-### A runnable check of the existing boundary
+## Checking publication
+
+The [managed import](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string)
+validates and copies an initialized span.
+Keep this check for arbitrary bytes even when a source algorithm can establish valid UTF-8 for its own output.
+Avoid `memory/from_string` as temporary access to a managed input.
+It creates a retained copy. Likewise `buffer/unsafe/finish_heap` publishes retained `Bytes` until teardown.
 
 This test writes `C3 A9`, expects [error code 2](../../lang/machine/src/memory.rs)
 for the truncated prefix, then imports both bytes.
@@ -243,7 +82,8 @@ The test uses the current API. Save it as `publication.zy` and run `zydeco test 
 ```zydeco
 @[package(test(of(/std)))]
 param (/process; /memory_ops) : @(import(/std/builtin)) in
-let (/numeric; /text) = @(import(/std/primitive/ops)) in
+let (/numeric) = @(import(/std/primitive/ops)) in
+let (/string) = @(import(/std/text)) in
 let (/memory; /scalar) = memory_ops in
 let fail = { fn (_ : Int) => ! process/exit 1 } in
 ! memory/allocate OS 2 1 fail {
@@ -261,7 +101,11 @@ let fail = { fn (_ : Int) => ! process/exit 1 } in
                 fn result =>
                   ! memory/fill OS base 2 0 {
                     ! release {
-                      ! text/string/eq OS result "é" { ! process/exit 0 } { ! process/exit 3 }
+                      do same <- ! string/eq result "é";
+                      match same
+                      | +True() => ! process/exit 0
+                      | +False() => ! process/exit 3
+                      end
                     }
                   }
               }
@@ -289,28 +133,15 @@ The sum tag alone provides no such evidence.
 A mutable buffer also needs a lifetime or snapshot rule before it can expose immutable text.
 This policy adds no flag, reference count or write check to `String`.
 
-## Implementation and evaluation
+## Evaluation
 
-1. Use the checked byte load and add checked narrowing for encoding.
-   Reuse `Str` traversal for the read-only whole-string algorithms.
-   Preserve the scalar meaning of `string/length`, `string/get` and `string/split_at`.
-   In particular `string/get s 1` yields the second scalar while `str/get v 1 2` requests a byte range.
-   Use the byte length for `string/is_empty` as `str/is_empty` already does.
-2. Use the [concatenation](../../lib/tests/std/str-concat.zy) and [cleanup tests](../../lib/tests/std/str-to-string.zy)
-   as a baseline before replacing direct producers.
-   Extend coverage to snapshots with unused capacity.
-   Compare copied bytes, retained bytes and managed allocations separately.
-   Check integer extrema, their out-of-range neighbors, surrogate boundaries and four-byte round trips.
-   Migrate primitive callers, ABI entries, all three implementations and their tests together for each removal.
-   Keep public results and failure continuations unchanged.
-3. Compare the [scanner](../../bench/suites/memory-functors/utf8-scanner/scan.zy)
-   and [backtracking parser](../../lib/tests/monadic/cbpv-monadic.zy) with their current versions.
-   Preserve scalar error positions separately when the parser reports them.
-   Exercise the same inputs on the interpreter, native and Wasm, including empty input,
-   embedded NUL, combining marks and four-byte characters.
-   Reject truncated, overlong and surrogate encodings at import.
-   Stress native collection while only a nested view remains live.
-   Test static literals and heap strings, including materialization across a collection.
+Compare the [scanner](../../bench/suites/memory-functors/utf8-scanner/scan.zy) with its former indexed loop.
+Evaluate a shared-input [backtracking parser](../../lib/tests/monadic/cbpv-monadic.zy)
+against the current whole-string implementation.
+Preserve scalar error positions separately when the parser reports them.
+Exercise empty input, embedded NUL, combining marks and four-byte characters on all three backends.
+Keep nested views live across collections.
+Compare copied bytes, retained bytes and managed allocations separately, including snapshots with unused capacity.
 
 The target for a single traversal is linear byte work and no copied suffix payloads.
 Benchmark elapsed time, host transfers and allocated bytes independently

@@ -10,6 +10,8 @@ Timings include setup and output.
 For custom inputs, build the selected source with `zydeco build` and pass the three arguments to the executable.
 Use the [diagnostic Wasm compiler](README.md#controlled-comparisons) only for event counts.
 The `RETURNS` line counts host transfers with zero, one and two arguments in that order, including setup and output.
+Zydeco parses the command-line arguments in library code.
+A zero-work control includes the cost of parsing `0`, so differences can include the cost of parsing additional digits.
 
 ## Log analysis
 
@@ -18,7 +20,8 @@ decimal field width (minimum two) and error interval.
 Zero disables errors. Every requested error alternates between a bad second field and a missing separator.
 Both variants report valid rows, the sum of `100 * left + right` and the first bad row (one-based, zero for none).
 The decoded control consumes the generator’s fields and failure tags directly.
-The difference includes rendering, splitting and parsing.
+The difference includes rendering the fields, joining them into a string, splitting it and parsing both numbers.
+The `RETURNS` counts include the underlying memory operations used to construct strings.
 Subtract a zero-row run at the same width before dividing allocated bytes or returns by rows.
 
 ## Breadth-first traversal
@@ -63,12 +66,13 @@ and first invalid sequence position (one-based, zero on success).
 Rust validates a contiguous byte vector independently.
 Zydeco decodes retained slices or copies each window with `bytes/aligned` first.
 On a valid input the latter copies exactly the input length in payload bytes.
+Both variants use `str/fold_left` to count scalars and update the checksum in one pass over each validated window.
 Managed allocation telemetry excludes the retained payload.
 
 Run `python3 bench/utf8.py "$probe"` with the [diagnostic compiler](README.md#controlled-comparisons).
 The [driver](utf8.py) checks every width against the same Rust answer for a given input.
 It records valid runs and matching zero-length controls.
-Subtract the control for the same implementation, percentage and width to exclude setup.
+Subtract the control for the same implementation, percentage and width to exclude construction of the shared period.
 Fault recovery retries shorter prefixes and is checked separately.
 
 ## Union and find

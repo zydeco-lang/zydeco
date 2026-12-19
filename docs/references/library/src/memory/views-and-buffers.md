@@ -401,6 +401,43 @@ Traversal is linear in the byte length excluding callback work, with no copied t
 The [three-backend tests](../../../../../lib/tests/std/str.zy) cover nested windows, width transitions,
 embedded NUL, combining marks and storage lifetime.
 
+### Whole-String Operations
+
+Use `std/text` for read-only queries and `std` when the result requires new flat strings.
+The [query functions](../../../../../lib/std/text/branches.zy) project a complete `String` to `Str`.
+`string/length` counts Unicode scalars, `string/byte_length` measures UTF-8 bytes
+and `string/is_empty` uses the byte length.
+`string/eq` compares the encoding exactly, including embedded NUL bytes.
+`string/parse_int` uses the [same checked parser](#removing-affixes-and-parsing-integers) as `str/parse_int`.
+
+`string/get value index` returns `Option Char` at a zero-based scalar position.
+`string/head` selects position zero. Negative indices and the end position give `None`.
+`string/split_at value index` also counts scalars and accepts the end position.
+For example, `string/get "é中" 1` yields `中`, and splitting at 1 yields `Some("é", "中")`.
+The corresponding `str/split_at` byte offset is 2.
+Advancing to an ordinal takes time proportional to the prefix examined.
+Use [scalar traversal](#scalar-traversal) for a single pass over a string.
+
+The [constructors](../../../../../lib/std/text/operations.zy) are available through `std`.
+`string/split_once value delimiter` splits at the first occurrence of a `Char`, excluding its entire encoding.
+Both split operations return `Option (String * String)` and allow empty pieces.
+An absent delimiter or invalid split position returns `None`.
+`string/uncons` returns `Some` of the leading character and a new suffix string, or `None` for empty input.
+`str/uncons` shares that suffix when a view suffices.
+
+`string/append` writes two inputs consecutively into one checked destination.
+`string/concat` orders the input views once and delegates to `str/concat`.
+`string/to_chars` collects scalars without materializing any suffix.
+`char/to_string` and `string/from_chars` [encode](../../../../../lib/std/text/encode.zy) each scalar
+in one to four bytes.
+They precompute the exact total and write leading and continuation bytes in order.
+Empty output yields `""`.
+For each positive output length, the [materializer](#materializing-an-independent-string) reserves scratch,
+fills it, validates and copies the initialized bytes into managed storage, then releases scratch.
+Resource, import and release failures stop evaluation before the caller receives a result.
+Only a semantic miss selects the missing branch of a split.
+The [boundary tests](../../../../../lib/tests/std/whole-string.zy) cover scalar indices, UTF-8 widths and round trips.
+
 ### Materializing an Independent String
 
 Use `str/to_string` to keep a token without retaining the input through that token.

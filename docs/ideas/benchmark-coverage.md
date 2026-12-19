@@ -132,9 +132,9 @@ Subtract the empty run at each width and compare bytes per row with host returns
 
 The [UTF-8 comparison](../evaluations/2026-12-18-utf8-scanner/README.md#allocation-model) separates allocation
 per window, per Unicode scalar and per aligned payload byte.
-Larger windows leave the scalar term unchanged. Which allocations occur
-when [the checksum loop](../../bench/suites/memory-functors/utf8-scanner/scan.zy) calls `string/get`
-and resumes its consumer?
+The original loop indexed each scalar.
+How much does allocation change when [the checksum loop](../../bench/suites/memory-functors/utf8-scanner/scan.zy) counts
+and hashes scalars in one `str/fold_left` traversal?
 Hold the byte stream, window boundaries and checksum fixed, then attribute allocations
 to the individual operations inside that loop.
 Measure invalid and truncated sequences separately because finding the valid prefix retries decoding.

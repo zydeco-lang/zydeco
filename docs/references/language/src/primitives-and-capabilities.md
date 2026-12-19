@@ -92,6 +92,13 @@ Every byte pattern is valid. Managed allocation exhaustion follows the target ru
 
 ## Text and Raw Scalar Storage
 
+The `text` group of `std/primitive/ops` has four operations.
+`string/byte_length` measures the UTF-8 encoding and `string/as_byte_array` shares it.
+`char/codepoint` returns the scalar value as an `Int`.
+`char/from_codepoint` validates the entire `Int` before any narrowing and accepts exactly the Unicode scalars.
+The [whole-string library](../../library/src/memory/views-and-buffers.md#whole-string-operations) supplies
+scalar indexing, comparison, parsing, splitting, concatenation and UTF-8 encoding in Zydeco source.
+
 `String` indices are scalar positions, not byte offsets or grapheme clusters; `byte_length` observes UTF-8 bytes.
 Negative or out-of-range positions, invalid Unicode scalars, and invalid UTF-8 select failure branches;
 the public library reifies these as `Option` or `Either`.

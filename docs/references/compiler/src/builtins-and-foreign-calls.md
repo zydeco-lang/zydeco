@@ -8,12 +8,13 @@ spare-box policies, C FFI/unit boundary descriptors, `RuntimeFailure` codes, and
 authored [Builtin signature](../../../../lib/std/builtin.zy)
 and capability contracts ([memory](../../../../lib/std/builtin/memory.zy)
 and [system](../../../../lib/std/builtin/system.zy)) against those roles.
-Pure numeric, conversion, character, and string operations live
-in the intrinsic operation catalog ([std/primitive/ops](../../../../lib/std/primitive/package.zy)) rather
-than `BuiltinValueRole`, while raw `memory` and `scalar` (`ScalarMemoryOp`:
-`store_le`/`load_le`) remain in `BuiltinValueRole`.
-Interpreter linking and [SPS Builtin lowering](../../../../lang/stackir/src/builtin.rs) materialize the validated
-structural plan, while intrinsic primitive splices lower directly to `HostOp::Intrinsic`.
+The [intrinsic catalog](../../../../lib/std/primitive/package.zy) supplies numeric operations, conversions,
+code point access and construction, string byte length, byte projection and managed byte array access.
+The [text operations](../../library/src/memory/views-and-buffers.md#whole-string-operations) built
+on these have no dedicated host symbols.
+Raw `memory` and `scalar` operations remain in `BuiltinValueRole`. Interpreter linking
+and [SPS Builtin lowering](../../../../lang/stackir/src/builtin.rs) materialize the validated structural plan,
+while intrinsic primitive splices lower directly to `HostOp::Intrinsic`.
 Host calls retain `HostOp` (`Builtin(BuiltinValueRole)` or `Intrinsic(IntrinsicValueOp)`)
 through dynamic and Stack IR syntax.
 The role supplies arity and calling mode; emission derives the external symbol at the target ABI boundary.

@@ -11,7 +11,8 @@ for [str](https://doc.rust-lang.org/1.100.0/std/primitive.str.html),
 and [byte slices](https://doc.rust-lang.org/1.100.0/std/primitive.slice.html).
 Rust supplies examples and differential test cases.
 Zydeco keeps immutable managed storage, sealed views, explicit failure
-and the existing [UTF-8 construction plan](utf8-text.md).
+and [checked UTF-8 construction](../references/library/src/memory/views-and-buffers.md#whole-string-operations).
+The [remaining design work](utf8-text.md) concerns copying, ownership and performance.
 
 ## Scope and dependencies
 
@@ -32,6 +33,10 @@ Window validation and managed imports enforce the different guarantees for share
 | H | P2 | Implemented | B | Windows, forward and reverse chunks, exact chunks, grouping and predicate splits |
 
 ## Implemented foundation
+
+[Whole-string operations](../references/library/src/memory/views-and-buffers.md#whole-string-operations)
+now reuse these views, the checked decimal parser and the shared materializer.
+The [boundary tests](../../lib/tests/std/whole-string.zy) cover scalar indexing, UTF-8 encoding and splitting.
 
 A and B share the [bounded byte search](../../lib/std/data/byte-search.zy).
 Keep the implementation behind the sealed view APIs.

@@ -182,7 +182,10 @@ numeric/codecs.zy          source byte codecs over scalar memory leaves
 
 text/bytes.zy              applicatively sealed immutable Bytes abstraction parameterized by MemoryBuiltin
 text/bytes-ops.zy          byte collection and option conveniences over MemoryBuiltin
-text/package.zy            Char, String and Str operations
+text/package.zy            provider-independent Char, String and Str queries
+text/branches.zy           whole-string queries with explicit continuations
+text/operations.zy         string producers and scalar splits with a memory provider
+text/encode.zy             scalar widths and checked UTF-8 emission
 text/str.zy                sealed UTF-8 views with checked byte ranges and scalar traversal
 text/parse-int.zy          checked decimal parsing directly on the visible window
 text/materialize.zy        independent strings and managed byte snapshots through MemoryBuiltin
@@ -258,8 +261,8 @@ Because `Builtin` discloses `#Addr` inside `#system`
 and exports `#memory_ops` using the same underlying `SystemAddr` witness,
 a consumer holding an opened `Builtin` bridges directly to `MemoryBuiltin`
 with `let memory_builtin : @(import("builtin/memory.zy")) = (= Addr, memory_ops) in`.
-Arithmetic, conversions, text operations and byte array reads live in [primitive/package.zy](primitive/package.zy),
-built directly over `@(intrinsic(...))`.
+Arithmetic, conversions, scalar construction, UTF-8 byte access and array reads live
+in [primitive/package.zy](primitive/package.zy), built directly over `@(intrinsic(...))`.
 
 Each public name is unique across the complete packed value, so one field search reaches kinds, types,
 operations, and capabilities alike, and every selection shares the contract's identities.
@@ -416,8 +419,8 @@ the exact constructors and runners.
 For example, StateT over Writer keeps state operations and base output at one transformed carrier:
 
 ```zydeco
-let (/text) = @(import("primitive/package.zy")) in
-let (/string) = text in
+param builtin : @(import("builtin.zy")) in
+let (/string) = builtin |> (@(import("std.zy"))) in
 let writer = @(import("effect/writer.zy")) in
 let state = @(import("effect/state.zy")) in
 let (W, w) = writer/instance String (#empty = "", #append = string/append) in
@@ -481,7 +484,10 @@ and [transformer interactions](../tests/effects/nondet-transformers.zy) exercise
 
 ## Text model
 
-`String` is immutable, valid UTF-8 text.
+`String` is immutable, valid UTF-8 text. Import `std/text` for queries.
+Use the assembled `std` for `char/to_string` and string producers, including `append`,
+`concat`, `split_at`, `split_once`, `uncons` and `from_chars`.
+See the [whole-string contract](../../docs/references/library/src/memory/views-and-buffers.md#whole-string-operations).
 Its indexed operations use zero-based Unicode scalar positions:
 
 - `string/length` counts Unicode scalar values.
@@ -743,7 +749,8 @@ Their comparisons select one of two computation continuations directly,
 avoiding a dependency on the library's `Bool` representation.
 The width-specific modules in the public packed value reify those branches as `Bool` and add derived helpers.
 `uint8/to_int : Thk (UInt8 -> Ret Int)` in `std/numeric` and `std` preserves the value of every octet.
-The [exhaustive test](../tests/std/uint8-to-int.zy) checks all 256 inputs.
+`uint8/from_int : Thk (Int -> Ret (Option UInt8))` accepts exactly 0 through 255.
+The [exhaustive test](../tests/std/uint8-to-int.zy) checks both directions and out-of-range rejection.
 
 ## Numeric capabilities and explicit instances
 
