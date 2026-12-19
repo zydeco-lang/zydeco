@@ -88,6 +88,32 @@ Fixed recipes and state witnesses erase, while ordinary products, thunks,
 and frames retain the compiler's representation policy.
 Staging and CPS alone do not guarantee that all runtime allocations disappear.
 
+## Managed Byte Slices
+
+The [sealed `ByteSlice` library](../../../../../lib/std/data/byte-slice.zy) provides a read-only window
+over a [managed byte array](../../../language/src/primitives-and-capabilities.md#managed-byte-arrays).
+Both `std/data` and `std` export `ByteSlice` and `byte_slice`.
+The operations require no memory provider.
+A window stores the original array, an absolute byte offset and a byte count.
+Subdividing a window adjusts the offset and count in constant time without copying bytes
+or retaining a chain of parent views.
+Even an empty window can keep the entire array live.
+
+`byte_slice/from_byte_array array` covers the complete array.
+`length` returns the window size in bytes.
+`get view index` returns `Some` with one `UInt8` for `0 <= index < length`, otherwise `None`.
+`slice view start size` returns `Some` with the relative interval `[start, start + size)`
+when `0 <= start <= length` and `0 <= size <= length - start`.
+It returns `None` otherwise.
+Checking the remaining length before addition avoids overflow and permits empty slices at the end.
+Offsets may split a UTF-8 encoding.
+
+`fold_left B view initial combine` visits the window in increasing index order.
+Each call to `combine` receives the accumulator of type `B` and the current `UInt8`,
+and returns the next accumulator through `Ret B`.
+An empty window returns `initial` without calling `combine`.
+See the [three-backend examples](../../../../../lib/tests/std/byte-slice.zy) for nested windows and traversal.
+
 ## Immutable Owners and Source Bytes
 
 [Bytes](../../../../../lib/std/text/bytes.zy) is a source abstraction with a private address and byte count.

@@ -170,6 +170,7 @@ prelude.zy                 closed core vocabulary used by the implicit default
 std.zy                     wiring for the public packed value
 
 data/package.zy            concrete Bool, Option, Either, List, and operations including ByteArray lookup
+data/byte-slice.zy         sealed read-only windows over managed byte arrays
 data/either.zy             shared binary sum for data, effects, I/O, and memory APIs
 
 numeric/{integer,float}.zy module contracts and explicitly polymorphic make builders
@@ -498,6 +499,11 @@ describes bounds and the raw import requirements.
 Use `bytes/to_byte_array` to copy just the current `Bytes` window.
 The [three-backend test](../tests/std/byte-array.zy) also demonstrates how to take a snapshot of raw memory
 and release the original allocation before reading the result.
+
+Use `byte_slice/from_byte_array` from `std/data` or `std` to view a whole array.
+`byte_slice/slice view start size` selects a checked subrange relative to the current window.
+The [ByteSlice contract](../../docs/references/library/src/memory/views-and-buffers.md#managed-byte-slices)
+covers indexing, nesting, retention and `fold_left`.
 
 `Bytes` is an abstract source-defined immutable sequence of octets with no encoding attached.
 [text/bytes.zy](text/bytes.zy) supplies the type and algorithms using explicitly retained memory;

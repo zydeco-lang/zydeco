@@ -92,6 +92,7 @@ impl RepresentationCase {
         format!(
             r#"
 let (/Bytes; /bytes) = memory_builtin |> (@(import("{library}/text/bytes.zy"))) in
+let (/ByteSlice) = @(import("{library}/data/package.zy")) in
 let (/Uninit; /Init; /Fields; /Ptr; types) = (@(import("{library}/memory/types.zy"))) Addr in
 let (/Storage; /DynamicStorage; /SizeAlign) = @(import("{library}/memory/storage.zy")) in
 let (/Field; /DynamicField; field_operations) = memory_builtin |> (@(import("{library}/memory/field.zy"))) in
@@ -112,6 +113,8 @@ fn colocated_contracts_preserve_representation_opacity() {
         ("ByteArray", "Bytes"),
         ("ByteArray", "String"),
         ("String", "ByteArray"),
+        ("ByteSlice", "ByteArray * Int * Int"),
+        ("ByteArray * Int * Int", "ByteSlice"),
         ("Ptr Int Init", "Addr"),
         ("Storage Int", "val pi (_ : Unit) . SizeAlign"),
         ("DynamicStorage Int", "SizeAlign"),

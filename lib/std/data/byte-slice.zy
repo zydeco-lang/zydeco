@@ -1,0 +1,74 @@
+let (/numeric; /byte_array) = @(import("../primitive/package.zy")) in
+let int = numeric/int in
+let ByteSliceSig =
+  exists (= ByteSlice : VType) .
+    (
+      #byte_slice ::
+        (#from_byte_array :: Thk (ByteArray -> Ret ByteSlice))
+      * (#length :: Thk (ByteSlice -> Ret Int))
+      * (#get :: Thk (ByteSlice -> Int -> Ret (Option UInt8)))
+      * (#slice :: Thk (ByteSlice -> Int -> Int -> Ret (Option ByteSlice)))
+      * (
+          #fold_left :: Thk (
+            forall (B : VType) . ByteSlice -> B -> Thk (B -> UInt8 -> Ret B) -> Ret B
+          )
+        )
+    )
+in
+-- The absolute base and count satisfy 0 <= base <= base + count <= array length.
+let ByteSlice = ByteArray * Int * Int in
+let ! from_byte_array (array : ByteArray) : Ret ByteSlice =
+  do count <- ! byte_array/length array;
+  ret (array, 0, count)
+in
+let ! length ((_, _, count) : ByteSlice) : Ret Int = ret count in
+let ! get ((array, base, count) : ByteSlice) (index : Int) : Ret (Option UInt8) =
+  let R = Ret (Option UInt8) in
+  let missing : Thk R = { ret +None() } in
+  ! int/lt R index 0 missing {
+    ! int/lt R index count {
+      do absolute <- ! int/add base index;
+      ! byte_array/get R array absolute missing { fn octet => ret +Some(octet) }
+    } missing
+  }
+in
+-- Check [start, start + size) without forming the potentially overflowing upper bound.
+let ! slice ((array, base, count) : ByteSlice) (start : Int) (size : Int) : Ret (Option ByteSlice) =
+  let R = Ret (Option ByteSlice) in
+  let invalid : Thk R = { ret +None() } in
+  ! int/lt R start 0 invalid {
+    ! int/gt R start count invalid {
+      ! int/lt R size 0 invalid {
+        do remaining <- ! int/sub count start;
+        ! int/gt R size remaining invalid {
+          do absolute <- ! int/add base start;
+          ret +Some(array, absolute, size)
+        }
+      }
+    }
+  }
+in
+let ! fold_left (B : VType)
+  ((array, base, count) : ByteSlice)
+  (initial : B)
+  (combine : Thk (B -> UInt8 -> Ret B))
+: Ret B =
+    do limit <- ! int/add base count;
+    let fix loop (index : Int) (acc : B) : Ret B =
+      let done = { ret acc } in
+      ! int/lt (Ret B) index limit {
+        ! byte_array/get (Ret B) array index done {
+          fn octet =>
+            do next <- ! combine acc octet;
+            do successor <- ! int/add index 1;
+            ! loop successor next
+        }
+      } done
+    in
+    ! loop base initial
+in
+seal
+  (
+    = ByteSlice,
+    #byte_slice = (= from_byte_array, = length, = get, = slice, = fold_left)
+  ) : ByteSliceSig

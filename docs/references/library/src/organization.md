@@ -10,7 +10,7 @@ The directories under `lib/std/` have these responsibilities:
 | Directory | Responsibility |
 | --- | --- |
 | `primitive/` | Provider-independent pure operations (`numeric`, `text`, and `byte_array`) built over `@(intrinsic(...))` |
-| `data/` | Concrete value representations and operations, including `Bool`, `Option`, `Either`, `List`, and `ByteArray` access |
+| `data/` | Value representations and operations, including `Bool`, `Option`, `Either`, `List`, `ByteArray` access and sealed [`ByteSlice`](memory/views-and-buffers.md#managed-byte-slices) windows |
 | `algebra/` | General-purpose algebraic dictionaries, currently `Monoid` |
 | `effect/` | Concrete effect interfaces, carriers, transformers, handlers, and relative-monad machinery |
 | `numeric/` | Concrete width modules and capability dictionaries, plus byte codecs (`codecs.zy`) |

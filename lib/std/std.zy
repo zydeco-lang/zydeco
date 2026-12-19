@@ -1,5 +1,7 @@
 @[package(library, name(std))]
-let (/List; /bool; /option; /either; /list; /byte_array) = @(import("data/package.zy")) in
+let (/List; /ByteSlice; /bool; /option; /either; /list; /byte_array; /byte_slice) = @(import(
+  "data/package.zy"
+)) in
 let (
   /int8; /int16; /int32; /int64; /int;
   /uint8; /uint16; /uint32; /uint64; /uint;
@@ -33,6 +35,7 @@ begin
     (= Bytes as Bytes)
     (= Buffer as Buffer)
     (= List as List)
+    (= ByteSlice as ByteSlice)
     (= Path as Path)
     (= IoErrorKind as IoErrorKind)
     (= IoError as IoError)
@@ -47,7 +50,8 @@ begin
       = option,
       = either,
       = list,
-      = byte_array
+      = byte_array,
+      = byte_slice
     ),
     (
       #int8 = (int8, codecs/int8),

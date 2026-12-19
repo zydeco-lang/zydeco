@@ -91,6 +91,9 @@ with `byte_array/get`, including continuation bytes.
 The reverse operation `byte_array/to_string` validates the entire array.
 Neither direction copies the payload.
 The [backend contract](../references/compiler/src/builtins-and-foreign-calls.md) describes storage sharing.
+The [byte slice library](../references/library/src/memory/views-and-buffers.md#managed-byte-slices)
+already supports arbitrary byte ranges.
+A text slice also needs to establish scalar boundaries.
 
 Keep the managed or static object intact.
 The [native collector](../references/compiler/src/native-runtime.md#safepoint-roots-and-control-stack)
