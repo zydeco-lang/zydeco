@@ -763,6 +763,7 @@ fn source_unit_decodes_typed_intrinsic_splices() {
             )),
         ),
         ("string", IntrinsicRole::Primitive(zydeco_syntax::PrimitiveType::String)),
+        ("byte_array", IntrinsicRole::Primitive(zydeco_syntax::PrimitiveType::ByteArray)),
         ("val/int/add", IntrinsicRole::ValueInt(zydeco_syntax::ValueIntOp::Add)),
         (
             "int/add",
@@ -787,6 +788,7 @@ fn source_unit_decodes_typed_intrinsic_splices() {
         ),
         ("char/codepoint", IntrinsicRole::Operation(zydeco_syntax::IntrinsicOp::CharCodepoint)),
         ("string/append", IntrinsicRole::Operation(zydeco_syntax::IntrinsicOp::StringAppend)),
+        ("byte_array/get", IntrinsicRole::Operation(zydeco_syntax::IntrinsicOp::ByteArrayGet)),
     ]
     .into_iter()
     .for_each(|(name, expected)| {

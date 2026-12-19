@@ -100,6 +100,7 @@ fn closed_names_are_implicit_in_values_types_and_signatures() {
         "Thk (Ret Unit)",
         "Option Int",
         "Either String Bool",
+        "Option ByteArray",
         "val pi (A : VType) . Thk (A -> Ret A)",
         "let value : Option Int = +Some (42) in value",
         "let value : Bool = +True () in value",

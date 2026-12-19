@@ -8,6 +8,7 @@ begin
   let Int = @(intrinsic(int)) in
   let UInt8 = @(intrinsic(u8)) in
   let String = @(intrinsic(string)) in
+  let ByteArray = @(intrinsic(byte_array)) in
   param Addr : VType in
     (@[builtin(memory_null)] (#null :: Thk (Ret Addr)))
   * (@[builtin(memory_offset)] (#offset :: Thk (Addr -> Int -> Ret Addr)))
@@ -63,6 +64,12 @@ begin
       @[builtin(memory_to_string)] (
         #to_string :: Thk (
           forall (R : CType) . Addr -> Int -> Thk (Int -> R) -> Thk (String -> R) -> R)
+      )
+    )
+  * (
+      @[builtin(memory_to_byte_array)] (
+        #to_byte_array :: Thk (
+          forall (R : CType) . Addr -> Int -> Thk (Int -> R) -> Thk (ByteArray -> R) -> R)
       )
     )
 end

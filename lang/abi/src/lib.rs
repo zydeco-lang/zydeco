@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn builtin_catalog_is_complete_unique_and_consistent() {
         let all: alloc::vec::Vec<_> = BuiltinValueRole::all().collect();
-        assert_eq!(all.len(), 10 * 2 + 2 * 2 + 33);
+        assert_eq!(all.len(), 10 * 2 + 2 * 2 + 34);
         for removed in ["int_add", "float64_add", "str_append", "char_codepoint", "int64_from_int"]
         {
             assert_eq!(BuiltinValueRole::from_source_name(removed), None);
@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn intrinsic_catalog_is_complete_unique_and_consistent() {
         let ops: alloc::vec::Vec<_> = IntrinsicOp::all().collect();
-        assert_eq!(ops.len(), 10 * 9 + 2 * 8 + 15);
+        assert_eq!(ops.len(), 10 * 9 + 2 * 8 + 17);
 
         let mut source_names = BTreeSet::new();
         let mut host_names = BTreeSet::new();
@@ -164,6 +164,7 @@ mod tests {
                 value: Box::new(UnitValueType::Integer(IntegerType::Int)),
             },
             UnitValueType::String,
+            UnitValueType::ByteArray,
         ]);
         assert!(valid_unit.validate().is_ok());
         assert_eq!(UnitValueType::Product(vec![]).validate(), Err(UnitInterfaceError));

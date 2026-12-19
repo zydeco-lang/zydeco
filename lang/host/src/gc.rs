@@ -19,7 +19,7 @@ use zydeco_machine::native::{AllocationKind, IMMEDIATE_TAG, WORD_BYTES, Word};
 
 const FORWARDED_BIT: Word = 1;
 const TAG_MASK: Word = 0xff;
-const MAX_BLOCK_WORDS: usize = Word::MAX >> BLOCK_HEADER_SIZE_SHIFT;
+pub(crate) const MAX_BLOCK_WORDS: usize = Word::MAX >> BLOCK_HEADER_SIZE_SHIFT;
 
 /// Default initial semispace size (64 KiB) before geometric growth.
 pub const DEFAULT_INITIAL_SPACE_BYTES: usize = 64 * 1024;

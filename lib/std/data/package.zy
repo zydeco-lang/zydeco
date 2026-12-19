@@ -2,7 +2,7 @@
 let (/Bool) = @(import("bool.zy")) in
 let (/Option) = @(import("option.zy")) in
 let (/Either) = @(import("either.zy")) in
-let (/numeric) = @(import("../primitive/package.zy")) in
+let (/numeric; /byte_array) = @(import("../primitive/package.zy")) in
 let int = numeric/int in
 begin
   def true : Bool = +True() that
@@ -349,6 +349,10 @@ begin
       }
   that
 
+  def ! byte_array_get (array : ByteArray) (index : Int) : Ret (Option UInt8) =
+    ! byte_array/get (Ret (Option UInt8)) array index { ! none UInt8 } { ! some UInt8 }
+  that
+
   pack
     (= Bool as Bool)
     (= Option as Option)
@@ -405,6 +409,10 @@ begin
       = head,
       = tail,
       = get
+    ),
+    #byte_array = (
+      #length = byte_array/length,
+      #get = byte_array_get
     )
   end
 end

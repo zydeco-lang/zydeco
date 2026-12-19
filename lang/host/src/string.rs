@@ -1,12 +1,13 @@
-//! Shared string semantics and the unified heap/rodata string layout.
+//! Shared string semantics and UTF-8 access to length-prefixed bytes.
 
 #[cfg(target_pointer_width = "64")]
 use alloc::boxed::Box;
-#[cfg(target_pointer_width = "64")]
-use core::{mem::size_of, ptr, slice};
-#[cfg(target_pointer_width = "64")]
-use zydeco_machine::native::{IMMEDIATE_TAG, WORD_BYTES, Word};
+use zydeco_machine::native::Word;
 use zydeco_machine::word::RuntimeWord;
+
+use crate::bytes::borrow_heap_bytes;
+#[cfg(target_pointer_width = "64")]
+use crate::bytes::{heap_bytes_words, write_heap_bytes};
 
 /// Number of Unicode scalar values in `string`.
 pub fn scalar_len(string: &str) -> usize {
@@ -53,87 +54,12 @@ pub fn char_from_codepoint(codepoint: i64) -> Option<char> {
     u32::try_from(codepoint).ok().and_then(char::from_u32)
 }
 
-/// Byte width of the length prefix stored at offset 0 of every `HeapString`.
-#[cfg(target_pointer_width = "64")]
-pub const HEAP_STRING_LEN_BYTES: usize = WORD_BYTES;
-
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    assert!(size_of::<usize>() == WORD_BYTES, "HeapString requires 64-bit usize length prefix");
-};
-
-/// Payload size in machine words needed for a managed `HeapString` of `byte_len` UTF-8 bytes.
-#[cfg(target_pointer_width = "64")]
-pub const fn heap_string_words(byte_len: usize) -> usize {
-    (HEAP_STRING_LEN_BYTES + byte_len).div_ceil(WORD_BYTES)
-}
-
-/// Write a UTF-8 `HeapString` (`[byte_len: usize, bytes...]`) into `payload`.
-///
-/// # Safety
-///
-/// `payload` must be word-aligned and writable for `heap_string_words(bytes.len())` words.
-#[cfg(target_pointer_width = "64")]
-pub unsafe fn write_heap_string(payload: *mut u8, bytes: &[u8]) {
-    unsafe { payload.cast::<usize>().write(bytes.len()) };
-    if !bytes.is_empty() {
-        unsafe {
-            ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                payload.add(HEAP_STRING_LEN_BYTES),
-                bytes.len(),
-            )
-        };
-    }
-}
-
-/// Write the concatenation `first || second` into `payload` without intermediate allocation.
-///
-/// # Safety
-///
-/// `payload` must be word-aligned and writable for
-/// `heap_string_words(first.len() + second.len())` words.
-#[cfg(target_pointer_width = "64")]
-pub unsafe fn write_heap_string_concat(payload: *mut u8, first: &[u8], second: &[u8]) {
-    let total_len = first.len() + second.len();
-    unsafe { payload.cast::<usize>().write(total_len) };
-    if !first.is_empty() {
-        unsafe {
-            ptr::copy_nonoverlapping(
-                first.as_ptr(),
-                payload.add(HEAP_STRING_LEN_BYTES),
-                first.len(),
-            )
-        };
-    }
-    if !second.is_empty() {
-        unsafe {
-            ptr::copy_nonoverlapping(
-                second.as_ptr(),
-                payload.add(HEAP_STRING_LEN_BYTES + first.len()),
-                second.len(),
-            );
-        }
-    }
-}
-
 /// Borrow a UTF-8 slice from a managed or static `.rodata` `HeapString` pointer.
 ///
 /// # Safety
-///
-/// `raw` must be a nonnull, word-aligned pointer to a valid initialized `HeapString` whose
-/// backing storage outlives `'a`.
-#[cfg(target_pointer_width = "64")]
+/// `raw` must satisfy [`borrow_heap_bytes`] and contain valid UTF-8.
 pub unsafe fn borrow_heap_str<'a>(raw: Word) -> &'a str {
-    debug_assert_eq!(raw & IMMEDIATE_TAG, 0, "expected heap/rodata string pointer, got immediate");
-    debug_assert_ne!(raw, 0, "string pointer is null");
-    let length = unsafe { (raw as *const usize).read() };
-    if length == 0 {
-        return "";
-    }
-    let bytes =
-        unsafe { slice::from_raw_parts((raw as *const u8).add(HEAP_STRING_LEN_BYTES), length) };
-    unsafe { core::str::from_utf8_unchecked(bytes) }
+    unsafe { core::str::from_utf8_unchecked(borrow_heap_bytes(raw)) }
 }
 
 /// Non-GC heap-allocated string sharing the exact binary layout of a managed `HeapString`.
@@ -144,8 +70,8 @@ pub struct StaticHeapString(Box<[Word]>);
 impl StaticHeapString {
     pub fn new(string: &str) -> Self {
         let bytes = string.as_bytes();
-        let mut storage = alloc::vec![0_usize; heap_string_words(bytes.len())].into_boxed_slice();
-        unsafe { write_heap_string(storage.as_mut_ptr().cast::<u8>(), bytes) };
+        let mut storage = alloc::vec![0_usize; heap_bytes_words(bytes.len())].into_boxed_slice();
+        unsafe { write_heap_bytes(storage.as_mut_ptr().cast::<u8>(), bytes) };
         Self(storage)
     }
 
@@ -202,9 +128,9 @@ mod tests {
             assert_eq!(borrowed, text);
         }
 
-        let mut words = alloc::vec![0_usize; heap_string_words("alpha_omega_🦀".len())];
+        let mut words = alloc::vec![0_usize; heap_bytes_words("alpha_omega_🦀".len())];
         unsafe {
-            write_heap_string_concat(
+            crate::bytes::write_heap_bytes_concat(
                 words.as_mut_ptr().cast::<u8>(),
                 b"alpha_",
                 "omega_🦀".as_bytes(),

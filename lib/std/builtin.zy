@@ -25,6 +25,7 @@ exists
   (= Float64 as @(intrinsic(f64)))
   (= Char as @(intrinsic(char)))
   (= String as @(intrinsic(string)))
+  (= ByteArray as @(intrinsic(byte_array)))
   -- Effect capabilities remain generative at the provider boundary.
   @[builtin(addr)]
   (SystemAddr : VType)

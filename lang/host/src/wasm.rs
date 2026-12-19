@@ -2,7 +2,7 @@
 //!
 //! Shares process I/O handles, managed byte buffers, string algorithms, and OS entropy
 //! with the native runtime while keeping `wasm32` linear-memory representation helpers
-//! (`u64`-length strings, boxed 64-bit scalars, and single-threaded transfer records).
+//! (`u64`-length strings and byte arrays, boxed 64-bit scalars, and single-threaded transfers).
 
 use alloc::{
     alloc::{Layout, alloc, dealloc, handle_alloc_error},
@@ -12,28 +12,29 @@ use alloc::{
 use core::{
     mem::MaybeUninit,
     ptr::{self, NonNull},
-    slice, str,
+    str,
 };
 use std::io::{self, Write};
 use zydeco_abi::{HostIoErrorKind, RuntimeFailure};
 use zydeco_machine::{
     memory::{Address, MemoryError, MemoryLayout, RetainedMemory},
+    native::WORD_BYTES,
     transfer::HostTransfer,
     word::RuntimeWord,
 };
 
 use crate::{
+    bytes::{borrow_heap_bytes, byte_at, checked_bytes, heap_bytes_words, write_heap_bytes_concat},
     io::{HostIoError, HostIoRuntime, LineInput, ReaderHandle, WriterHandle},
     random::random_signed_int,
     string::{
-        char_from_codepoint, parse_signed_int, scalar_at, scalar_len, split_at_scalar_byte,
-        split_once_byte_ranges,
+        borrow_heap_str, char_from_codepoint, parse_signed_int, scalar_at, scalar_len,
+        split_at_scalar_byte, split_once_byte_ranges,
     },
 };
 
-const ARENA_ALIGNMENT: usize = 8;
+const ARENA_ALIGNMENT: usize = WORD_BYTES;
 const ARENA_CHUNK_BYTES: usize = 64 * 1024;
-const WASM_STRING_LEN_BYTES: usize = core::mem::size_of::<u64>();
 
 struct ArenaChunk {
     ptr: NonNull<u8>,
@@ -47,7 +48,7 @@ impl Drop for ArenaChunk {
 }
 
 /// Bump arena delivering non-null 8-byte-aligned linear-memory blocks for SPS closures
-/// and dynamic strings.
+/// and managed strings and byte arrays.
 struct WasmArena {
     cursor: usize,
     end: usize,
@@ -103,45 +104,15 @@ impl WasmHostState {
         }
     }
 
-    fn alloc_string(&mut self, bytes: &[u8]) -> u64 {
-        let total = WASM_STRING_LEN_BYTES.checked_add(bytes.len()).expect("string length overflow");
-        let payload = self.arena.alloc(total);
-        let len_bytes = (bytes.len() as u64).to_le_bytes();
-        unsafe {
-            ptr::copy_nonoverlapping(len_bytes.as_ptr(), payload, WASM_STRING_LEN_BYTES);
-            if !bytes.is_empty() {
-                ptr::copy_nonoverlapping(
-                    bytes.as_ptr(),
-                    payload.add(WASM_STRING_LEN_BYTES),
-                    bytes.len(),
-                );
-            }
-        }
-        payload as usize as u64
+    fn alloc_bytes(&mut self, bytes: &[u8]) -> u64 {
+        self.alloc_concat(bytes, &[])
     }
 
     fn alloc_concat(&mut self, first: &[u8], second: &[u8]) -> u64 {
-        let total_bytes = first.len().checked_add(second.len()).expect("concat length overflow");
-        let total = WASM_STRING_LEN_BYTES.checked_add(total_bytes).expect("string length overflow");
-        let payload = self.arena.alloc(total);
-        let len_bytes = (total_bytes as u64).to_le_bytes();
-        unsafe {
-            ptr::copy_nonoverlapping(len_bytes.as_ptr(), payload, WASM_STRING_LEN_BYTES);
-            if !first.is_empty() {
-                ptr::copy_nonoverlapping(
-                    first.as_ptr(),
-                    payload.add(WASM_STRING_LEN_BYTES),
-                    first.len(),
-                );
-            }
-            if !second.is_empty() {
-                ptr::copy_nonoverlapping(
-                    second.as_ptr(),
-                    payload.add(WASM_STRING_LEN_BYTES + first.len()),
-                    second.len(),
-                );
-            }
-        }
+        let len = first.len().checked_add(second.len()).expect("concat length overflow");
+        let size = heap_bytes_words(len).checked_mul(WORD_BYTES).expect("payload size overflow");
+        let payload = self.arena.alloc(size);
+        unsafe { write_heap_bytes_concat(payload, first, second) };
         payload as usize as u64
     }
 
@@ -164,7 +135,7 @@ impl WasmHostState {
         &mut self, continuation: u64, error: io::Error,
     ) -> *const HostTransfer<u64> {
         let kind = HostIoErrorKind::from_io_error(&error) as i64;
-        let message = self.alloc_string(error.to_string().as_bytes());
+        let message = self.alloc_bytes(error.to_string().as_bytes());
         self.transfer_two(continuation, encode_signed(kind), message)
     }
 
@@ -240,7 +211,7 @@ pub fn run_process(entry: unsafe extern "C" fn()) {
     let _guard = StateResetGuard;
     let host = state();
     let args: Vec<u64> =
-        std::env::args().skip(1).map(|arg| host.alloc_string(arg.as_bytes())).collect();
+        std::env::args().skip(1).map(|arg| host.alloc_bytes(arg.as_bytes())).collect();
     host.arguments = args;
     unsafe { entry() };
 }
@@ -276,16 +247,7 @@ unsafe fn store_opaque(spare: *mut u64, bits: u64) -> u64 {
 }
 
 unsafe fn borrow_wasm_str<'a>(raw: u64) -> &'a str {
-    let base = (raw as usize) as *const u8;
-    let mut len_bytes = [0_u8; WASM_STRING_LEN_BYTES];
-    unsafe { ptr::copy_nonoverlapping(base, len_bytes.as_mut_ptr(), WASM_STRING_LEN_BYTES) };
-    let len = usize::try_from(u64::from_le_bytes(len_bytes)).expect("string length fits usize");
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(base.add(WASM_STRING_LEN_BYTES), len) }
-    };
-    unsafe { str::from_utf8_unchecked(bytes) }
+    unsafe { borrow_heap_str(raw as usize) }
 }
 
 fn import_bytes(host: &mut WasmHostState, bytes: &[u8]) -> io::Result<(u64, u64)> {
@@ -334,6 +296,22 @@ pub extern "C" fn zydeco_exit(code: u64) -> *const HostTransfer<u64> {
 /* ----------------------------- Pure Primitives ---------------------------- */
 
 #[unsafe(no_mangle)]
+pub extern "C" fn zydeco_byte_array_length(array: u64) -> u64 {
+    encode_signed(unsafe { borrow_heap_bytes(array as usize) }.len() as i64)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zydeco_byte_array_get_branch(
+    array: u64, index: u64, when_none: u64, when_some: u64,
+) -> *const HostTransfer<u64> {
+    let host = state();
+    match byte_at(unsafe { borrow_heap_bytes(array as usize) }, decode_signed(index)) {
+        | None => host.transfer_none(when_none),
+        | Some(byte) => host.transfer_one(when_some, encode_unsigned(u64::from(byte))),
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn zydeco_str_scalar_length(string: u64) -> u64 {
     encode_signed(scalar_len(unsafe { borrow_wasm_str(string) }) as i64)
 }
@@ -373,8 +351,8 @@ pub extern "C" fn zydeco_str_split_once_branch(
         return host.transfer_none(when_none);
     };
     let bytes = text.as_bytes().to_vec();
-    let first = host.alloc_string(&bytes[..first_len]);
-    let second = host.alloc_string(&bytes[second_start..second_start + second_len]);
+    let first = host.alloc_bytes(&bytes[..first_len]);
+    let second = host.alloc_bytes(&bytes[second_start..second_start + second_len]);
     host.transfer_two(when_some, first, second)
 }
 
@@ -388,8 +366,8 @@ pub extern "C" fn zydeco_str_split_at_branch(
         return host.transfer_none(when_none);
     };
     let bytes = text.as_bytes().to_vec();
-    let first = host.alloc_string(&bytes[..split]);
-    let second = host.alloc_string(&bytes[split..]);
+    let first = host.alloc_bytes(&bytes[..split]);
+    let second = host.alloc_bytes(&bytes[split..]);
     host.transfer_two(when_some, first, second)
 }
 
@@ -417,7 +395,7 @@ pub extern "C" fn zydeco_char_to_str(character: u64) -> u64 {
     let ch = char::from_u32(decode_unsigned(character) as u32).expect("invalid character");
     let mut buffer = [0_u8; 4];
     let encoded = ch.encode_utf8(&mut buffer);
-    state().alloc_string(encoded.as_bytes())
+    state().alloc_bytes(encoded.as_bytes())
 }
 
 #[unsafe(no_mangle)]
@@ -443,7 +421,7 @@ macro_rules! wasm_signed_render {
         #[unsafe(no_mangle)]
         pub extern "C" fn $fn_name(value: u64) -> u64 {
             let rendered = (decode_signed(value) as $ty).to_string();
-            state().alloc_string(rendered.as_bytes())
+            state().alloc_bytes(rendered.as_bytes())
         }
     };
 }
@@ -453,7 +431,7 @@ macro_rules! wasm_unsigned_render {
         #[unsafe(no_mangle)]
         pub extern "C" fn $fn_name(value: u64) -> u64 {
             let rendered = (decode_unsigned(value) as $ty).to_string();
-            state().alloc_string(rendered.as_bytes())
+            state().alloc_bytes(rendered.as_bytes())
         }
     };
 }
@@ -470,25 +448,25 @@ wasm_unsigned_render!(zydeco_uint_to_string, u64);
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_int64_to_string(value: u64) -> u64 {
     let rendered = (unsafe { load_opaque(value) } as i64).to_string();
-    state().alloc_string(rendered.as_bytes())
+    state().alloc_bytes(rendered.as_bytes())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_uint64_to_string(value: u64) -> u64 {
     let rendered = unsafe { load_opaque(value) }.to_string();
-    state().alloc_string(rendered.as_bytes())
+    state().alloc_bytes(rendered.as_bytes())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_float32_to_string(value: u64) -> u64 {
     let rendered = f32::from_bits(decode_unsigned(value) as u32).to_string();
-    state().alloc_string(rendered.as_bytes())
+    state().alloc_bytes(rendered.as_bytes())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_float64_to_string(value: u64) -> u64 {
     let rendered = f64::from_bits(unsafe { load_opaque(value) }).to_string();
-    state().alloc_string(rendered.as_bytes())
+    state().alloc_bytes(rendered.as_bytes())
 }
 
 #[unsafe(no_mangle)]
@@ -608,6 +586,16 @@ pub extern "C" fn zydeco_memory_from_string(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn zydeco_memory_to_byte_array(
+    address: u64, count: u64, error: u64, success: u64,
+) -> *const HostTransfer<u64> {
+    let host = state();
+    let result = unsafe { checked_bytes(address_from_word(address), decode_signed(count)) }
+        .map(|bytes| Some(host.alloc_bytes(bytes)));
+    host.transfer_memory_result(result, error, success)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn zydeco_memory_to_string(
     address: u64, count: u64, error: u64, success: u64,
 ) -> *const HostTransfer<u64> {
@@ -615,7 +603,7 @@ pub extern "C" fn zydeco_memory_to_string(
     let host = state();
     match str::from_utf8(bytes) {
         | Ok(text) => {
-            let owned = host.alloc_string(text.as_bytes());
+            let owned = host.alloc_bytes(text.as_bytes());
             host.transfer_one(success, owned)
         }
         | Err(_) => host.transfer_memory_result(Err(MemoryError::InvalidEncoding), error, success),
@@ -768,7 +756,7 @@ pub extern "C" fn zydeco_read_line(continuation: u64) -> *const HostTransfer<u64
         .io
         .read_process(ReaderHandle::STDIN, LineInput::read_line)
         .expect("legacy standard-input read failed");
-    let owned = host.alloc_string(line.as_bytes());
+    let owned = host.alloc_bytes(line.as_bytes());
     host.transfer_one(continuation, owned)
 }
 
@@ -794,7 +782,7 @@ pub extern "C" fn zydeco_read_till_eof(continuation: u64) -> *const HostTransfer
         .io
         .read_process(ReaderHandle::STDIN, LineInput::read_remaining)
         .expect("legacy standard-input read failed");
-    let owned = host.alloc_string(remaining.as_bytes());
+    let owned = host.alloc_bytes(remaining.as_bytes());
     host.transfer_one(continuation, owned)
 }
 

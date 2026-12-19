@@ -396,9 +396,30 @@ fn prelude_is_exactly_one_projection_with_precise_origins() {
     assert_eq!(
         names,
         [
-            "VType", "CType", "Thk", "Ret", "OS", "Unit", "Int8", "Int16", "Int32", "Int64", "Int",
-            "UInt8", "UInt16", "UInt32", "UInt64", "UInt", "Float32", "Float64", "Char", "String",
-            "Bool", "Option", "Either"
+            "VType",
+            "CType",
+            "Thk",
+            "Ret",
+            "OS",
+            "Unit",
+            "Int8",
+            "Int16",
+            "Int32",
+            "Int64",
+            "Int",
+            "UInt8",
+            "UInt16",
+            "UInt32",
+            "UInt64",
+            "UInt",
+            "Float32",
+            "Float64",
+            "Char",
+            "String",
+            "ByteArray",
+            "Bool",
+            "Option",
+            "Either"
         ]
     );
     assert!(!result.arena.terms.iter().any(|(_, term)| matches!(term, Term::Meta(_))));

@@ -367,6 +367,7 @@ impl HashWriter {
                 self.u8(7);
                 self.unit_stack_type(stack);
             }
+            | UnitValueType::ByteArray => self.u8(8),
         }
     }
 

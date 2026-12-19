@@ -26,6 +26,13 @@ begin
     {
       fn string => ! option/some String string
     } in
+  let ! bytes_to_byte_array (value : Bytes) : Ret (Option ByteArray) = ! bytes/to_byte_array
+    (Ret (Option ByteArray))
+    value
+    { ! option/none ByteArray }
+    {
+      ! option/some ByteArray
+    } in
   let ! bytes_get (value : Bytes) (index : Int) : Ret (Option UInt8) = ! bytes/get
     (Ret (Option UInt8))
     value
@@ -159,6 +166,7 @@ begin
     #le = bytes_le,
     #ge = bytes_ge,
     #from_string = bytes/from_string,
+    #to_byte_array = bytes_to_byte_array,
     #to_string = bytes_to_string,
     #starts_with = bytes_starts_with,
     #ends_with = bytes_ends_with

@@ -152,5 +152,9 @@
       #get = @(intrinsic(string/get)),
       #parse_int = @(intrinsic(string/parse_int))
     )
+  ),
+  #byte_array = (
+    #length = @(intrinsic(byte_array/length)),
+    #get = @(intrinsic(byte_array/get))
   )
 )

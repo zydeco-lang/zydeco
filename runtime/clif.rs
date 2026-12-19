@@ -8,13 +8,15 @@ use std::{
 };
 use zydeco_abi::{HostIoErrorKind, RuntimeFailure};
 use zydeco_host::{
+    bytes::{
+        borrow_heap_bytes, byte_at, heap_bytes_words, write_heap_bytes, write_heap_bytes_concat,
+    },
     gc::{GenerationalHeap, OutOfMemory, RootRange, Roots},
     io::{HostIoError, HostIoRuntime, LineInput, ReaderHandle, WriterHandle},
     random::random_signed_int,
     string::{
-        StaticHeapString, borrow_heap_str, char_from_codepoint, heap_string_words,
-        parse_signed_int, split_at_scalar_byte, split_once_byte_ranges, write_heap_string,
-        write_heap_string_concat,
+        StaticHeapString, borrow_heap_str, char_from_codepoint, parse_signed_int,
+        split_at_scalar_byte, split_once_byte_ranges,
     },
 };
 use zydeco_machine::{
@@ -156,11 +158,9 @@ impl ClifRuntimeInstance {
         payload
     }
 
-    pub(super) unsafe fn allocate_string_bytes(
-        &mut self, bytes: &[u8], extra: &mut [*mut Word],
-    ) -> Word {
-        let payload = unsafe { self.allocate_opaque(heap_string_words(bytes.len()), extra) };
-        unsafe { write_heap_string(payload, bytes) };
+    pub(super) unsafe fn allocate_bytes(&mut self, bytes: &[u8], extra: &mut [*mut Word]) -> Word {
+        let payload = unsafe { self.allocate_opaque(heap_bytes_words(bytes.len()), extra) };
+        unsafe { write_heap_bytes(payload, bytes) };
         payload as Word
     }
 
@@ -414,7 +414,7 @@ macro_rules! clif_signed_render {
         unsafe extern "C" fn $fn_name(vmctx: *mut ClifVmCtxHeader, value: Word) -> Word {
             let rendered = (Immediate::decode_signed(value) as $ty).to_string();
             let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-            unsafe { instance.allocate_string_bytes(rendered.as_bytes(), &mut []) }
+            unsafe { instance.allocate_bytes(rendered.as_bytes(), &mut []) }
         }
     };
 }
@@ -425,7 +425,7 @@ macro_rules! clif_unsigned_render {
         unsafe extern "C" fn $fn_name(vmctx: *mut ClifVmCtxHeader, value: Word) -> Word {
             let rendered = (Immediate::decode_unsigned(value) as $ty).to_string();
             let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-            unsafe { instance.allocate_string_bytes(rendered.as_bytes(), &mut []) }
+            unsafe { instance.allocate_bytes(rendered.as_bytes(), &mut []) }
         }
     };
 }
@@ -443,7 +443,7 @@ clif_unsigned_render!(zydeco_clif_uint_to_string, u64);
 unsafe extern "C" fn zydeco_clif_int64_to_string(vmctx: *mut ClifVmCtxHeader, value: Word) -> Word {
     let rendered = (load_opaque(value) as i64).to_string();
     let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    unsafe { instance.allocate_string_bytes(rendered.as_bytes(), &mut []) }
+    unsafe { instance.allocate_bytes(rendered.as_bytes(), &mut []) }
 }
 
 #[unsafe(no_mangle)]
@@ -452,7 +452,7 @@ unsafe extern "C" fn zydeco_clif_uint64_to_string(
 ) -> Word {
     let rendered = (load_opaque(value) as u64).to_string();
     let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    unsafe { instance.allocate_string_bytes(rendered.as_bytes(), &mut []) }
+    unsafe { instance.allocate_bytes(rendered.as_bytes(), &mut []) }
 }
 
 #[unsafe(no_mangle)]
@@ -461,7 +461,7 @@ unsafe extern "C" fn zydeco_clif_float32_to_string(
 ) -> Word {
     let rendered = f32::from_bits(Immediate::decode_unsigned(value) as u32).to_string();
     let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    unsafe { instance.allocate_string_bytes(rendered.as_bytes(), &mut []) }
+    unsafe { instance.allocate_bytes(rendered.as_bytes(), &mut []) }
 }
 
 #[unsafe(no_mangle)]
@@ -470,7 +470,29 @@ unsafe extern "C" fn zydeco_clif_float64_to_string(
 ) -> Word {
     let rendered = f64::from_bits(load_opaque(value) as u64).to_string();
     let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    unsafe { instance.allocate_string_bytes(rendered.as_bytes(), &mut []) }
+    unsafe { instance.allocate_bytes(rendered.as_bytes(), &mut []) }
+}
+
+/* ------------------------------- ByteArray -------------------------------- */
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zydeco_clif_byte_array_length(
+    _vmctx: *mut ClifVmCtxHeader, array: Word,
+) -> Word {
+    Immediate::expect_signed(unsafe { borrow_heap_bytes(array) }.len() as i64)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zydeco_clif_byte_array_get_branch(
+    vmctx: *mut ClifVmCtxHeader, array: Word, index: Word, when_none: Word, when_some: Word,
+) {
+    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
+    match byte_at(unsafe { borrow_heap_bytes(array) }, Immediate::decode_signed(index)) {
+        | None => instance.set_transfer_none(when_none),
+        | Some(byte) => {
+            instance.set_transfer_one(when_some, Immediate::expect_unsigned(Word::from(byte)))
+        }
+    }
 }
 
 /* ----------------------------- String & Char ------------------------------ */
@@ -497,11 +519,11 @@ unsafe extern "C" fn zydeco_clif_str_append(
     let total_len = unsafe { borrow_heap_str(first).len() + borrow_heap_str(second).len() };
     let payload = unsafe {
         instance
-            .allocate_opaque(heap_string_words(total_len), &mut [&raw mut first, &raw mut second])
+            .allocate_opaque(heap_bytes_words(total_len), &mut [&raw mut first, &raw mut second])
     };
     let first_bytes = unsafe { borrow_heap_str(first).as_bytes() };
     let second_bytes = unsafe { borrow_heap_str(second).as_bytes() };
-    unsafe { write_heap_string_concat(payload, first_bytes, second_bytes) };
+    unsafe { write_heap_bytes_concat(payload, first_bytes, second_bytes) };
     payload as Word
 }
 
@@ -529,23 +551,23 @@ fn emit_optional_pair_ranges(
     };
     let first_payload = unsafe {
         instance.allocate_opaque(
-            heap_string_words(first_len),
+            heap_bytes_words(first_len),
             &mut [&raw mut string, &raw mut when_some],
         )
     };
     let first_slice = unsafe { &borrow_heap_str(string).as_bytes()[..first_len] };
-    unsafe { write_heap_string(first_payload, first_slice) };
+    unsafe { write_heap_bytes(first_payload, first_slice) };
     let mut first_word = first_payload as Word;
 
     let second_payload = unsafe {
         instance.allocate_opaque(
-            heap_string_words(second_len),
+            heap_bytes_words(second_len),
             &mut [&raw mut string, &raw mut when_some, &raw mut first_word],
         )
     };
     let second_slice =
         unsafe { &borrow_heap_str(string).as_bytes()[second_start..second_start + second_len] };
-    unsafe { write_heap_string(second_payload, second_slice) };
+    unsafe { write_heap_bytes(second_payload, second_slice) };
     instance.set_transfer_two(when_some, first_word, second_payload as Word);
 }
 
@@ -598,7 +620,7 @@ unsafe extern "C" fn zydeco_clif_char_to_str(vmctx: *mut ClifVmCtxHeader, charac
     let mut buffer = [0_u8; 4];
     let encoded = ch.encode_utf8(&mut buffer);
     let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    unsafe { instance.allocate_string_bytes(encoded.as_bytes(), &mut []) }
+    unsafe { instance.allocate_bytes(encoded.as_bytes(), &mut []) }
 }
 
 #[unsafe(no_mangle)]
@@ -636,9 +658,8 @@ impl ClifIoBranch {
     fn error(instance: &mut ClifRuntimeInstance, mut continuation: Word, error: io::Error) {
         let kind = HostIoErrorKind::from_io_error(&error) as i64;
         let message = error.to_string();
-        let owned = unsafe {
-            instance.allocate_string_bytes(message.as_bytes(), &mut [&raw mut continuation])
-        };
+        let owned =
+            unsafe { instance.allocate_bytes(message.as_bytes(), &mut [&raw mut continuation]) };
         instance.set_transfer_two(continuation, Immediate::expect_signed(kind), owned);
     }
 
@@ -826,8 +847,7 @@ unsafe extern "C" fn zydeco_clif_read_line(vmctx: *mut ClifVmCtxHeader, mut cont
         .borrow_mut()
         .read_process(ReaderHandle::STDIN, LineInput::read_line)
         .expect("legacy standard-input read failed");
-    let owned =
-        unsafe { instance.allocate_string_bytes(line.as_bytes(), &mut [&raw mut continuation]) };
+    let owned = unsafe { instance.allocate_bytes(line.as_bytes(), &mut [&raw mut continuation]) };
     instance.set_transfer_one(continuation, owned);
 }
 
@@ -857,9 +877,8 @@ unsafe extern "C" fn zydeco_clif_read_till_eof(
         .borrow_mut()
         .read_process(ReaderHandle::STDIN, LineInput::read_remaining)
         .expect("legacy standard-input read failed");
-    let owned = unsafe {
-        instance.allocate_string_bytes(remaining.as_bytes(), &mut [&raw mut continuation])
-    };
+    let owned =
+        unsafe { instance.allocate_bytes(remaining.as_bytes(), &mut [&raw mut continuation]) };
     instance.set_transfer_one(continuation, owned);
 }
 
@@ -949,7 +968,7 @@ mod clif_tests {
         unsafe {
             let outer = zydeco_clif_entry_begin(&first);
             let outer_str =
-                ClifRuntimeInstance::from_vmctx(outer).allocate_string_bytes(b"outer", &mut []);
+                ClifRuntimeInstance::from_vmctx(outer).allocate_bytes(b"outer", &mut []);
 
             let inner = zydeco_clif_entry_begin(&second);
             assert_ne!(inner, outer);

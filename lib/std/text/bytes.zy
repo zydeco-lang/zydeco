@@ -12,6 +12,7 @@ begin
         * (#length :: Thk (Bytes -> Ret Int))
         * (#append :: Thk (Bytes -> Bytes -> Ret Bytes))
         * (#from_string :: Thk (String -> Ret Bytes))
+        * (#to_byte_array :: Thk (forall (R : CType) . Bytes -> Thk R -> Thk (ByteArray -> R) -> R))
         * (#singleton :: Thk (UInt8 -> Ret Bytes))
         * (#to_string :: Thk (forall (R : CType) . Bytes -> Thk R -> Thk (String -> R) -> R))
         * (#get :: Thk (forall (R : CType) . Bytes -> Int -> Thk R -> Thk (UInt8 -> R) -> R))
@@ -97,6 +98,9 @@ begin
       ! memory/from_string (Ret Bytes) value { fn _ => ! panic } {
         fn p count => ret (p, count)
       }
+  } in
+  let to_byte_array : Thk (forall (R : CType) . Bytes -> Thk R -> Thk (ByteArray -> R) -> R) = {
+    fn R (p, count) no yes => ! memory/to_byte_array R p count { fn _ => ! no } yes
   } in
   let singleton : Thk (UInt8 -> Ret Bytes) = {
     fn value =>
@@ -189,6 +193,7 @@ begin
         = length,
         = append,
         = from_string,
+        = to_byte_array,
         = singleton,
         = to_string,
         = get,

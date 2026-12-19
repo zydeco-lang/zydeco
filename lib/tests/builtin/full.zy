@@ -10,7 +10,7 @@ param (
   /Int8; /Int16; /Int32; /Int;
   /UInt8; /UInt16; /UInt32; /UInt;
   /Float32; /Float64;
-  /Char; /String;
+  /Char; /String; /ByteArray;
   /system
 ) : @(import("../../std/builtin.zy")) in
 let int = numeric/int in

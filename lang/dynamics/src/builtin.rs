@@ -96,6 +96,8 @@ impl BuiltinRuntime {
                 | IntrinsicOp::StringEq => str_eq_branch(args),
                 | IntrinsicOp::StringGet => str_get_branch(args),
                 | IntrinsicOp::StringParseInt => str_parse_int_branch(args),
+                | IntrinsicOp::ByteArrayLength => ByteArray::length(args),
+                | IntrinsicOp::ByteArrayGet => ByteArray::get(args),
             },
             | HostOp::Builtin(role) => match role {
                 | Role::Integer(integer, operation) => match operation {
@@ -120,6 +122,7 @@ impl BuiltinRuntime {
                 | Role::MemoryRetain
                 | Role::MemoryFromString
                 | Role::MemoryToString
+                | Role::MemoryToByteArray
                 | Role::MemoryOffset
                 | Role::MemoryLoadAddr
                 | Role::MemoryStoreAddr => crate::memory::MemoryRuntime::invoke(role, args, host),
@@ -168,7 +171,113 @@ impl BuiltinRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{host::HostValue, memory::MemoryRuntime};
+    use zydeco_machine::memory::{Address, MemoryError};
     use zydeco_syntax::{IntegerLiteral, IntegerType, Literal};
+
+    struct ByteArrayFixture;
+
+    impl ByteArrayFixture {
+        fn invoke(op: impl Into<HostOp>, args: Vec<SemValue>) -> HostAction {
+            let op = op.into();
+            assert_eq!(args.len(), op.arity());
+            let Ok(action) = BuiltinRuntime::invoke(
+                op,
+                args,
+                &mut std::io::empty(),
+                &mut std::io::sink(),
+                &mut std::io::sink(),
+                &[],
+                &mut HostRuntime::new(),
+            ) else {
+                panic!("unexpected failure in {op:?}")
+            };
+            action
+        }
+
+        fn branch(
+            op: impl Into<HostOp>, input: SemValue, number: i64,
+        ) -> Result<Vec<SemValue>, Vec<SemValue>> {
+            let op = op.into();
+            // Only the identities of the two continuations matter here.
+            let failure = Rc::new(ThunkBody::Host(op));
+            let success = Rc::new(ThunkBody::Host(op));
+            let args = vec![
+                input,
+                MemoryRuntime::int_value(number),
+                SemValue::Thunk(failure.clone()),
+                SemValue::Thunk(success.clone()),
+            ];
+            let HostAction::Resume { continuation, arguments } = Self::invoke(op, args) else {
+                panic!("expected a continuation")
+            };
+            let SemValue::Thunk(body) = &continuation else { panic!("expected a thunk") };
+            if Rc::ptr_eq(body, &success) {
+                Ok(arguments)
+            } else {
+                assert!(Rc::ptr_eq(body, &failure));
+                Err(arguments)
+            }
+        }
+    }
+
+    #[test]
+    fn byte_array_copies_raw_memory_and_shares_immutable_bytes() {
+        let mut source = [0, 0xff, 0x80];
+        let address = HostValue::Address(Address::from_pointer(source.as_mut_ptr()));
+        let values = ByteArrayFixture::branch(
+            BuiltinValueRole::MemoryToByteArray,
+            address.into(),
+            source.len() as i64,
+        )
+        .unwrap();
+        source.fill(1);
+        let [array @ SemValue::Host(HostValue::ByteArray(bytes))] = values.as_slice() else {
+            panic!("expected a byte array")
+        };
+        assert_eq!(bytes.as_ref(), &[0, 0xff, 0x80]);
+        let cloned = array.clone();
+        let SemValue::Host(HostValue::ByteArray(shared)) = &cloned else { unreachable!() };
+        assert!(Rc::ptr_eq(bytes, shared));
+        assert!(matches!(
+            ByteArrayFixture::invoke(IntrinsicOp::ByteArrayLength, vec![cloned]),
+            HostAction::Return(SemValue::Literal(Literal::Integer(IntegerLiteral::Int(3))))
+        ));
+        for (index, expected) in
+            [(-1, None), (0, Some(0)), (1, Some(255)), (2, Some(128)), (3, None), (1 << 32, None)]
+        {
+            let result = ByteArrayFixture::branch(IntrinsicOp::ByteArrayGet, array.clone(), index);
+            match result.as_deref().map_err(Vec::as_slice) {
+                | Err([]) => assert_eq!(expected, None),
+                | Ok([SemValue::Literal(Literal::Integer(IntegerLiteral::UInt8(byte)))]) => {
+                    assert_eq!(expected, Some(*byte));
+                }
+                | _ => panic!("unexpected branch or payload at {index}"),
+            }
+        }
+    }
+
+    #[test]
+    fn byte_array_handles_empty_and_invalid_sizes_without_reading_memory() {
+        let copy = |count| {
+            ByteArrayFixture::branch(
+                BuiltinValueRole::MemoryToByteArray,
+                HostValue::Address(Address::NULL).into(),
+                count,
+            )
+        };
+        assert!(matches!(
+            copy(0).unwrap().as_slice(),
+            [SemValue::Host(HostValue::ByteArray(bytes))] if bytes.is_empty()
+        ));
+        for count in [-1, isize::MAX as i64] {
+            assert!(matches!(
+                copy(count).unwrap_err().as_slice(),
+                [SemValue::Literal(Literal::Integer(IntegerLiteral::Int(code)))]
+                    if *code == MemoryError::InvalidLayout as i64
+            ));
+        }
+    }
 
     #[test]
     fn arithmetic_reports_zero_divisors_without_host_effects() {

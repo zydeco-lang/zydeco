@@ -189,7 +189,9 @@ impl Collector<'_> {
                     let ty = match *primitive {
                         | PrimitiveType::Integer(ty) => ScalarType::Integer(ty),
                         | PrimitiveType::Float(ty) => ScalarType::Float(ty),
-                        | PrimitiveType::Char | PrimitiveType::String => continue,
+                        | PrimitiveType::Char
+                        | PrimitiveType::String
+                        | PrimitiveType::ByteArray => continue,
                     };
                     self.known_boxed_scalars.insert(*def, ty);
                 }

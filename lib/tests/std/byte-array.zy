@@ -1,0 +1,95 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; /memory; /scalar; builtin) : @(import(/std/builtin)) in
+let (/byte_array; /bytes; /option; /Bytes) = builtin |> (@(import(/std))) in
+let (/numeric; /byte_array = raw) = @(import(/std/primitive/ops)) in
+let int = numeric/int in
+let fail = { ! process/exit 1 } in
+let fault = { fn (_ : Int) => ! fail } in
+let unexpected = { fn (_ : ByteArray) => ! fail } in
+let ! expect (value : ByteArray) (i : Int) (b : UInt8) (next : Thk OS) : OS =
+  do result <- ! byte_array/get value i;
+  ! option/fold UInt8 OS result fail { fn found => ! numeric/uint8/eq OS found b next fail }
+in
+let ! absent (value : ByteArray) (i : Int) (next : Thk OS) : OS =
+  ! raw/get OS value i next { fn _ => ! fail }
+in
+let ! check_window (next : Thk OS) : OS =
+  do source <- ! bytes/from_string "aéz";
+  do part <- ! bytes/slice source 2 1;
+  ! option/fold Bytes OS part fail {
+    fn view =>
+      do result <- ! bytes/to_byte_array view;
+      ! option/fold ByteArray OS result fail {
+        fn array =>
+          do length <- ! byte_array/length array;
+          ! int/eq OS length 1 { ! expect array 0 169 next } fail
+      }
+  }
+in
+let ! check_snapshot (array : ByteArray) : OS =
+  do size <- ! raw/length array;
+  ! int/eq OS size 9 {
+    ! expect array 0 255 {
+      ! expect array 1 0 {
+        ! expect array 8 128 {
+          ! absent array -1 {
+            ! absent array 9 {
+              ! absent array 4294967296 { ! process/exit 0 }
+            }
+          }
+        }
+      }
+    }
+  } fail
+in
+-- Keep the original result live while subsequent copies exceed the native nursery.
+let ! churn (original : ByteArray) : OS =
+  ! memory/allocate OS 16384 1 fault {
+    fn p =>
+      let fix loop (remaining : Int) : OS =
+        ! int/eq OS remaining 0 {
+          ! memory/free OS p 16384 1 fault { ! check_snapshot original }
+        } {
+          ! memory/to_byte_array OS p 16384 fault {
+            fn copy =>
+              do next <- ! int/sub remaining 1;
+              ! expect copy 16383 255 { ! loop next }
+          }
+        }
+      in
+      ! memory/fill OS p 16384 255 { ! loop 48 }
+  }
+in
+let ! snapshot =
+  ! memory/allocate OS 9 1 fault {
+    fn p =>
+      do last <- ! memory/offset p 8;
+      ! memory/fill OS p 9 0 {
+        ! scalar/uint8/store_le OS p 255 {
+          ! scalar/uint8/store_le OS last 128 {
+            ! memory/to_byte_array OS p 9 fault {
+              fn array =>
+                ! memory/fill OS p 9 42 {
+                  ! memory/free OS p 9 1 fault { ! churn array }
+                }
+            }
+          }
+        }
+      }
+  }
+in
+do null <- ! memory/null;
+let ! invalid_size (count : Int) (next : Thk OS) : OS =
+  ! memory/to_byte_array OS null count { fn error => ! int/eq OS error 0 next fail } unexpected
+in
+! invalid_size -1 {
+  ! invalid_size 4611686018427387903 {
+    ! memory/to_byte_array OS null 0 fault {
+      fn empty =>
+        do length <- ! byte_array/length empty;
+        ! int/eq OS length 0 { ! absent empty 0 { ! check_window snapshot } } fail
+    }
+  }
+}

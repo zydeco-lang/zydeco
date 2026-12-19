@@ -306,6 +306,7 @@ pub enum PrimitiveType {
     Float(FloatType),
     Char,
     String,
+    ByteArray,
 }
 
 impl PrimitiveType {
@@ -315,7 +316,7 @@ impl PrimitiveType {
             .copied()
             .map(Self::Integer)
             .chain(FloatType::VARIANTS.iter().copied().map(Self::Float))
-            .chain([Self::Char, Self::String])
+            .chain([Self::Char, Self::String, Self::ByteArray])
     }
 
     pub fn from_intrinsic_name(name: &str) -> Option<Self> {
@@ -338,6 +339,7 @@ impl PrimitiveType {
             | Self::Float(FloatType::Float64) => "f64",
             | Self::Char => "char",
             | Self::String => "string",
+            | Self::ByteArray => "byte_array",
         }
     }
 
@@ -347,6 +349,7 @@ impl PrimitiveType {
             | Self::Float(float) => float.type_name(),
             | Self::Char => "Char",
             | Self::String => "String",
+            | Self::ByteArray => "ByteArray",
         }
     }
 }
@@ -393,6 +396,7 @@ pub enum BuiltinValueAtom {
     Float(FloatType),
     Char,
     String,
+    ByteArray,
     Addr,
     Reader,
     Writer,
@@ -404,7 +408,9 @@ impl BuiltinValueAtom {
             | Self::Addr => Some(BuiltinTypeRole::Addr),
             | Self::Reader => Some(BuiltinTypeRole::Reader),
             | Self::Writer => Some(BuiltinTypeRole::Writer),
-            | Self::Integer(_) | Self::Float(_) | Self::Char | Self::String => None,
+            | Self::Integer(_) | Self::Float(_) | Self::Char | Self::String | Self::ByteArray => {
+                None
+            }
         }
     }
 
@@ -414,6 +420,7 @@ impl BuiltinValueAtom {
             | Self::Float(float) => PrimitiveType::Float(float),
             | Self::Char => PrimitiveType::Char,
             | Self::String => PrimitiveType::String,
+            | Self::ByteArray => PrimitiveType::ByteArray,
             | Self::Addr | Self::Reader | Self::Writer => return None,
         })
     }
@@ -681,6 +688,7 @@ define_builtins! {
     (MemoryRetain, "memory_retain", "memory_retain", 5, Control, None, BuiltinOperationAbi::memory_operation([Atom::Addr, INT, INT], None)),
     (MemoryFromString, "memory_from_string", "memory_from_string", 3, Control, None, BuiltinOperationAbi::memory_operation([Atom::String], [Atom::Addr, INT])),
     (MemoryToString, "memory_to_string", "memory_to_string", 4, Control, None, BuiltinOperationAbi::memory_operation([Atom::Addr, INT], Some(Atom::String))),
+    (MemoryToByteArray, "memory_to_byte_array", "memory_to_byte_array", 4, Control, None, BuiltinOperationAbi::memory_operation([Atom::Addr, INT], Some(Atom::ByteArray))),
     (MemoryOffset, "memory_offset", "memory_offset", 2, Returning, None, BuiltinOperationAbi::pure([Atom::Addr, INT], Atom::Addr)),
     (MemoryLoadAddr, "memory_load_addr", "memory_load_addr", 2, Control, None, BuiltinOperationAbi::memory_success([Atom::Addr], Some(Atom::Addr))),
     (MemoryStoreAddr, "memory_store_addr", "memory_store_addr", 3, Control, None, BuiltinOperationAbi::memory_success([Atom::Addr, Atom::Addr], None)),
@@ -1056,6 +1064,8 @@ define_intrinsic_ops! {
     (StringEq, "string/eq", "str_eq_branch", 4, Control, None, BuiltinOperationAbi::branch([Atom::String, Atom::String])),
     (StringGet, "string/get", "str_get_branch", 4, Control, None, BuiltinOperationAbi::optional([Atom::String, INT], Atom::Char)),
     (StringParseInt, "string/parse_int", "str_parse_int_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::String], INT)),
+    (ByteArrayLength, "byte_array/length", "byte_array_length", 1, Returning, None, BuiltinOperationAbi::pure([Atom::ByteArray], INT)),
+    (ByteArrayGet, "byte_array/get", "byte_array_get_branch", 4, Control, None, BuiltinOperationAbi::optional([Atom::ByteArray, INT], Atom::Integer(IntegerType::UInt8))),
 }
 
 impl IntrinsicOp {

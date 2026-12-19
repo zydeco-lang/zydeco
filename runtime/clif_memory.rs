@@ -1,7 +1,7 @@
 //! Portable raw memory helpers for native Cranelift targets.
 
 use super::clif::ClifRuntimeInstance;
-use zydeco_host::string::borrow_heap_str;
+use zydeco_host::{bytes::checked_bytes, string::borrow_heap_str};
 use zydeco_machine::{
     clif::ClifVmCtxHeader,
     memory::{Address, MemoryError, MemoryLayout},
@@ -124,6 +124,17 @@ pub extern "C" fn zydeco_clif_memory_from_string(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn zydeco_clif_memory_to_byte_array(
+    vmctx: *mut ClifVmCtxHeader, address: Word, count: Word, error: Word, mut success: Word,
+) {
+    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
+    let result =
+        unsafe { checked_bytes(Address::from_exposed(address), Immediate::decode_signed(count)) }
+            .map(|bytes| Some(unsafe { instance.allocate_bytes(bytes, &mut [&raw mut success]) }));
+    finish_memory_branch(instance, result, error, success);
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn zydeco_clif_memory_to_string(
     vmctx: *mut ClifVmCtxHeader, address: Word, count: Word, error: Word, mut success: Word,
 ) {
@@ -133,7 +144,7 @@ pub extern "C" fn zydeco_clif_memory_to_string(
     match std::str::from_utf8(bytes) {
         | Ok(text) => {
             let owned =
-                unsafe { instance.allocate_string_bytes(text.as_bytes(), &mut [&raw mut success]) };
+                unsafe { instance.allocate_bytes(text.as_bytes(), &mut [&raw mut success]) };
             instance.set_transfer_one(success, owned);
         }
         | Err(_) => {

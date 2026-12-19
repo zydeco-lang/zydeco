@@ -109,6 +109,9 @@ let (/Path; /IoErrorKind; /IoError; system_pkg) = builtin |> (@(import("{library
 fn colocated_contracts_preserve_representation_opacity() {
     for (abstract_type, representation) in [
         ("Bytes", "Addr * Int"),
+        ("ByteArray", "Bytes"),
+        ("ByteArray", "String"),
+        ("String", "ByteArray"),
         ("Ptr Int Init", "Addr"),
         ("Storage Int", "val pi (_ : Unit) . SizeAlign"),
         ("DynamicStorage Int", "SizeAlign"),

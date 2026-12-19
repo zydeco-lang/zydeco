@@ -21,6 +21,7 @@ let types =
     (= Float64 as @(intrinsic(f64)))
     (= Char as @(intrinsic(char)))
     (= String as @(intrinsic(string)))
+    (= ByteArray as @(intrinsic(byte_array)))
   where () end
 in
 (

@@ -9,9 +9,30 @@ impl CorePrelude {
     /// Projection order is stable; replacement views additionally supply `OS`.
     pub fn names() -> &'static [&'static str] {
         &[
-            "VType", "CType", "Thk", "Ret", "OS", "Unit", "Int8", "Int16", "Int32", "Int64", "Int",
-            "UInt8", "UInt16", "UInt32", "UInt64", "UInt", "Float32", "Float64", "Char", "String",
-            "Bool", "Option", "Either",
+            "VType",
+            "CType",
+            "Thk",
+            "Ret",
+            "OS",
+            "Unit",
+            "Int8",
+            "Int16",
+            "Int32",
+            "Int64",
+            "Int",
+            "UInt8",
+            "UInt16",
+            "UInt32",
+            "UInt64",
+            "UInt",
+            "Float32",
+            "Float64",
+            "Char",
+            "String",
+            "ByteArray",
+            "Bool",
+            "Option",
+            "Either",
         ]
     }
 

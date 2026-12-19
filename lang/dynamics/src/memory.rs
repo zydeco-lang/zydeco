@@ -54,6 +54,13 @@ impl MemoryRuntime {
                     .map(|s| vec![Literal::String(s.into()).into()])
                     .map_err(|_| MemoryError::InvalidEncoding)
             }
+            | Role::MemoryToByteArray => {
+                let address = Self::address(&args[0]);
+                let count = Self::integer(&args[1]);
+                // SAFETY: the caller guarantees a readable, initialized span for the copy.
+                unsafe { zydeco_host::bytes::checked_bytes(address, count) }
+                    .map(|bytes| vec![HostValue::ByteArray(bytes.into()).into()])
+            }
             | Role::MemoryLoadAddr => {
                 let address = unsafe { Self::address(&args[0]).load_address() };
                 return Ok(Self::resume(&args[1], [HostValue::Address(address).into()]));

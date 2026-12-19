@@ -7,6 +7,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod bytes;
 #[cfg(target_pointer_width = "64")]
 pub mod gc;
 #[cfg(feature = "std")]

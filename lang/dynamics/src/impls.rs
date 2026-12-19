@@ -197,6 +197,32 @@ pub fn str_get_branch(args: Vec<ZValue>) -> Result<HostAction, i32> {
     }
 }
 
+pub(crate) struct ByteArray;
+
+impl ByteArray {
+    pub(crate) fn length(args: Vec<ZValue>) -> Result<HostAction, i32> {
+        let [ZValue::Host(HostValue::ByteArray(bytes))] = args.as_slice() else {
+            unreachable!("checked ByteArray length arguments")
+        };
+        ret(Literal::Integer(IntegerLiteral::Int(bytes.len() as i64)).into())
+    }
+
+    pub(crate) fn get(args: Vec<ZValue>) -> Result<HostAction, i32> {
+        let [
+            ZValue::Host(HostValue::ByteArray(bytes)),
+            ZValue::Literal(Literal::Integer(IntegerLiteral::Int(index))),
+            when_none @ ZValue::Thunk(_),
+            when_some @ ZValue::Thunk(_),
+        ] = args.as_slice()
+        else {
+            unreachable!("checked ByteArray get arguments")
+        };
+        let byte = zydeco_host::bytes::byte_at(bytes, *index)
+            .map(|byte| Literal::Integer(IntegerLiteral::UInt8(byte)).into());
+        OptionalValueBranch::select(byte, when_none, when_some)
+    }
+}
+
 /// Convert a character literal to a single-character string.
 pub fn char_to_str(args: Vec<ZValue>) -> Result<HostAction, i32> {
     match args.as_slice() {

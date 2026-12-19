@@ -1,5 +1,5 @@
 @[package(library, name(std))]
-let (/List; /bool; /option; /either; /list) = @(import("data/package.zy")) in
+let (/List; /bool; /option; /either; /list; /byte_array) = @(import("data/package.zy")) in
 let (
   /int8; /int16; /int32; /int64; /int;
   /uint8; /uint16; /uint32; /uint64; /uint;
@@ -46,7 +46,8 @@ begin
       = bool,
       = option,
       = either,
-      = list
+      = list,
+      = byte_array
     ),
     (
       #int8 = (int8, codecs/int8),

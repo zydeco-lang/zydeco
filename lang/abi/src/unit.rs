@@ -18,6 +18,7 @@ pub enum UnitValueType {
     Float(FloatType),
     Char,
     String,
+    ByteArray,
     Named { name: String, value: Box<Self> },
     Product(Vec<Self>),
     Thunk(Box<UnitStackType>),
@@ -72,7 +73,12 @@ impl UnitValueType {
                 fields.iter().try_for_each(|field| field.validate_at(depth + 1, remaining))
             }
             | Self::Thunk(stack) => stack.validate_at(depth + 1, remaining),
-            | Self::Unit | Self::Integer(_) | Self::Float(_) | Self::Char | Self::String => Ok(()),
+            | Self::Unit
+            | Self::Integer(_)
+            | Self::Float(_)
+            | Self::Char
+            | Self::String
+            | Self::ByteArray => Ok(()),
         }
     }
 
@@ -101,6 +107,7 @@ impl UnitValueType {
             }
             | Self::Char => "(@(intrinsic(char)))".into(),
             | Self::String => "(@(intrinsic(string)))".into(),
+            | Self::ByteArray => "(@(intrinsic(byte_array)))".into(),
             | Self::Named { name, value } => format!("(#{name} :: {})", value.render()),
             | Self::Product(fields) => {
                 format!("({})", fields.iter().map(Self::render).collect::<Vec<_>>().join(" * "))

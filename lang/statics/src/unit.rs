@@ -70,6 +70,7 @@ impl UnitClassifier<'_> {
                 | PrimitiveType::Float(float) => UnitValueType::Float(*float),
                 | PrimitiveType::Char => UnitValueType::Char,
                 | PrimitiveType::String => UnitValueType::String,
+                | PrimitiveType::ByteArray => UnitValueType::ByteArray,
             },
             | Type::Label(Label(name, child)) => UnitValueType::Named {
                 name: name.plain(),
