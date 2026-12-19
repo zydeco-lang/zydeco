@@ -1,0 +1,130 @@
+case	args	result	oracle
+codata-pipeline-full	3000000	oom	1677179797422
+codata-pipeline-full	1	ok	913593
+codata-pipeline-full	1500000	ok	838323481223
+codata-pipeline-full	2250000	oom	1237780060719
+codata-pipeline-full	1875000	ok	1032109706586
+codata-pipeline-full	2062500	oom	1148465515388
+codata-pipeline-full	1968750	ok	1082885602392
+codata-pipeline-full	2015625	ok	1115671499744
+codata-pipeline-full	2039062	oom	1132085473352
+codata-pipeline-full	2027343	oom	1123878483424
+codata-pipeline-full	2021484	oom	1119765522172
+codata-pipeline-full	2018554	ok	1117734293340
+codata-pipeline-full	2020019	ok	1118755330044
+codata-pipeline-full	2020751	oom	1119264713292
+codata-pipeline-full	2020385	ok	1119008114328
+codata-pipeline-full	2020568	ok	1119147311680
+codata-pipeline-full	2020659	ok	1119202440536
+codata-pipeline-full	2020705	ok	1119232959066
+codata-pipeline-full	2020728	ok	1119248683532
+codata-pipeline-full	2020739	ok	1119256632444
+codata-pipeline-full	2020745	oom	1119259926328
+codata-pipeline-full	2020742	oom	1119258782480
+codata-pipeline-full	2020740	ok	1119256632444
+codata-pipeline-full	2020741	ok	1119257646198
+codata-pipeline-full	2020740	ok	1119256632444
+codata-pipeline-full	2020741	ok	1119257646198
+codata-pipeline-full	2020742	oom	1119258782480
+codata-pipeline-full	2020743	oom	1119258782480
+retained-stream-query-full	196608 1500000	oom	1288714104472
+retained-stream-query-full	196608 1	ok	34595475
+retained-stream-query-full	196608 750000	ok	616075118055
+retained-stream-query-full	196608 1125000	oom	937410530457
+retained-stream-query-full	196608 937500	ok	775975734833
+retained-stream-query-full	196608 1031250	oom	830945300479
+retained-stream-query-full	196608 984375	ok	798673287518
+retained-stream-query-full	196608 1007812	ok	810980785451
+retained-stream-query-full	196608 1019531	ok	817659720781
+retained-stream-query-full	196608 1025390	oom	824281814330
+retained-stream-query-full	196608 1022460	ok	820985757469
+retained-stream-query-full	196608 1023925	oom	822644807243
+retained-stream-query-full	196608 1023192	ok	821831380681
+retained-stream-query-full	196608 1023558	oom	822235722167
+retained-stream-query-full	196608 1023375	ok	822029217146
+retained-stream-query-full	196608 1023466	oom	822124933360
+retained-stream-query-full	196608 1023420	ok	822080615005
+retained-stream-query-full	196608 1023443	ok	822104409477
+retained-stream-query-full	196608 1023454	ok	822120852960
+retained-stream-query-full	196608 1023460	oom	822120093575
+retained-stream-query-full	196608 1023457	oom	822120981651
+retained-stream-query-full	196608 1023455	oom	822120889633
+retained-stream-query-full	196608 1023453	ok	822112943988
+retained-stream-query-full	196608 1023454	ok	822120852960
+retained-stream-query-full	196608 1023455	oom	822120889633
+retained-stream-query-full	196608 1023456	oom	822120889633
+collatz-parity-br	500000	oom	62134795
+collatz-parity-br	1	ok	0
+collatz-parity-br	250000	ok	29265567
+collatz-parity-br	375000	oom	45479424
+collatz-parity-br	312500	ok	37291172
+collatz-parity-br	343750	ok	41336775
+collatz-parity-br	359375	ok	43393437
+collatz-parity-br	367187	oom	44422680
+collatz-parity-br	363281	ok	43899805
+collatz-parity-br	365234	ok	44163531
+collatz-parity-br	366210	ok	44295798
+collatz-parity-br	366698	oom	44363396
+collatz-parity-br	366454	ok	44328852
+collatz-parity-br	366576	oom	44348081
+collatz-parity-br	366515	ok	44338815
+collatz-parity-br	366545	oom	44343020
+collatz-parity-br	366530	oom	44340942
+collatz-parity-br	366522	oom	44339696
+collatz-parity-br	366518	ok	44339166
+collatz-parity-br	366520	oom	44339431
+collatz-parity-br	366519	oom	44339345
+collatz-parity-br	366517	ok	44338987
+collatz-parity-br	366518	ok	44339166
+collatz-parity-br	366519	oom	44339345
+collatz-parity-br	366520	oom	44339431
+collatz-parity-dup	500000	oom	62134795
+collatz-parity-dup	1	ok	0
+collatz-parity-dup	250000	ok	29265567
+collatz-parity-dup	375000	oom	45479424
+collatz-parity-dup	312500	ok	37291172
+collatz-parity-dup	343750	ok	41336775
+collatz-parity-dup	359375	ok	43393437
+collatz-parity-dup	367187	oom	44422680
+collatz-parity-dup	363281	ok	43899805
+collatz-parity-dup	365234	ok	44163531
+collatz-parity-dup	366210	ok	44295798
+collatz-parity-dup	366698	oom	44363396
+collatz-parity-dup	366454	ok	44328852
+collatz-parity-dup	366576	oom	44348081
+collatz-parity-dup	366515	ok	44338815
+collatz-parity-dup	366545	oom	44343020
+collatz-parity-dup	366530	oom	44340942
+collatz-parity-dup	366522	oom	44339696
+collatz-parity-dup	366518	ok	44339166
+collatz-parity-dup	366520	oom	44339431
+collatz-parity-dup	366519	oom	44339345
+collatz-parity-dup	366517	ok	44338987
+collatz-parity-dup	366518	ok	44339166
+collatz-parity-dup	366519	oom	44339345
+collatz-parity-dup	366520	oom	44339431
+collatz-parity-full	500000	oom	62134795
+collatz-parity-full	1	ok	0
+collatz-parity-full	250000	ok	29265567
+collatz-parity-full	375000	oom	45479424
+collatz-parity-full	312500	ok	37291172
+collatz-parity-full	343750	ok	41336775
+collatz-parity-full	359375	ok	43393437
+collatz-parity-full	367187	oom	44422680
+collatz-parity-full	363281	ok	43899805
+collatz-parity-full	365234	oom	44163531
+collatz-parity-full	364257	ok	44037370
+collatz-parity-full	364745	oom	44107597
+collatz-parity-full	364501	oom	44072339
+collatz-parity-full	364379	ok	44055317
+collatz-parity-full	364440	ok	44063561
+collatz-parity-full	364470	oom	44067437
+collatz-parity-full	364455	oom	44065362
+collatz-parity-full	364447	ok	44064452
+collatz-parity-full	364451	ok	44064894
+collatz-parity-full	364453	ok	44065066
+collatz-parity-full	364454	ok	44065152
+collatz-parity-full	364453	ok	44065066
+collatz-parity-full	364454	ok	44065152
+collatz-parity-full	364455	oom	44065362
+collatz-parity-full	364456	oom	44065541

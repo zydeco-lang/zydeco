@@ -1,0 +1,16 @@
+case	args	result	oracle
+codata-pipeline-full	2020741	ok	1119257646198
+codata-pipeline-full	2020742	ok	1119258782480
+codata-pipeline-full	3000000	ok	1677179797422
+retained-stream-query-full	196608 1023454	ok	822120852960
+retained-stream-query-full	196608 1023455	ok	822120889633
+retained-stream-query-full	196608 1500000	ok	1288714104472
+collatz-parity-br	366518	ok	44339166
+collatz-parity-br	366519	ok	44339345
+collatz-parity-br	500000	ok	62134795
+collatz-parity-dup	366518	ok	44339166
+collatz-parity-dup	366519	ok	44339345
+collatz-parity-dup	500000	ok	62134795
+collatz-parity-full	364454	ok	44065152
+collatz-parity-full	364455	ok	44065362
+collatz-parity-full	500000	ok	62134795

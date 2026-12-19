@@ -1,0 +1,56 @@
+case	args	result	oracle
+codata-pipeline-full	9000000	oom	5030348212111
+codata-pipeline-full	3000000	ok	1677179797422
+codata-pipeline-full	6000000	ok	3353770570322
+codata-pipeline-full	7500000	oom	4192194058456
+codata-pipeline-full	6750000	oom	3755174032552
+codata-pipeline-full	6375000	oom	3547590896847
+codata-pipeline-full	6187500	ok	3445892896783
+codata-pipeline-full	6281250	ok	3511369583043
+codata-pipeline-full	6328125	ok	3531337666612
+codata-pipeline-full	6351562	ok	3539466984126
+codata-pipeline-full	6363281	ok	3543518521247
+codata-pipeline-full	6369140	ok	3545544406377
+codata-pipeline-full	6372070	ok	3546558141314
+codata-pipeline-full	6373535	ok	3547073940119
+codata-pipeline-full	6374267	ok	3547331576571
+codata-pipeline-full	6374633	oom	3547462754055
+codata-pipeline-full	6374450	oom	3547395890747
+codata-pipeline-full	6374358	oom	3547363706147
+codata-pipeline-full	6374312	ok	3547347697865
+codata-pipeline-full	6374335	ok	3547357342782
+codata-pipeline-full	6374346	ok	3547360774823
+codata-pipeline-full	6374352	oom	3547362247047
+codata-pipeline-full	6374349	oom	3547361911993
+codata-pipeline-full	6374347	oom	3547361335526
+codata-pipeline-full	6374345	ok	3547360774823
+codata-pipeline-full	6374346	ok	3547360774823
+codata-pipeline-full	6374347	oom	3547361335526
+codata-pipeline-full	6374348	oom	3547361911993
+retained-stream-query-full	196608 4500000	oom	3715750995345
+retained-stream-query-full	196608 1500000	ok	1288714104472
+retained-stream-query-full	196608 3000000	ok	2473364164192
+retained-stream-query-full	196608 3750000	oom	3022901533241
+retained-stream-query-full	196608 3375000	oom	2746198079122
+retained-stream-query-full	196608 3187500	oom	2607636520565
+retained-stream-query-full	196608 3093750	ok	2527293445172
+retained-stream-query-full	196608 3140625	ok	2562588297798
+retained-stream-query-full	196608 3164062	ok	2585057184440
+retained-stream-query-full	196608 3175781	ok	2596320944159
+retained-stream-query-full	196608 3181640	oom	2601980882374
+retained-stream-query-full	196608 3178710	oom	2599172081583
+retained-stream-query-full	196608 3177245	oom	2597751460967
+retained-stream-query-full	196608 3176513	ok	2597047006659
+retained-stream-query-full	196608 3176879	oom	2597392332857
+retained-stream-query-full	196608 3176696	ok	2597211634630
+retained-stream-query-full	196608 3176787	oom	2597306622360
+retained-stream-query-full	196608 3176741	oom	2597259903071
+retained-stream-query-full	196608 3176718	oom	2597239348599
+retained-stream-query-full	196608 3176707	oom	2597223994112
+retained-stream-query-full	196608 3176701	oom	2597221579579
+retained-stream-query-full	196608 3176698	ok	2597217788180
+retained-stream-query-full	196608 3176699	oom	2597218491461
+retained-stream-query-full	196608 3176697	ok	2597211634630
+retained-stream-query-full	196608 3176698	ok	2597217788180
+retained-stream-query-full	196608 3176699	oom	2597218491461
+retained-stream-query-full	196608 3176700	oom	2597218491461

@@ -25,6 +25,7 @@ in [ideas](../ideas/README.md).
 | 2026-12-16 | [Native performance optimization study](2026-12-16-native-performance/README.md) | Nine-suite comparison of generational nursery GC, inline-tuple constructors, flattened continuations, six-pass High-SPS specialization/contification, and raw-scalar Cranelift emission against `34afb763`, `rustc`, and `cc`. |
 | 2026-12-18 | [SPS compiler audit for a CBV comparison](2026-12-18-sps-compiler-audit/README.md) | Branch sharing, pass coverage, a nested-return counterexample and simplification candidates. |
 | 2026-12-18 | [Contification after the recursive exit fix](2026-12-18-contify-cost/README.md) | Paired runtime and allocation measurements across the nine workloads, with independent map controls. |
+| 2026-12-18 | [Wasm memory limits and stack reuse](2026-12-18-wasm-memory/README.md) | Five allocation failures, input thresholds, stack and heap attribution, and validation of reusable frames. |
 
 Two earlier studies, the 2026-10-21 cleanup audit and the 2026-10-25 size analysis, were retired on 2026-11-05.
 The resulting six-phase architecture refactor has since landed
