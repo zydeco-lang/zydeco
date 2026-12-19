@@ -53,8 +53,16 @@ def boundary(table, case):
 
 def summarize():
     suite = read("suite")
-    assert len(suite) == 36
-    assert {(r["source"], r["fragment"]) for r in suite} == {(str(p), f) for p, f, _ in cases()}
+    if ROOT == HERE:
+        # The preceding study recorded the exact programs that established this baseline.
+        with (HERE.parent / "2026-12-18-contify-cost/verified.tsv").open() as f:
+            baseline = [r for r in csv.DictReader(f, delimiter="\t") if r["rev"] == "32febd61"]
+        expected = {(r["source"], r["fragment"]) for r in baseline}
+        assert len(expected) == 36
+    else:
+        expected = {(str(p), fragment) for p, fragment, _ in cases()}
+    assert len(suite) == len(expected)
+    assert {(r["source"], r["fragment"]) for r in suite} == expected
     assert all(r[s] == "ok" for r in suite for s in SCALES)
     print(len(suite) * len(SCALES), "verified cases")
     profile = read("profile")
@@ -64,10 +72,8 @@ def summarize():
     edges = read("edge")
     assert len(edges) == 5
     if ROOT == HERE:
-        with (HERE.parent / "2026-12-18-contify-cost/verified.tsv").open() as f:
-            hashes = {Path(r["source"]).parent.name + "-" + r["fragment"]: r["wasm_module"]
-                      for r in csv.DictReader(f, delimiter="\t")
-                      if r["rev"] == "32febd61" and r["wasm_large"] != "ok"}
+        hashes = {Path(r["source"]).parent.name + "-" + r["fragment"]: r["wasm_module"]
+                  for r in baseline if r["wasm_large"] != "ok"}
         identity = read("identity")
         assert {r["case"]: r["sha256"] for r in identity} == hashes
         for entry in identity:
