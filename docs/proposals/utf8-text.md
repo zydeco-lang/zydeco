@@ -115,8 +115,9 @@ Arbitrary bytes enter the text domain only after validation.
 
 ## Scanning and parsing
 
-The [read-only `Str` interface](../references/library/src/memory/views-and-buffers.md#utf-8-text-views)
-provides checked subranges, `uncons` and scalar folds in source.
+The [read-only `Str` interface](../references/library/src/memory/views-and-buffers.md#utf-8-text-views) provides
+checked subranges, [shared fields](../references/library/src/memory/views-and-buffers.md#splitting-into-shared-views)
+from `str/split`, `uncons` and scalar folds in source.
 A parser can save a `Str`, try a branch and reuse the original value on failure.
 A token spanning two positions can be cut from the saved input using the number of bytes consumed.
 A scanner can accumulate count and checksum together without a length pass.

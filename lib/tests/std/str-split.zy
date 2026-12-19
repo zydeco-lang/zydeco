@@ -1,0 +1,106 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/Str; /str; /string; /int; /List; /list) = builtin |> (@(import(/std))) in
+let (/str = pure_str) = @(import(/std/text)) in
+
+-- Check every field as well as the round trip. Returning the whole input always round-trips.
+let fix fields (parts : List Str) (expected : List String) : Ret Unit =
+  match expected
+  | +Nil() =>
+    @[partial]
+    let +Nil() = parts in
+    ret ()
+  | +Cons(want, more) =>
+    @[partial]
+    let +Cons(piece, rest) = parts in
+    do actual <- ! str/to_string piece;
+    @[partial]
+    do +True() <- ! string/eq actual want;
+    ! fields rest more
+  end
+in
+let ! check (source : String) (sep : String) (expected : List String) : Ret Unit =
+  do view <- ! string/as_str source;
+  do separator <- ! string/as_str sep;
+  do parts <- ! pure_str/split view separator;
+  do _ <- ! fields parts expected;
+  do rebuilt <- ! str/join separator parts;
+  @[partial]
+  do +True() <- ! string/eq rebuilt source;
+  ret ()
+in
+do _ <- ! check "" "," +Cons("", +Nil());
+do _ <- ! check "abc" "bcd" +Cons("abc", +Nil());
+do _ <- ! check "ab" "abc" +Cons("ab", +Nil());
+do _ <- ! check "::" "::" +Cons("", +Cons("", +Nil()));
+do _ <- ! check ",a,,b," "," +Cons("", +Cons("a", +Cons("", +Cons("b", +Cons("", +Nil())))));
+-- Take the first complete match, skip it, and retry one byte later after a partial match.
+do _ <- ! check "aaaaa" "aa" +Cons("", +Cons("", +Cons("a", +Nil())));
+do _ <- ! check "aaabaaa" "aab" +Cons("a", +Cons("aaa", +Nil()));
+do _ <- ! check "é中🙂é中🙂" "中🙂" +Cons("é", +Cons("é", +Cons("", +Nil())));
+do _ <- ! check "a\0🙂b\0🙂" "\0🙂" +Cons("a", +Cons("b", +Cons("", +Nil())));
+do _ <- ! check "é/e\u{301}" "\u{301}" +Cons("é/e", +Cons("", +Nil()));
+
+-- An empty separator is invalid even for empty input.
+do empty <- ! string/as_str "";
+do input <- ! string/as_str "abc";
+@[partial]
+do +Nil() <- ! str/split input empty;
+@[partial]
+do +Nil() <- ! str/split empty empty;
+
+-- The final byte of the delimiter lies outside this window.
+do wider <- ! string/as_str "[abc]";
+@[partial]
+do +Some(window) <- ! str/get wider 1 4;
+do beyond <- ! string/as_str "c]";
+do intact <- ! str/split window beyond;
+do _ <- ! fields intact +Cons("abc", +Nil());
+do restored <- ! str/join beyond intact;
+@[partial]
+do +True() <- ! string/eq restored "abc";
+
+-- Only the field list keeps the dynamic source alive. Both arguments are subranges.
+do pattern <- ! string/as_str "(中🙂)";
+@[partial]
+do +Some(sep) <- ! str/get pattern 1 8;
+let ! saved : Ret (List Str) =
+  do text <- ! string/append "[x中🙂é\0" "中🙂中🙂y]";
+  do full <- ! string/as_str text;
+  @[partial]
+  do +Some(inner) <- ! str/get full 1 27;
+  @[partial]
+  do +Some(view) <- ! str/get inner 1 25;
+  ! str/split view sep
+in
+let fix grow (value : String) (rounds : Int) : Ret String =
+  match rounds
+  | 0 => ret value
+  | _ =>
+    do larger <- ! string/append value value;
+    do rest <- ! int/sub rounds 1;
+    ! grow larger rest
+  end
+in
+do parts <- ! saved;
+do pressure <- ! grow "0123456789abcdef" 15;
+@[partial]
+do 524288 <- ! string/byte_length pressure;
+do _ <- ! fields parts +Cons("", +Cons("é\0", +Cons("", +Cons("", +Nil()))));
+do rebuilt <- ! str/join sep parts;
+@[partial]
+do +True() <- ! string/eq rebuilt "中🙂é\0中🙂中🙂";
+
+-- A long run of separators must keep the last empty field.
+do commas <- ! grow "," 9;
+do run <- ! string/as_str commas;
+do comma <- ! string/as_str ",";
+do blanks <- ! str/split run comma;
+@[partial]
+do 513 <- ! list/length Str blanks;
+do joined <- ! str/join comma blanks;
+@[partial]
+do +True() <- ! string/eq joined commas;
+! process/exit 0

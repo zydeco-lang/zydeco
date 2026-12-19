@@ -489,7 +489,10 @@ Its indexed operations use zero-based Unicode scalar positions:
 
 Use `string/as_str` from `std/text` or `std` to scan shared UTF-8 text.
 `str/get view lo hi` takes a start byte offset and an exclusive end offset.
-It returns `None` if either endpoint splits a scalar.
+It returns `None` if either endpoint splits a scalar. `str/split view separator` returns a `List Str`
+of [shared fields](../../docs/references/library/src/memory/views-and-buffers.md#splitting-into-shared-views),
+preserving leading, trailing and consecutive empty fields.
+An empty separator returns `Nil`. With a nonempty separator, even an empty input produces one field.
 `str/uncons` reads one scalar and returns the remaining view.
 `str/fold_char_indices` supplies each scalar and its relative byte offset.
 See the [view contract](../../docs/references/library/src/memory/views-and-buffers.md#utf-8-text-views)
@@ -498,8 +501,9 @@ and [runnable examples](../tests/std/str.zy).
 In the assembled `std`, `str/to_string view` copies the visible text into an independent `String`.
 `str/concat views` combines a `List Str` in order.
 `str/join separator views` inserts a `Str` separator between adjacent views, including empty ones.
-Both check the total byte length before requesting a single scratch allocation.
+Both `str/concat` and `str/join` check the total byte length before requesting a single scratch allocation.
 Empty results need no scratch space.
+See the [split and join examples](../tests/std/str-split.zy) for round trips with nonempty separators.
 
 Use `str/try_to_string`, `str/try_concat` or `str/try_join` with an explicit allocator to handle failures. The
 [materialization contract](../../docs/references/library/src/memory/views-and-buffers.md#materializing-an-independent-string)

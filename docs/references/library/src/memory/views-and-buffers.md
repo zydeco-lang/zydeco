@@ -145,6 +145,38 @@ Within that view `[2, 5)` gives `中`, while `[1, 1)` fails inside `é`.
 The second argument after the view in `str/get` is the exclusive end.
 `byte_slice/slice` takes a size in that position.
 
+### Splitting into Shared Views
+
+`str/split : Thk (Str -> Str -> Ret (List Str))` takes the input view first and the separator second.
+The separator must be nonempty. An empty separator returns `Nil` immediately, even for empty input.
+Every valid split returns at least one field.
+If no match exists, the sole field is the input view itself.
+
+`str/split view separator` selects the leftmost exact UTF-8 byte match,
+omits the matched separator and resumes after its last byte.
+Matches never overlap. The final field is always included.
+The examples below use quoted text for views and brackets for lists.
+
+| Input | Separator | Fields |
+| --- | --- | --- |
+| `""` | `","` | `[""]` |
+| `",a,,b,"` | `","` | `["", "a", "", "b", ""]` |
+| `"aaaaa"` | `"aa"` | `["", "", "a"]` |
+| `"a中🙂b"` | `"中🙂"` | `["a", "b"]` |
+| `"abc"` | `""` | `[]` |
+
+A nonempty UTF-8 separator starts with a leading byte and ends with a complete scalar.
+A full match therefore establishes both scalar boundaries even though the search advances one byte after a mismatch.
+Matching applies no Unicode normalization.
+Each field shares the original byte array, including empty fields.
+Retaining a field can keep the entire source live.
+
+For `n` input bytes and a separator of `m > 0` bytes, the search takes O(n × m) byte comparisons in the worst case.
+The scan accumulates fields in reverse order and reverses the list once, using O(k) list
+and view storage for `k` fields without copying the text payload.
+The [three-backend tests](../../../../../lib/tests/std/str-split.zy) check the fields individually and verify
+that `str/join separator fields` reproduces the input for every nonempty separator tested.
+
 ### Scalar Traversal
 
 `str/uncons` returns `Some` with the first `Char` and the remaining `Str`, or `None` for an empty view.

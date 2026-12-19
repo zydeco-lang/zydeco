@@ -1,4 +1,4 @@
-let (/ByteSlice; /byte_slice; /bool) = @(import("../data/package.zy")) in
+let (/ByteSlice; /byte_slice; /bool; /List; /list) = @(import("../data/package.zy")) in
 let (/uint8) = @(import("../numeric/package.zy")) in
 let (/numeric; /text) = @(import("../primitive/package.zy")) in
 let int = numeric/int in
@@ -14,6 +14,7 @@ let StrSig =
           * (#is_char_boundary :: Thk (Str -> Int -> Ret Bool))
           * (#get :: Thk (Str -> Int -> Int -> Ret (Option Str)))
           * (#split_at :: Thk (Str -> Int -> Ret (Option (Str * Str))))
+          * (#split :: Thk (Str -> Str -> Ret (List Str)))
           * (#uncons :: Thk (Str -> Ret (Option (Char * Str))))
           * (#fold_left :: Thk (forall (A : VType) . Str -> A -> Thk (A -> Char -> Ret A) -> Ret A))
           * (
@@ -88,6 +89,53 @@ let ! split_at (view : Str) (index : Int) : Ret (Option (Str * Str)) =
     do right <- ! range view index size;
     ret +Some(left, right)
   } { ret +None() }
+in
+-- Only an empty separator yields no fields. A valid split always emits the final field.
+let ! split (view : Str) (separator : Str) : Ret (List Str) =
+  let R = Ret (List Str) in
+  do width <- ! byte_length separator;
+  ! int/eq R width 0 { ret +Nil() } {
+    do size <- ! byte_length view;
+    do last <- ! int/sub size width;
+    @[partial]
+    do +Some(first) <- ! byte_slice/get separator 0;
+    -- Only probe starts at or before last, so both byte reads are in range.
+    let fix matches (at : Int) (offset : Int) (expected : UInt8) : Ret Bool =
+      do index <- ! int/add at offset;
+      @[partial]
+      do +Some(actual) <- ! byte_slice/get view index;
+      ! numeric/uint8/eq (Ret Bool) actual expected {
+        do next <- ! int/add offset 1;
+        ! int/eq (Ret Bool) next width { ret bool/true } {
+          @[partial]
+          do +Some(byte) <- ! byte_slice/get separator next;
+          ! matches at next byte
+        }
+      } { ret bool/false }
+    in
+    let fix scan (start : Int) (at : Int) (fields : List Str) : R =
+      ! int/gt R at last {
+        match fields
+        | +Nil() => ret +Cons(view, +Nil())
+        | +Cons(_, _) =>
+          do tail <- ! range view start size;
+          ! list/reverse Str +Cons(tail, fields)
+        end
+      } {
+        do found <- ! matches at 0 first;
+        -- A complete UTF-8 separator cannot start or end inside a scalar.
+        ! bool/if R found {
+          do field <- ! range view start at;
+          do next <- ! int/add at width;
+          ! scan next next +Cons(field, fields)
+        } {
+          do next <- ! int/add at 1;
+          ! scan start next fields
+        }
+      }
+    in
+    ! scan 0 0 +Nil()
+  }
 in
 -- A nonempty Str starts with a complete scalar. Failed reads or invalid code points
 -- here would violate the seal, so they must not be treated as ordinary exhaustion.
@@ -166,6 +214,6 @@ seal (
   = as_str,
   #str = (
     = as_byte_slice, = byte_length, = length, = is_empty, = is_char_boundary,
-    = get, = split_at, = uncons, = fold_left, = fold_char_indices
+    = get, = split_at, = split, = uncons, = fold_left, = fold_char_indices
   )
 ) : StrSig
