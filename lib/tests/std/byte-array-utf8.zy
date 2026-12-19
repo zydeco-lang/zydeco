@@ -1,0 +1,83 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; /memory; /scalar; builtin) : @(import(/std/builtin)) in
+let (/byte_array; /string; /option) = builtin |> (@(import(/std))) in
+let (/numeric; /text; /byte_array = raw) = @(import(/std/primitive/ops)) in
+let fail = { ! process/exit 1 } in
+let fault = { fn (_ : Int) => ! fail } in
+let ! expect (array : ByteArray) (expected : String) (next : Thk OS) : OS =
+  do result <- ! byte_array/to_string array;
+  ! option/fold String OS result fail {
+    fn actual => ! text/string/eq OS actual expected next fail
+  }
+in
+let ! round_trip (source : String) (next : Thk OS) : OS =
+  do array <- ! string/as_byte_array source;
+  do length <- ! byte_array/length array;
+  do size <- ! string/byte_length source;
+  ! numeric/int/eq OS length size { ! expect array source next } fail
+in
+-- Take an independent snapshot, then discard the writable storage before validation.
+let Quad = UInt8 * UInt8 * UInt8 * UInt8 in
+let ! sample ((a, b, c, d) : Quad) (count : Int) (check : Thk (ByteArray -> OS)) : OS =
+  ! memory/allocate OS 4 1 fault {
+    fn p =>
+      do q <- ! memory/offset p 1;
+      do r <- ! memory/offset p 2;
+      do s <- ! memory/offset p 3;
+      ! scalar/uint8/store_le OS p a {
+        ! scalar/uint8/store_le OS q b {
+          ! scalar/uint8/store_le OS r c {
+            ! scalar/uint8/store_le OS s d {
+              ! memory/to_byte_array OS p count fault {
+                fn array => ! memory/free OS p 4 1 fault { ! check array }
+              }
+            }
+          }
+        }
+      }
+  }
+in
+let ! reject (bytes : Quad) (count : Int) (next : Thk OS) : OS =
+  ! sample bytes count {
+    fn array =>
+      do result <- ! byte_array/to_string array;
+      ! option/fold String OS result next { fn _ => ! fail }
+  }
+in
+-- The first byte of é is C3 and the second is A9.
+do literal <- ! string/as_byte_array "é🙂";
+do dynamic <- ! string/append "é" "🙂";
+let ! check_valid =
+  ! sample (240, 159, 153, 130) 4 { fn array => ! expect array "🙂" { ! process/exit 0 } }
+in
+-- Isolated continuation, truncated sequence, overlong NUL, surrogate, above U+10FFFF.
+let ! check_invalid =
+  ! reject (128, 0, 0, 0) 1 {
+    ! reject (195, 169, 0, 0) 1 {
+      ! reject (192, 128, 0, 0) 2 {
+        ! reject (237, 160, 128, 0) 3 { ! reject (244, 144, 128, 128) 4 check_valid }
+      }
+    }
+  }
+in
+-- A NUL between two ASCII bytes is part of the text. A bad suffix after it still fails.
+let ! check_nul =
+  ! reject (97, 0, 255, 0) 3 {
+    ! sample (97, 0, 98, 0) 3 {
+      fn array =>
+        ! raw/to_string OS array fail {
+          fn value =>
+            do count <- ! string/length value;
+            ! numeric/int/eq OS count 3 { ! round_trip value check_invalid } fail
+        }
+    }
+  }
+in
+! raw/get OS literal 1 fail {
+  fn b =>
+    ! numeric/uint8/eq OS b 169 {
+      ! round_trip "" { ! round_trip dynamic check_nul }
+    } fail
+}

@@ -145,6 +145,7 @@
     #string = (
       #length = @(intrinsic(string/length)),
       #byte_length = @(intrinsic(string/byte_length)),
+      #as_byte_array = @(intrinsic(string/as_byte_array)),
       #append = @(intrinsic(string/append)),
       #split_once = @(intrinsic(string/split_once)),
       #split_at = @(intrinsic(string/split_at)),
@@ -155,6 +156,7 @@
   ),
   #byte_array = (
     #length = @(intrinsic(byte_array/length)),
-    #get = @(intrinsic(byte_array/get))
+    #get = @(intrinsic(byte_array/get)),
+    #to_string = @(intrinsic(byte_array/to_string))
   )
 )

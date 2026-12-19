@@ -74,6 +74,14 @@ when the zero-based index is nonnegative and below that count.
 All other indices select `no` without truncation to the target pointer width.
 Both operations take constant time and expose no mutable access.
 
+`string/as_byte_array text` projects the complete UTF-8 encoding in constant time.
+`byte_array/to_string R array no yes` checks the entire array for well-formed UTF-8 in linear time.
+It selects `yes` with the corresponding `String` on success and `no` without a value on failure.
+Empty input and embedded NUL bytes are valid. The conversion preserves the exact encoding.
+Both operations share immutable storage without copying the payload or requiring a memory capability.
+Either value keeps that storage live independently.
+No address is exposed.
+
 `memory/to_byte_array R address count error success` copies an initialized unmanaged span into a new value.
 A negative count or a size that cannot fit the target layout selects `error`
 with `InvalidLayout` (code 0) before reading memory.

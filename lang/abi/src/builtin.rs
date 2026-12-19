@@ -1058,6 +1058,7 @@ define_intrinsic_ops! {
     (CharFromCodepoint, "char/from_codepoint", "char_from_codepoint_branch", 3, Control, None, BuiltinOperationAbi::optional([INT], Atom::Char)),
     (StringLength, "string/length", "str_scalar_length", 1, Returning, None, BuiltinOperationAbi::pure([Atom::String], INT)),
     (StringByteLength, "string/byte_length", "str_byte_length", 1, Returning, None, BuiltinOperationAbi::pure([Atom::String], INT)),
+    (StringAsByteArray, "string/as_byte_array", "str_as_byte_array", 1, Returning, None, BuiltinOperationAbi::pure([Atom::String], Atom::ByteArray)),
     (StringAppend, "string/append", "str_append", 2, Returning, None, BuiltinOperationAbi::pure([Atom::String, Atom::String], Atom::String)),
     (StringSplitOnce, "string/split_once", "str_split_once_branch", 4, Control, None, BuiltinOperationAbi::optional_pair([Atom::String, Atom::Char])),
     (StringSplitAt, "string/split_at", "str_split_at_branch", 4, Control, None, BuiltinOperationAbi::optional_pair([Atom::String, INT])),
@@ -1066,6 +1067,7 @@ define_intrinsic_ops! {
     (StringParseInt, "string/parse_int", "str_parse_int_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::String], INT)),
     (ByteArrayLength, "byte_array/length", "byte_array_length", 1, Returning, None, BuiltinOperationAbi::pure([Atom::ByteArray], INT)),
     (ByteArrayGet, "byte_array/get", "byte_array_get_branch", 4, Control, None, BuiltinOperationAbi::optional([Atom::ByteArray, INT], Atom::Integer(IntegerType::UInt8))),
+    (ByteArrayToString, "byte_array/to_string", "byte_array_to_string_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::ByteArray], Atom::String)),
 }
 
 impl IntrinsicOp {

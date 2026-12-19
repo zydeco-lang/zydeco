@@ -495,7 +495,25 @@ unsafe extern "C" fn zydeco_clif_byte_array_get_branch(
     }
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zydeco_clif_byte_array_to_string_branch(
+    vmctx: *mut ClifVmCtxHeader, array: Word, when_none: Word, when_some: Word,
+) {
+    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
+    match std::str::from_utf8(unsafe { borrow_heap_bytes(array) }) {
+        | Ok(_) => instance.set_transfer_one(when_some, array),
+        | Err(_) => instance.set_transfer_none(when_none),
+    }
+}
+
 /* ----------------------------- String & Char ------------------------------ */
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zydeco_clif_str_as_byte_array(
+    _vmctx: *mut ClifVmCtxHeader, string: Word,
+) -> Word {
+    string
+}
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn zydeco_clif_str_scalar_length(
@@ -959,6 +977,29 @@ unsafe extern "C" fn zydeco_clif_random_int(vmctx: *mut ClifVmCtxHeader, continu
 #[cfg(test)]
 mod clif_tests {
     use super::*;
+
+    #[test]
+    fn utf8_views_preserve_the_payload_and_bump_pointer() {
+        let mut instance = ClifRuntimeInstance::new(ptr::null());
+        let text = "a\0é🙂";
+        let literal = StaticHeapString::new(text);
+        unsafe {
+            let managed = instance.allocate_bytes(text.as_bytes(), &mut []);
+            for original in [literal.as_word(), managed] {
+                let before = instance.header.alloc_ptr;
+                let array = zydeco_clif_str_as_byte_array(&raw mut instance.header, original);
+                assert_eq!(array, original);
+                zydeco_clif_byte_array_to_string_branch(&raw mut instance.header, array, 8, 16);
+                assert_eq!(instance.header.transfer, HostTransfer::one(16, original));
+                assert_eq!(instance.header.alloc_ptr, before);
+            }
+            let invalid = instance.allocate_bytes(&[0xff], &mut []);
+            let before = instance.header.alloc_ptr;
+            zydeco_clif_byte_array_to_string_branch(&raw mut instance.header, invalid, 8, 16);
+            assert_eq!(instance.header.transfer, HostTransfer::none(8));
+            assert_eq!(instance.header.alloc_ptr, before);
+        }
+    }
 
     #[test]
     fn clif_instance_lifecycle_and_reentrant_guard_behave() {

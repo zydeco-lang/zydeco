@@ -349,6 +349,10 @@ begin
       }
   that
 
+  def ! byte_array_to_string (array : ByteArray) : Ret (Option String) =
+    ! byte_array/to_string (Ret (Option String)) array { ! none String } { ! some String }
+  that
+
   def ! byte_array_get (array : ByteArray) (index : Int) : Ret (Option UInt8) =
     ! byte_array/get (Ret (Option UInt8)) array index { ! none UInt8 } { ! some UInt8 }
   that
@@ -412,7 +416,8 @@ begin
     ),
     #byte_array = (
       #length = byte_array/length,
-      #get = byte_array_get
+      #get = byte_array_get,
+      #to_string = byte_array_to_string
     )
   end
 end

@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn intrinsic_catalog_is_complete_unique_and_consistent() {
         let ops: alloc::vec::Vec<_> = IntrinsicOp::all().collect();
-        assert_eq!(ops.len(), 10 * 9 + 2 * 8 + 17);
+        assert_eq!(ops.len(), 10 * 9 + 2 * 8 + 19);
 
         let mut source_names = BTreeSet::new();
         let mut host_names = BTreeSet::new();

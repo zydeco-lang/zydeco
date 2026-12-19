@@ -200,6 +200,26 @@ pub fn str_get_branch(args: Vec<ZValue>) -> Result<HostAction, i32> {
 pub(crate) struct ByteArray;
 
 impl ByteArray {
+    pub(crate) fn from_string(args: Vec<ZValue>) -> Result<HostAction, i32> {
+        let [ZValue::Literal(Literal::String(text))] = args.as_slice() else {
+            unreachable!("checked String as_byte_array arguments")
+        };
+        ret(HostValue::ByteArray(text.shared_bytes()).into())
+    }
+
+    pub(crate) fn to_string(args: Vec<ZValue>) -> Result<HostAction, i32> {
+        let [
+            ZValue::Host(HostValue::ByteArray(bytes)),
+            when_none @ ZValue::Thunk(_),
+            when_some @ ZValue::Thunk(_),
+        ] = args.as_slice()
+        else {
+            unreachable!("checked ByteArray to_string arguments")
+        };
+        let text = Utf8String::try_from(bytes.clone()).ok().map(|s| Literal::String(s).into());
+        OptionalValueBranch::select(text, when_none, when_some)
+    }
+
     pub(crate) fn length(args: Vec<ZValue>) -> Result<HostAction, i32> {
         let [ZValue::Host(HostValue::ByteArray(bytes))] = args.as_slice() else {
             unreachable!("checked ByteArray length arguments")

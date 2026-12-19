@@ -90,6 +90,7 @@ impl BuiltinRuntime {
                 | IntrinsicOp::CharFromCodepoint => char_from_codepoint_branch(args),
                 | IntrinsicOp::StringLength => str_scalar_length(args),
                 | IntrinsicOp::StringByteLength => str_byte_length(args),
+                | IntrinsicOp::StringAsByteArray => ByteArray::from_string(args),
                 | IntrinsicOp::StringAppend => str_append(args),
                 | IntrinsicOp::StringSplitOnce => str_split_once_branch(args),
                 | IntrinsicOp::StringSplitAt => str_split_at_branch(args),
@@ -98,6 +99,7 @@ impl BuiltinRuntime {
                 | IntrinsicOp::StringParseInt => str_parse_int_branch(args),
                 | IntrinsicOp::ByteArrayLength => ByteArray::length(args),
                 | IntrinsicOp::ByteArrayGet => ByteArray::get(args),
+                | IntrinsicOp::ByteArrayToString => ByteArray::to_string(args),
             },
             | HostOp::Builtin(role) => match role {
                 | Role::Integer(integer, operation) => match operation {
@@ -172,8 +174,9 @@ impl BuiltinRuntime {
 mod tests {
     use super::*;
     use crate::{host::HostValue, memory::MemoryRuntime};
+    use std::sync::Arc;
     use zydeco_machine::memory::{Address, MemoryError};
-    use zydeco_syntax::{IntegerLiteral, IntegerType, Literal};
+    use zydeco_syntax::{IntegerLiteral, IntegerType, Literal, Utf8String};
 
     struct ByteArrayFixture;
 
@@ -196,18 +199,13 @@ mod tests {
         }
 
         fn branch(
-            op: impl Into<HostOp>, input: SemValue, number: i64,
+            op: impl Into<HostOp>, mut args: Vec<SemValue>,
         ) -> Result<Vec<SemValue>, Vec<SemValue>> {
             let op = op.into();
             // Only the identities of the two continuations matter here.
             let failure = Rc::new(ThunkBody::Host(op));
             let success = Rc::new(ThunkBody::Host(op));
-            let args = vec![
-                input,
-                MemoryRuntime::int_value(number),
-                SemValue::Thunk(failure.clone()),
-                SemValue::Thunk(success.clone()),
-            ];
+            args.extend([SemValue::Thunk(failure.clone()), SemValue::Thunk(success.clone())]);
             let HostAction::Resume { continuation, arguments } = Self::invoke(op, args) else {
                 panic!("expected a continuation")
             };
@@ -222,13 +220,54 @@ mod tests {
     }
 
     #[test]
+    fn string_and_byte_array_share_utf8_storage() {
+        for input in ["", "a\0éλ🙂"] {
+            let text = Utf8String::from(input);
+            let HostAction::Return(SemValue::Host(HostValue::ByteArray(bytes))) =
+                &ByteArrayFixture::invoke(
+                    IntrinsicOp::StringAsByteArray,
+                    vec![Literal::String(text.clone()).into()],
+                )
+            else {
+                panic!("expected a byte array")
+            };
+            assert_eq!(bytes.as_ref(), input.as_bytes());
+            assert_eq!(bytes.as_ptr(), text.as_bytes().as_ptr());
+
+            let values = ByteArrayFixture::branch(
+                IntrinsicOp::ByteArrayToString,
+                vec![HostValue::ByteArray(bytes.clone()).into()],
+            )
+            .unwrap();
+            let [SemValue::Literal(Literal::String(decoded))] = values.as_slice() else {
+                panic!("expected a single string")
+            };
+            assert_eq!(decoded, &text);
+            assert_eq!(decoded.as_bytes().as_ptr(), bytes.as_ptr());
+        }
+    }
+
+    #[test]
+    fn byte_array_rejects_invalid_utf8_without_a_payload() {
+        for input in [&[0x80][..], &[0xc0, 0x80], &[0xed, 0xa0, 0x80], &[0x61, 0xf0, 0x9f]] {
+            let bytes = Arc::<[u8]>::from(input);
+            let error = ByteArrayFixture::branch(
+                IntrinsicOp::ByteArrayToString,
+                vec![HostValue::ByteArray(bytes.clone()).into()],
+            )
+            .unwrap_err();
+            assert!(error.is_empty());
+            assert_eq!(bytes.as_ref(), input);
+        }
+    }
+
+    #[test]
     fn byte_array_copies_raw_memory_and_shares_immutable_bytes() {
         let mut source = [0, 0xff, 0x80];
         let address = HostValue::Address(Address::from_pointer(source.as_mut_ptr()));
         let values = ByteArrayFixture::branch(
             BuiltinValueRole::MemoryToByteArray,
-            address.into(),
-            source.len() as i64,
+            vec![address.into(), MemoryRuntime::int_value(source.len() as i64)],
         )
         .unwrap();
         source.fill(1);
@@ -238,7 +277,7 @@ mod tests {
         assert_eq!(bytes.as_ref(), &[0, 0xff, 0x80]);
         let cloned = array.clone();
         let SemValue::Host(HostValue::ByteArray(shared)) = &cloned else { unreachable!() };
-        assert!(Rc::ptr_eq(bytes, shared));
+        assert!(Arc::ptr_eq(bytes, shared));
         assert!(matches!(
             ByteArrayFixture::invoke(IntrinsicOp::ByteArrayLength, vec![cloned]),
             HostAction::Return(SemValue::Literal(Literal::Integer(IntegerLiteral::Int(3))))
@@ -246,7 +285,10 @@ mod tests {
         for (index, expected) in
             [(-1, None), (0, Some(0)), (1, Some(255)), (2, Some(128)), (3, None), (1 << 32, None)]
         {
-            let result = ByteArrayFixture::branch(IntrinsicOp::ByteArrayGet, array.clone(), index);
+            let result = ByteArrayFixture::branch(
+                IntrinsicOp::ByteArrayGet,
+                vec![array.clone(), MemoryRuntime::int_value(index)],
+            );
             match result.as_deref().map_err(Vec::as_slice) {
                 | Err([]) => assert_eq!(expected, None),
                 | Ok([SemValue::Literal(Literal::Integer(IntegerLiteral::UInt8(byte)))]) => {
@@ -262,8 +304,7 @@ mod tests {
         let copy = |count| {
             ByteArrayFixture::branch(
                 BuiltinValueRole::MemoryToByteArray,
-                HostValue::Address(Address::NULL).into(),
-                count,
+                vec![HostValue::Address(Address::NULL).into(), MemoryRuntime::int_value(count)],
             )
         };
         assert!(matches!(

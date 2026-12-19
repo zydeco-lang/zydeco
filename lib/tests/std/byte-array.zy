@@ -3,7 +3,7 @@
 @[package(test(of(/std)))]
 param (/process; /memory; /scalar; builtin) : @(import(/std/builtin)) in
 let (/byte_array; /bytes; /option; /Bytes) = builtin |> (@(import(/std))) in
-let (/numeric; /byte_array = raw) = @(import(/std/primitive/ops)) in
+let (/numeric; /text; /byte_array = raw) = @(import(/std/primitive/ops)) in
 let int = numeric/int in
 let fail = { ! process/exit 1 } in
 let fault = { fn (_ : Int) => ! fail } in
@@ -46,20 +46,30 @@ let ! check_snapshot (array : ByteArray) : OS =
 in
 -- Keep the original result live while subsequent copies exceed the native nursery.
 let ! churn (original : ByteArray) : OS =
-  ! memory/allocate OS 16384 1 fault {
-    fn p =>
-      let fix loop (remaining : Int) : OS =
-        ! int/eq OS remaining 0 {
-          ! memory/free OS p 16384 1 fault { ! check_snapshot original }
-        } {
-          ! memory/to_byte_array OS p 16384 fault {
-            fn copy =>
-              do next <- ! int/sub remaining 1;
-              ! expect copy 16383 255 { ! loop next }
-          }
-        }
-      in
-      ! memory/fill OS p 16384 255 { ! loop 48 }
+  do source <- ! text/string/append "é" "🙂";
+  do projected <- ! text/string/as_byte_array source;
+  let ! check_aliases (decoded : String) : OS =
+    ! text/string/eq OS decoded "é🙂" {
+      ! expect projected 1 169 { ! check_snapshot original }
+    } fail
+  in
+  ! raw/to_string OS projected fail {
+    fn decoded =>
+      ! memory/allocate OS 16384 1 fault {
+        fn p =>
+          let fix loop (remaining : Int) : OS =
+            ! int/eq OS remaining 0 {
+              ! memory/free OS p 16384 1 fault { ! check_aliases decoded }
+            } {
+              ! memory/to_byte_array OS p 16384 fault {
+                fn copy =>
+                  do next <- ! int/sub remaining 1;
+                  ! expect copy 16383 255 { ! loop next }
+              }
+            }
+          in
+          ! memory/fill OS p 16384 255 { ! loop 48 }
+      }
   }
 in
 let ! snapshot =

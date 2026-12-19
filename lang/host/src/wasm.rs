@@ -312,6 +312,21 @@ pub extern "C" fn zydeco_byte_array_get_branch(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn zydeco_byte_array_to_string_branch(
+    array: u64, when_none: u64, when_some: u64,
+) -> *const HostTransfer<u64> {
+    match str::from_utf8(unsafe { borrow_heap_bytes(array as usize) }) {
+        | Ok(_) => state().transfer_one(when_some, array),
+        | Err(_) => state().transfer_none(when_none),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zydeco_str_as_byte_array(string: u64) -> u64 {
+    string
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn zydeco_str_scalar_length(string: u64) -> u64 {
     encode_signed(scalar_len(unsafe { borrow_wasm_str(string) }) as i64)
 }
@@ -846,4 +861,29 @@ pub extern "C" fn zydeco_random_int(continuation: u64) -> *const HostTransfer<u6
         std::process::exit(1);
     };
     state().transfer_one(continuation, encode_signed(integer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_views_preserve_the_payload_and_arena_cursor() {
+        unsafe extern "C" fn check() {
+            let original = state().alloc_bytes("a\0é🙂".as_bytes());
+            let before = state().arena.cursor;
+            let array = zydeco_str_as_byte_array(original);
+            assert_eq!(array, original);
+            let transfer = zydeco_byte_array_to_string_branch(array, 8, 16);
+            assert_eq!(unsafe { *transfer }, HostTransfer::one(16, original));
+            assert_eq!(state().arena.cursor, before);
+
+            let invalid = state().alloc_bytes(&[0xff]);
+            let before = state().arena.cursor;
+            let transfer = zydeco_byte_array_to_string_branch(invalid, 8, 16);
+            assert_eq!(unsafe { *transfer }, HostTransfer::none(8));
+            assert_eq!(state().arena.cursor, before);
+        }
+        run_process(check);
+    }
 }

@@ -1,4 +1,4 @@
-use std::{io, rc::Rc};
+use std::{io, sync::Arc};
 pub(crate) use zydeco_abi::HostIoErrorKind;
 pub use zydeco_host::io::{HostIoError, HostIoRuntime, ReaderHandle, WriterHandle};
 use zydeco_machine::memory::{Address, MemoryError, RetainedMemory};
@@ -7,7 +7,7 @@ use zydeco_machine::memory::{Address, MemoryError, RetainedMemory};
 #[derive(Clone, Debug)]
 pub enum HostValue {
     Address(Address),
-    ByteArray(Rc<[u8]>),
+    ByteArray(Arc<[u8]>),
     Reader(ReaderHandle),
     Writer(WriterHandle),
 }

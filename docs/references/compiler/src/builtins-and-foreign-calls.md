@@ -35,9 +35,26 @@ whose [owning design](../../library/src/memory/views-and-buffers.md#immutable-ow
 specifies its representation and operations.
 The [managed `ByteArray`](../../language/src/primitives-and-capabilities.md#managed-byte-arrays)
 has its own primitive identity.
-The interpreter shares immutable byte slices.
-Native and Wasm share [length-prefixed storage](../../../../lang/host/src/bytes.rs) with strings.
+The interpreter shares an allocation between `Arc<str>` and `Arc<[u8]>`
+through [checked text construction](../../../../lang/syntax/src/text.rs).
+Native and Wasm use the same [length-prefixed storage](../../../../lang/host/src/bytes.rs) for both types.
+Projection returns the original payload word.
+Successful validation passes that same word to the continuation.
+Each reference names the whole object so a moving collector can update either one.
 Only text operations may assume UTF-8.
+Sharing covers the payload, independent of any allocation for continuations or the library `Option`.
+
+The [interpreter](../../../../lang/dynamics/src/builtin.rs) tests compare data pointers.
+The [Native](../../../../runtime/clif.rs)
+and [WASI](../../../../lang/host/src/wasm.rs) tests also check the allocation cursor and the selected transfer.
+Run the identity checks from the repository root.
+
+```sh
+cargo test -p zydeco-dynamics --lib string_and_byte_array_share_utf8_storage
+cargo test --manifest-path runtime/Cargo.toml --lib --no-default-features utf8_views
+CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime cargo test -p zydeco-host --features wasm-runtime \
+  --target wasm32-wasip1 --lib utf8_views
+```
 
 [Manual memory](../../../../lang/machine/src/memory.rs) is shared by the interpreter,
 the native host, and the [WASI host](../../../../lang/host/src/wasm.rs).

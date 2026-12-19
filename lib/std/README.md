@@ -488,8 +488,11 @@ A `Char` is one Unicode scalar value.
 `char/codepoint` returns its integer value, and `char/from_codepoint` rejects negative numbers,
 surrogate code points, and values above the Unicode range with `none`.
 
-`ByteArray` holds a managed, immutable snapshot of arbitrary bytes, including `0x00` and `0xFF`.
+`ByteArray` holds a managed, immutable sequence of arbitrary bytes, including `0x00` and `0xFF`.
 Read it through `byte_array` from `std/data` or the assembled `std`.
+`string/as_byte_array` shares the UTF-8 bytes of a `String` in constant time.
+`byte_array/to_string` validates the entire array and returns `Option String`, sharing the same storage on success.
+See the [UTF-8 round trips and rejected encodings](../tests/std/byte-array-utf8.zy).
 The [primitive contract](../../docs/references/language/src/primitives-and-capabilities.md#managed-byte-arrays)
 describes bounds and the raw import requirements.
 Use `bytes/to_byte_array` to copy just the current `Bytes` window.
