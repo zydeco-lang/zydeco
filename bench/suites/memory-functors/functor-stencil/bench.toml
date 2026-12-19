@@ -23,6 +23,12 @@ source = "main.zy"
 role = "canonical"
 
 [[implementations]]
+name = "zydeco-inline"
+language = "zydeco"
+source = "inline.zy"
+role = "hand-specialized"
+
+[[implementations]]
 name = "ghc"
 language = "ghc"
 source = "Main.hs"

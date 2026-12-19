@@ -1,0 +1,61 @@
+param (/Addr; /OS; /memory; /scalar; /args; /stdio; /process) : @(import(
+  "../../../../lib/std/builtin.zy"
+)) in
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let int64 = numeric/int64 in
+let string = text/string in
+begin
+  let fail = { fn (_ : Int) => ! process/exit 41 } that
+  def fix run_iters (rem : Int) (slot0 : Addr) (slot1 : Addr) (done : Thk OS) : OS =
+    ! int/eq OS rem 0 done {
+      ! scalar/int64/load_le OS slot1 {
+        fn peer1 =>
+          ! scalar/int64/load_le OS slot0 {
+            fn cur0 =>
+              do prod0 <- ! int64/mul cur0 (6364136223846793005 : Int64);
+              do sum0 <- ! int64/add prod0 peer1;
+              do next0 <- ! int64/add sum0 (1442695040888963407 : Int64);
+              ! scalar/int64/store_le OS slot0 next0 {
+                ! scalar/int64/load_le OS slot0 {
+                  fn peer0 =>
+                    ! scalar/int64/load_le OS slot1 {
+                      fn cur1 =>
+                        do prod1 <- ! int64/mul cur1 (2862933555777941757 : Int64);
+                        do sum1 <- ! int64/add prod1 peer0;
+                        do next1 <- ! int64/add sum1 (3037000493 : Int64);
+                        ! scalar/int64/store_le OS slot1 next1 {
+                          do next_rem <- ! int/sub rem 1;
+                          ! run_iters next_rem slot0 slot1 done
+                        }
+                    }
+                }
+              }
+          }
+      }
+    }
+  that
+  ! args/at OS 0 { ! process/exit 2 } {
+    fn raw =>
+      ! string/parse_int OS raw { ! process/exit 2 } {
+        fn n =>
+          ! memory/allocate OS 16 8 fail {
+            fn base =>
+              do slot1 <- ! memory/offset base 8;
+              ! scalar/int64/store_le OS base (1 : Int64) {
+                ! scalar/int64/store_le OS slot1 (2 : Int64) {
+                  ! run_iters n base slot1 {
+                    ! scalar/int64/load_le OS base {
+                      fn final0 =>
+                        ! memory/free OS base 16 8 fail {
+                          do rendered <- ! int64/to_string final0;
+                          ! stdio/write_line rendered { ! process/exit 0 }
+                        }
+                    }
+                  }
+                }
+              }
+          }
+      }
+  }
+end
