@@ -66,6 +66,12 @@ Keep the final checked text import specialized.
 Direct initialization still needs a protocol for rooting, exclusive writes and final validation.
 Avoid a public operation accepting an arbitrary result type or exposing uninitialized managed storage.
 
+The [managed initialization experiment](../evaluations/2026-12-19-managed-init/README.md) tests a runtime operation
+on two immutable byte ranges.
+It keeps every allocator-aware call on the original path.
+Append benefited on both targets. The 256-byte Wasm delimiter split regressed in every paired round,
+so the measurements support evaluating individual call sites separately.
+
 ## Checking publication
 
 The [managed import](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string)
