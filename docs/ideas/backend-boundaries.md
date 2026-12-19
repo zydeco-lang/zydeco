@@ -32,12 +32,19 @@ A useful extraction should let us delete the old decisions and name a test that 
 
 ## Order of investigation
 
-1. **Host boundary, implemented.** The
+1. **Measure the cost of host transfers.** The
    [shared transfer contract](../references/compiler/src/representation-and-scalar-regions.md#host-control-transfers)
    now covers the selected closure, its environment and up to two arguments.
    New host operations should preserve the remaining caller stack under both targets.
+   For the [text workloads](benchmark-coverage.md#questions-after-the-first-evaluation),
+   count allocations by operation on both sides of the boundary.
+   Separate host string storage from products and closures allocated by generated code.
+   To isolate the cost of a transfer, keep the host operation and its result fixed while varying the return path.
 2. **Measure the remaining stream allocations.** Follow the
    [Wasm memory study](../evaluations/2026-12-18-wasm-memory/README.md) on both stream workloads.
+   Both exhausted memory under `full`, where `specialize` leaves the program unchanged. Use the
+   [pull and CPS controls](../evaluations/2026-12-18-application-benchmarks/README.md#existing-workload-controls)
+   to check the effect of specialization under `br`.
    Scale the input under `full`, `br` and `dup` with the pass plan fixed.
    Attribute allocation counts and bytes to products, closures, scalars and host data.
    Measure peak stack depth and reachable heap separately.
@@ -46,6 +53,13 @@ A useful extraction should let us delete the old decisions and name a test that 
    with an immediately opened closure and a projected product.
    Pair each with an escaping use and check that the original representation survives. Keep target-specific costs
    and the [boxed control](../references/compiler/src/representation-and-scalar-regions.md#policy-selection) visible.
+   To explain [Mandelbrot](../evaluations/2026-12-18-application-benchmarks/README.md#algorithmic-work),
+   vary scalar boxing while holding capture layout and product decisions fixed.
+   Count scalar boxes per escape iteration separately from saved tuples and peak live stack words.
+   Use the [existing controls](../evaluations/2026-12-18-application-benchmarks/README.md#existing-workload-controls)
+   to check the measurements.
+   The stencil varies the source abstraction around the same arithmetic,
+   and Collatz exposes the stack cost of avoiding capture tuples.
    Report only the cells each emitter actually eliminates.
 4. **Choose reclamation from lifetime evidence.** Use [escape analysis](../proposals/escape-unboxing.md)
    to identify objects whose last use is local.

@@ -5,7 +5,7 @@ How does the answer change if the program keeps old results alive?
 A stream that discards every intermediate value and a query that retains many versions exercise different parts
 of the compiler and runtime, even when both process the same number of records.
 
-Start with **log processing and dynamic queries**.
+Use **log processing and dynamic queries** as a paired experiment.
 Both can apply the same rules to the same records.
 The log processor introduces strings, parse failures and host calls.
 The query can run on already decoded integers, so it can expose the cost of choosing operations
@@ -19,6 +19,7 @@ The [first evaluation](../evaluations/2026-12-18-application-benchmarks/README.m
 all ten entries marked **Low** below.
 Four extend the original comparisons and six add [new applications](../../bench/applications.md).
 The tables preserve the original priorities and estimates.
+The [follow-up questions](#questions-after-the-first-evaluation) use those results to isolate the remaining costs.
 The [archived Wasm check](../evaluations/2026-12-18-call-layout/README.md#measurements) covered 108 executions
 of 12 Zydeco implementations across three stack-passing style (SPS) fragments and three input scales.
 Those implementations represent nine workloads.
@@ -87,11 +88,10 @@ Compare rows within a column to measure the additional cost of building and reta
 Allocation during construction contributes to both totals.
 To measure retention itself, sample reachable bytes during the fold.
 
-For the first comparison, fix `br` and `local`.
-Run `normalize,localize,normalize,localize`, then insert only `specialize` between the two rounds.
-Compare the change in cumulative allocation across the two stream lengths under each plan.
-Repeat with both tree sizes.
-If the change disappears only with specialization, try selecting one stage at runtime in `dynamic-query`.
+The [retained-tree comparison](../evaluations/2026-12-18-application-benchmarks/README.md#existing-workload-controls)
+fixed `br` and `local` and ran `normalize,localize,normalize,localize` with and without `specialize` between rounds.
+At both tree sizes, only the specialized run allocated the same number of bytes at both stream lengths.
+Use this control when [selecting a stage at runtime](#questions-after-the-first-evaluation) in `dynamic-query`.
 The [stream study](../evaluations/2026-12-16-native-performance/README.md#stream-allocation-by-sps-fragment)
 explains why switching fragments alone would also change which passes apply.
 
@@ -117,16 +117,39 @@ A queue keeps many suspended computations alive simultaneously.
 Neither a deep recursive evaluator nor a stream that immediately consumes its next state exercises this pattern.
 Start with deterministic, single-threaded round-robin scheduling.
 
-### What the first comparisons should reveal
+### Questions after the first evaluation
 
-**Parsing and dispatch.** Generate fixed-width records from a seed.
-Include a valid pair, a missing separator and an invalid integer.
-Force the cases covered by the [host transfer test](../../cli/tests/runtime_errors.rs).
-Use decoded records with an explicit failure tag to preserve downstream work.
-The timing difference includes string processing and parsing.
-To study dispatch, repeat on decoded records with identical predicates chosen at compile time or at runtime.
-Inspect the generated program for an indirect call.
-If the compiler eliminates it in both cases, record that success and try a plan supplied entirely at runtime.
+**What costs remain in text processing?** The
+[log comparison](../evaluations/2026-12-18-application-benchmarks/README.md#text-processing) changes both the producer
+and the parser.
+Generate fixed-width rows from a seed.
+Measure rendering separately, then split and parse the same prebuilt rows.
+Keep the decoded control with explicit failure tags and the same aggregation.
+Vary field width and error frequency independently.
+Include a valid pair, a missing separator and an invalid integer to exercise all three return arities
+in the [host transfer test](../../cli/tests/runtime_errors.rs).
+Subtract the empty run at each width and compare bytes per row with host returns by arity.
+
+The [UTF-8 scanner](../../bench/suites/memory-functors/utf8-scanner/scan.zy) still allocates when using views.
+Group consecutive eight-byte blocks into larger windows without changing the byte stream or scalar checksum.
+Does allocation follow the window count, the scalar count or the input length?
+Vary the multibyte fraction at fixed length to distinguish the latter two.
+Measure invalid and truncated sequences separately because finding the valid prefix retries decoding.
+
+**When does dispatch survive?** The
+[state machine and tree traversal](../evaluations/2026-12-18-application-benchmarks/README.md#dispatch)
+give two controls for a known callee.
+Compare each with its direct version, subtract empty-input calls,
+then inspect the remaining indirect call sites as SPS passes are enabled one at a time.
+For `dynamic-query`, run the same predicates on the same decoded rows, choosing one stage at runtime.
+Check the lowered program for a surviving indirect call and measure allocation per additional row.
+If both plans specialize, repeat with the whole plan supplied at runtime.
+
+**Which allocations depend on representation?** The
+[Mandelbrot comparison](../evaluations/2026-12-18-application-benchmarks/README.md#algorithmic-work)
+holds the arithmetic fixed while changing several representation decisions together.
+The [backend experiments](backend-boundaries.md#order-of-investigation) describe how to isolate scalar boxing
+and track any shift from heap allocation to stack space.
 
 **Evaluation and traversal.** Adapt the [expression evaluator](../../lib/tests/monadic/nominal-expression-evaluator.zy)
 and [abstract queue](../../lib/tests/cbv/breadth-first.zy).
@@ -149,7 +172,9 @@ A scheduler that reorders two yields should fail even if its final totals agree.
 
 Each row proposes one comparison. Several vary the algorithm or data layout explicitly.
 In those cases, report the change in work separately from the effect of a compiler pass on either implementation.
-For example, path compression can reduce parent reads even with unchanged generated code for each read.
+For example, [union-find](../evaluations/2026-12-18-application-benchmarks/README.md#algorithmic-work)
+shows why equal allocation can hide different amounts of work.
+Count parent reads including the compression pass and vary the number of repeated queries at fixed chain length.
 
 ### Text and parsing
 

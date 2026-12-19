@@ -2,9 +2,10 @@
 
 The [low-cost comparisons](../../ideas/benchmark-coverage.md) expand the suite from nine workloads to fifteen.
 The clearest difference in code generation appears in a small state machine.
-With the SPS passes disabled, its codata implementation makes one more indirect Wasm tail call
+With the SPS passes disabled, its codata implementation made one more indirect Wasm tail call
 per message than its direct counterpart.
-The default plan removes that difference. By contrast, path compression changes the algorithm itself.
+The default plan removed that difference.
+In union-find, path compression changes the algorithm itself.
 The two union-find implementations allocate the same number of managed bytes while doing very different amounts of work.
 
 ## Application results
@@ -34,28 +35,68 @@ Small differences, especially for short processes, need more sampling before the
 See the [input and output contracts](../../../bench/applications.md) for generators and reference algorithms.
 The [diagnostic counts](events.tsv) come from separate Wasm runs.
 The [event driver](events.py) compares exact outputs with Rust and checks parent reads independently.
-Allocation counts cover generated allocator calls.
+The [probe](../../../bench/wasm-probe.py) counts allocator calls from generated code,
+excluding allocations inside the host such as strings.
 Tail counts cover direct and indirect transfers from generated cases, excluding local branches.
 
-- **Log analysis.** Subtracting the zero-row control leaves 1,538 zero-argument,
-  37,693 one-argument and 19,231 two-argument returns for 20,000 rows.
-  The decoded version removes both rendering and parsing.
-- **Tree traversal.** At 30,000 nodes both versions allocated 240,025 times in Wasm
-  and reached a queue length of 22,500.
-  Both made 30,004 direct and 30,017 indirect tail calls including setup.
-- **Mandelbrot.** A separate seven-sample comparison on the same 594,946 iterations put native `boxed`
-  at 8.805 ms and 86,807,584 allocated bytes, and `local` at 2.399 ms and 624 bytes.
-  The two policies change multiple representation choices.
-  This comparison alone cannot attribute every byte to floating-point values.
-- **UTF-8 scanning.** Both encodings locate a fault at byte 31 at the start of its invalid sequence, byte 29.
-  The standard copy run additionally copies 65,536 payload bytes outside the managed allocation totals.
-- **Union-find.** Standard parent reads fell from 1,082,624 to 12,020 including the compression pass.
-  The chain and repeated queries deliberately favor compression.
-- **State machine.** With 1,000 messages and no SPS passes, codata and direct code made 30,599
-  and 29,599 indirect tail calls.
-  The default plan made 15 in either case, the same as the empty input.
+### Text processing
+
+**Log analysis.** The probe counts
+[host control transfers](../../references/compiler/src/representation-and-scalar-regions.md#host-control-transfers)
+by the number of arguments delivered to the selected closure.
+Subtracting the zero-row control leaves 1,538 transfers with zero arguments, 37,693 with one and 19,231 with two.
+The [parser](../../../bench/suites/effects-monads/log-analyzer/analyze.zy) attempts one split
+per row and two integer parses per successful split.
+That accounts for all `20,000 + 2 × 19,231 = 58,462` transfers.
+The decoded run adds no transfers over its own empty input.
+It also skips rendering, splitting and parsing, so the timing gap cannot isolate the cost of `HostTransfer`.
+
+**UTF-8 scanning.** On 65,536 valid bytes, using views reduced native managed allocation
+by 31.4% and Wasm allocator calls from 331,827 to 217,139.
+Dividing the differences by 8,192 windows gives 408 fewer native bytes
+and 14 fewer Wasm allocator calls per eight-byte window on average.
+The copy run also copied 65,536 payload bytes outside the managed totals.
+Both [variants](../../../bench/suites/memory-functors/utf8-scanner/scan.zy) still slice each window,
+decode it to a string and read each scalar for the checksum.
+The totals do not separate those costs.
+Both report the sequence starting at byte 29 when the fault is at byte 31.
+
+### Dispatch
+
+**State machine.** With no SPS passes, codata and direct code both made 49 indirect tail calls on empty input.
+At 37 and 1,000 messages the codata version made exactly one extra indirect tail call
+per message (30,599 versus 29,599 at 1,000).
+The default plan made 15 in both versions at all three lengths.
+This eliminates the measured per-message difference for a statically known implementation.
+Switching the entire plan leaves open which pass removed it.
+
+**Tree traversal.** At 30,000 nodes both versions called the Wasm allocator 240,025 times
+and reached a queue length of 22,500.
+Both made 30,004 direct and 30,017 indirect tail calls, up from 3 and 16 on empty input.
+Passing queue operations as arguments added no measured tail calls over direct invocation,
+but the indirect count grew with the tree in both versions.
+The totals do not identify the call sites.
+
+### Algorithmic work
+
+**Mandelbrot.** A separate seven-sample comparison held the grid and all 594,946 iterations fixed.
+The native median under `boxed` was 3.67 times that under `local` (8.805 ms versus 2.399 ms).
+Native allocation fell from 86,807,584 bytes to 624 bytes.
+The corresponding Wasmtime medians were 59.645 ms (`keep`) and 51.385 ms (`eliminate`).
+These [policy labels](../../../bench/README.md#telemetry-and-reproducibility) name the Wasm scalar modes.
+The policies also change how saved environments travel, so the comparison cannot isolate Float64 boxing.
+
+**Union-find.** At standard scale both algorithms allocated 99,240 native managed bytes.
+Including the second pass, parent reads fell from 756 to 256 at smoke scale,
+from 1,082,624 to 12,020 at standard and from 32,843,490 to 74,938 at large.
+The chain and repeated queries deliberately favor compression.
+To measure a compiler change, hold the algorithm and read count fixed.
 
 ## Existing workload controls
+
+Both [stream comparisons](../../../bench/README.md#controlled-comparisons) held `br`
+and `local` fixed and varied only the `specialize` pass.
+Their allocation totals do not measure the live heap.
 
 - [Retained tree](retained.tsv). Moving from 300 to 200,000 range items raised native allocation
   by 301,168,448 bytes at both tree sizes without specialization.
