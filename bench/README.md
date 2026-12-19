@@ -39,6 +39,9 @@ cargo bench-zydeco export build/bench/standard.json \
 
 ## Suite Organization
 
+The [benchmark research agenda](../docs/ideas/benchmark-coverage.md) maps existing workloads to application domains
+and ranks candidates for broader coverage.
+
 Each benchmark workload lives under `bench/suites/<tier>/<name>/` with a `bench.toml` manifest declaring:
 
 - `workload`: canonical `<tier>/<name>` ID, tier discriminant, summary, and primary numeric contract (`tagged-int63`,

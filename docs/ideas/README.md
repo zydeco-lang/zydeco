@@ -11,6 +11,8 @@ Dated experimental reports and their evidence live in [evaluations](../evaluatio
 - [CBPV as a universal FFI](cbpv-universal-ffi.md) explores typed adapters for foreign data and control protocols.
 - [Where should the backends diverge?](backend-boundaries.md) separates shared compiler evidence
   from target decisions and sets out how to investigate stream allocation.
+- [Which applications should Zydeco benchmark next?](benchmark-coverage.md) ranks proposed workloads
+  and identifies the inputs, correctness checks and optimization comparisons for each one.
 
 ## Language
 
