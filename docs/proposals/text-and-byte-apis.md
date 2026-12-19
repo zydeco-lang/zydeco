@@ -16,8 +16,8 @@ and the existing [UTF-8 construction plan](utf8-text.md).
 ## Scope and dependencies
 
 P0 establishes shared read operations. P1 serves common consumers.
-P2 depends on concrete usage. A through F are implemented.
-G and H remain proposals. E and F share checked sizing, writing and release.
+A through H are implemented. G and H extend the pure view APIs.
+E and F share checked sizing, writing and release.
 Window validation and managed imports enforce the different guarantees for shared views and independent snapshots.
 
 | Batch | Priority | State | Depends on | Scope |
@@ -28,8 +28,8 @@ Window validation and managed imports enforce the different guarantees for share
 | D | P1 | Implemented | Byte reads only | ASCII classification, case-insensitive comparison, trimming and ASCII whitespace splitting |
 | E | P1 | Implemented | Existing materialization, A for replacement, D for ASCII conversion | Repeat, replace, replacen and ASCII case conversion with checked construction |
 | F | P1 | Implemented | Byte windows, managed imports, D for ASCII conversion | Independent byte snapshots, validated shared text, binary repeat and ASCII case conversion |
-| G | P2 | Proposed | A and B, numeric parsing | Optional and repeated affix removal, circumfix removal and integer parsing on views |
-| H | P2 | Proposed | B | Windows, forward and reverse chunks, exact chunks, grouping and predicate splits |
+| G | P2 | Implemented | A and B, numeric parsing | Optional and repeated affix removal, circumfix removal and integer parsing on views |
+| H | P2 | Implemented | B | Windows, forward and reverse chunks, exact chunks, grouping and predicate splits |
 
 ## Implemented foundation
 
@@ -61,23 +61,21 @@ and reconstruction with `str/join`.
   from [independent snapshots](../references/library/src/memory/views-and-buffers.md#copying-a-byte-window-to-text).
   Compare [subwindows](../../lib/tests/std/byte-slice-utf8.zy) against whole-array validation,
   and run the transformation and allocator tests above for the binary and text import paths.
+- G follows the
+  [affix and integer parsing contract](../references/library/src/memory/views-and-buffers.md#removing-affixes-and-parsing-integers).
+  Run the [affix tests](../../lib/tests/std/view-affixes.zy) on both view types and the
+  [parser comparison](../../lib/tests/std/str-parse-int.zy) on nested windows and whole strings.
+- H covers [windows and chunks](../references/library/src/memory/views-and-buffers.md#byte-windows-and-chunks)
+  and [predicate splits](../references/library/src/memory/views-and-buffers.md#splitting-bytes-by-predicate).
+  Run the [chunk tests](../../lib/tests/std/byte-chunks.zy) for width and remainder handling
+  and the [predicate tests](../../lib/tests/std/byte-split.zy) for grouping, scan order and early termination.
 
-For subsequent batches, test both pure package imports and the assembled library.
+## Verification and Deferred Work
+
+Test both pure package imports and the assembled library.
 Compare compatible behavior with Rust and test deliberate differences separately.
 Run each affected example with `zydeco test <path> -t all` and keep the shared search,
 window and split regressions passing.
-
-## Decisions for later batches
-
-These are candidate names. Settle the return types, invalid inputs and traversal order before implementing each group.
-
-- **G, affixes and parsing.** Explore `trim_prefix`, `trim_suffix` and `strip_circumfix` on both view types.
-  For `str/trim_matches`, `trim_start_matches` and `trim_end_matches`, guarantee progress
-  on empty patterns and avoid consuming overlapping affixes twice.
-  Let `str/parse_int` reuse the integer grammar.
-- **H, byte traversal.** Define `windows`, `chunks`, `rchunks`, `chunks_exact`, `rchunks_exact` and `chunk_by`.
-  Specify zero width, remainders and callback evaluation count.
-  Keep predicate-based `split`, `rsplit`, `split_inclusive`, `splitn` and `rsplitn` distinct from text pattern searches.
 
 Defer mutable or growable storage until ownership and alias rules exist.
 Unicode properties and full case mapping need a data version and update process.

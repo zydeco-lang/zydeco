@@ -171,6 +171,8 @@ std.zy                     wiring for the public packed value
 
 data/package.zy            concrete Bool, Option, Either, List, and operations including ByteArray lookup
 data/byte-slice.zy         sealed read-only windows over managed byte arrays
+data/byte-traversal.zy     sliding windows, chunks, groups and predicate splits
+data/list.zy               shared list type, folds and core constructors
 data/either.zy             shared binary sum for data, effects, I/O, and memory APIs
 
 numeric/{integer,float}.zy module contracts and explicitly polymorphic make builders
@@ -182,6 +184,7 @@ text/bytes.zy              applicatively sealed immutable Bytes abstraction para
 text/bytes-ops.zy          byte collection and option conveniences over MemoryBuiltin
 text/package.zy            Char, String and Str operations
 text/str.zy                sealed UTF-8 views with checked byte ranges and scalar traversal
+text/parse-int.zy          checked decimal parsing directly on the visible window
 text/materialize.zy        independent strings and managed byte snapshots through MemoryBuiltin
 
 memory/package.zy          manual-memory interface re-exporting sealed pointer, state, storage, and slice types
@@ -492,11 +495,13 @@ Use `string/as_str` from `std/text` or `std` to scan shared UTF-8 text.
 It returns `None` if either endpoint splits a scalar.
 Use `floor_char_boundary` and `ceil_char_boundary` to round offsets explicitly.
 
-`str/find` and `str/rfind` return relative byte offsets.
-Use `str/contains` for a yes/no query and `str/split_once` or `str/rsplit_once`
-for the shared views on either side of a nonempty separator.
-See the [search contract](../../docs/references/library/src/memory/views-and-buffers.md#searching-text-views)
-for equality, prefix and suffix removal, overlapping matches and empty patterns.
+`str/find` and `str/rfind` return relative byte offsets. Use `str/contains` for a yes/no query and `str/split_once` or
+`str/rsplit_once` for the shared views on either side of a nonempty separator. See the
+[search contract](../../docs/references/library/src/memory/views-and-buffers.md#searching-text-views) for equality,
+prefix and suffix removal, overlapping matches and empty patterns. Use `str/trim_matches` for repeated removal and
+`str/parse_int` to read a decimal token directly. See
+[affixes and parsing](../../docs/references/library/src/memory/views-and-buffers.md#removing-affixes-and-parsing-integers)
+for overlap and range rules.
 
 `str/split view separator` returns a `List Str`
 of [shared fields](../../docs/references/library/src/memory/views-and-buffers.md#splitting-into-shared-views).
@@ -563,6 +568,10 @@ Use `byte_slice/from_byte_array` from `std/data` or `std` to view a whole array.
 `contains` tests one byte. Use `eq`, `starts_with`, `ends_with`, `strip_prefix` and `strip_suffix` for byte patterns.
 The [ByteSlice contract](../../docs/references/library/src/memory/views-and-buffers.md#managed-byte-slices)
 covers endpoints, indexing, nesting, retention and `fold_left`.
+Use [windows and chunks](../../docs/references/library/src/memory/views-and-buffers.md#byte-windows-and-chunks)
+for fixed widths or adjacent groups.
+Use [predicate splits](../../docs/references/library/src/memory/views-and-buffers.md#splitting-bytes-by-predicate)
+to cut at individual separator bytes.
 
 `Bytes` is an abstract source-defined immutable sequence of octets with no encoding attached.
 [text/bytes.zy](text/bytes.zy) supplies the type and algorithms using explicitly retained memory;

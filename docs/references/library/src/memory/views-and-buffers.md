@@ -131,6 +131,61 @@ and returns the next accumulator through `Ret B`.
 An empty window returns `initial` without calling `combine`.
 See the [three-backend examples](../../../../../lib/tests/std/byte-slice.zy) for nested windows and traversal.
 
+### Byte Windows and Chunks
+
+The [traversal operations](../../../../../lib/std/data/byte-traversal.zy) collect shared windows into lists.
+Each returned window keeps the original array alive.
+The space for the list and its views grows with the number of parts, even when overlapping windows cover the same bytes.
+
+Pass the view first and the width in bytes second.
+All five operations return `None` for zero or negative widths, including on empty input.
+A positive width yields `Some` of the result below.
+Each part preserves its source byte order, even when the scan starts on the right.
+
+| Operation | Result for `abcde` with width 2 |
+| --- | --- |
+| `byte_slice/windows` | `[ab, bc, cd, de]` |
+| `byte_slice/chunks` | `[ab, cd, e]` |
+| `byte_slice/rchunks` | `[de, bc, a]` |
+| `byte_slice/chunks_exact` | `([ab, cd], e)` |
+| `byte_slice/rchunks_exact` | `([de, bc], a)` |
+
+`windows`, `chunks` and `rchunks` yield a `List ByteSlice`.
+Sliding windows advance by one byte and require the full width.
+Ordinary chunks include a final short part if present.
+The exact variants yield a pair `(List ByteSlice * ByteSlice)` containing full chunks
+and a separate remainder, which can be empty.
+When the width exceeds the input length, the entire input becomes the remainder.
+Empty input yields no parts.
+
+`byte_slice/chunk_by view together` accepts `Thk (UInt8 -> UInt8 -> Ret Bool)` and returns a `List ByteSlice`.
+It tests each adjacent pair once from left to right, starting a new group
+at the second byte when the pair returns false.
+Empty input gives no groups. A single byte gives one group.
+Neither case calls the predicate.
+See the [window and chunk tests](../../../../../lib/tests/std/byte-chunks.zy).
+
+### Splitting Bytes by Predicate
+
+Each operation accepts a separator predicate of type `Thk (UInt8 -> Ret Bool)` and produces a `List ByteSlice`.
+A true result identifies one separator byte.
+The predicate runs once per examined byte in scan order.
+
+- `byte_slice/split view predicate` scans from the left and `rsplit` scans from the right.
+  Both omit separators and keep empty fields at the ends and between consecutive separators.
+  Empty input yields one empty field.
+  Fields appear in scan order, with their internal byte order intact.
+- `byte_slice/split_inclusive view predicate` scans from the left and keeps each separator at the end of its field.
+  A final separator produces no extra field.
+  Empty input yields no fields.
+- `byte_slice/splitn view count predicate` and `rsplitn` limit the number of fields in their respective directions.
+  Nonpositive counts yield no fields. A count of one returns the whole view.
+  Neither case evaluates the predicate.
+  Once one slot remains, the unexamined interval becomes the last field.
+
+The [predicate tests](../../../../../lib/tests/std/byte-split.zy) record the exact call order for splitting
+and grouping, including early termination and adjacent pairs across group boundaries.
+
 ## UTF-8 Text Views
 
 `string/as_str` exposes a complete `String` as an immutable `Str`.
@@ -206,6 +261,38 @@ They return `Some(left, right)` in source order, excluding the separator, with b
 An empty or absent separator returns `None`.
 The [search tests](../../../../../lib/tests/std/str-search.zy) also exercise nested windows
 and results retained across allocation.
+
+### Removing Affixes and Parsing Integers
+
+`str` and `byte_slice` both provide the following operations.
+Each pattern has the same type as its input.
+All results share the original storage.
+
+- `trim_prefix view prefix` and `trim_suffix view suffix` remove at most one occurrence.
+  A mismatch or an empty pattern returns the original view.
+- `strip_circumfix view prefix suffix` returns `Some` of the middle when both ends match.
+  The suffix must fit after removing the prefix.
+  A mismatch or overlap returns `None`. Either pattern can be empty.
+  Removing `aa` from both ends of `aaaa` leaves an empty view, while the same request on `aaa` fails.
+
+`str/trim_start_matches view pattern` and `str/trim_end_matches view pattern` repeatedly remove a matching prefix
+or suffix.
+`str/trim_matches` removes prefixes first and then suffixes from the remainder.
+For example, trimming `aba` from `ababa` leaves `ba`.
+All three return the original view for an empty pattern.
+See the [text and binary examples](../../../../../lib/tests/std/view-affixes.zy).
+
+`str/parse_int : Thk (Str -> Ret (Option Int))` parses the entire visible token directly.
+It accepts the same grammar as `string/parse_int`, an optional ASCII `+` or `-` followed
+by one or more ASCII decimal digits.
+Leading zeros are valid.
+Whitespace, underscores, radix prefixes, embedded NUL, non-ASCII digits and out-of-range values return `None`.
+Use `str/trim_ascii` first to accept surrounding ASCII whitespace.
+The [parser](../../../../../lib/std/text/parse-int.zy) accumulates a nonpositive value
+and checks the bound before each multiplication and subtraction.
+Both `-4611686018427387904` and `4611686018427387903` fit.
+The [integer tests](../../../../../lib/tests/std/str-parse-int.zy) compare nested views
+with the same tokens parsed as whole strings.
 
 ### Traversing Matches
 
