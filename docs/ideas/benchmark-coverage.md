@@ -130,10 +130,13 @@ Include a valid pair, a missing separator and an invalid integer to exercise all
 in the [host transfer test](../../cli/tests/runtime_errors.rs).
 Subtract the empty run at each width and compare bytes per row with host returns by arity.
 
-The [UTF-8 scanner](../../bench/suites/memory-functors/utf8-scanner/scan.zy) still allocates when using views.
-Group consecutive eight-byte blocks into larger windows without changing the byte stream or scalar checksum.
-Does allocation follow the window count, the scalar count or the input length?
-Vary the multibyte fraction at fixed length to distinguish the latter two.
+The [UTF-8 comparison](../evaluations/2026-12-18-utf8-scanner/README.md#allocation-model) separates allocation
+per window, per Unicode scalar and per aligned payload byte.
+Larger windows leave the scalar term unchanged. Which allocations occur
+when [the checksum loop](../../bench/suites/memory-functors/utf8-scanner/scan.zy) calls `string/get`
+and resumes its consumer?
+Hold the byte stream, window boundaries and checksum fixed, then attribute allocations
+to the individual operations inside that loop.
 Measure invalid and truncated sequences separately because finding the valid prefix retries decoding.
 
 **When does dispatch survive?** The

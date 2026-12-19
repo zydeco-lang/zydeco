@@ -39,6 +39,8 @@ A useful extraction should let us delete the old decisions and name a test that 
    For the [text workloads](benchmark-coverage.md#questions-after-the-first-evaluation),
    count allocations by operation on both sides of the boundary.
    Separate host string storage from products and closures allocated by generated code.
+   The [UTF-8 measurements](../evaluations/2026-12-18-utf8-scanner/README.md#allocation-model) show how
+   to recover the string allocation from the difference between two Wasm byte counters.
    To isolate the cost of a transfer, keep the host operation and its result fixed while varying the return path.
 2. **Measure the remaining stream allocations.** Follow the
    [Wasm memory study](../evaluations/2026-12-18-wasm-memory/README.md) on both stream workloads.
