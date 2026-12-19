@@ -164,7 +164,8 @@ embedded NUL, combining marks and storage lifetime.
 ### Materializing an Independent String
 
 Use `str/to_string` to keep a token without retaining the input through that token.
-The [assembled standard library](../../../../../lib/std/std.zy) extends `str` with two operations
+Use `str/concat` to combine a list of views into one independent string in list order, without a separator.
+The [assembled standard library](../../../../../lib/std/std.zy) extends `str` with these operations
 from the [materializer](../../../../../lib/std/text/materialize.zy).
 It supplies the memory capability there, so `std/text` remains provider-independent.
 
@@ -172,21 +173,31 @@ It supplies the memory capability there, so `std/text` remains provider-independ
 str/to_string : Thk (Str -> Ret String)
 str/try_to_string : Thk (forall (R : CType) .
   Alloc -> Str -> Thk (Fault -> R) -> Thk (Option Fault -> Fault -> R) -> Thk (String -> R) -> R)
+str/concat : Thk (List Str -> Ret String)
+str/try_concat : Thk (forall (R : CType) .
+  Alloc -> List Str -> Thk (Fault -> R) -> Thk (Option Fault -> Fault -> R) -> Thk (String -> R) -> R)
 ```
 
-An empty view returns `""` without a scratch allocation. For any nonempty view, including a whole string,
-the [allocator](manual-memory.md#allocation-and-release) receives the visible byte count `n` and alignment 1.
-A private loop writes the bytes in order. Only a completed store advances the initialized prefix.
-Once all `n` bytes are ready, `memory/to_string` validates UTF-8 and copies those bytes into a managed string.
+Concatenation first [sums the visible byte lengths](../../../../../lib/std/text/concat-size.zy).
+Each addition checks that the next length fits in the remaining `Int` range before adding it.
+A total of zero returns `""` without scratch space, including for an empty list or a list of empty views.
+
+For a positive total `n`, both operations request exactly `n` bytes at alignment 1
+from the [allocator](manual-memory.md#allocation-and-release) once, even for a single whole-string view.
+The second pass writes each visible range into the same allocation without building intermediate strings.
+Only a completed store advances the initialized prefix.
+Once the prefix equals `n`, one call to `memory/to_string` validates UTF-8 and copies the bytes into a managed string.
 The result preserves embedded NUL bytes and has no dependency on the source or the scratch address.
 The caller owns no manual allocation.
 Existing views still keep their own backing array live.
 
-`str/try_to_string R allocator view no cleanup yes` distinguishes these outcomes.
+`str/try_to_string R allocator view no cleanup yes`
+and `str/try_concat R allocator views no cleanup yes` distinguish these outcomes.
 
 | Outcome | Continuation |
 | --- | --- |
 | Empty input or successful import and release | `yes result` |
+| Total length exceeds `Int` | `no Overflow` before allocation |
 | Reservation rejected | `no fault`, without a release |
 | Missing byte or rejected import, followed by successful release | `no fault` with `Bounds` or the import fault |
 | Release failed after successful import | `cleanup None release_fault` |
@@ -198,15 +209,19 @@ A release failure suppresses delivery of the result.
 The allocator may already have freed the storage, so the library never retries.
 Custom allocators must supply exclusive writable storage and complete each operation exactly once.
 
-`str/to_string` uses `allocation/heap`.
+`str/to_string` and `str/concat` use `allocation/heap`.
 A reported failure stops evaluation through a failed partial pattern.
-Use `try_to_string` to handle faults explicitly. The allocator controls only scratch space.
+Use `try_to_string` or `try_concat` to handle faults explicitly.
+The allocator controls only scratch space.
 Exhaustion during managed allocation follows the target runtime policy and can terminate execution
 without running further cleanup.
 
-Materialization takes linear byte work. The `n` scratch bytes and the new `n` payload bytes coexist
-during import, in addition to the input and any runtime overhead.
+Materializing `k` views with `n` visible bytes takes O(k + n) time.
+The `n` scratch bytes and the new `n` payload bytes coexist during import,
+in addition to the input and any runtime overhead.
 No retained `Bytes` allocation is involved.
+The [concatenation tests](../../../../../lib/tests/std/str-concat.zy) exercise nested views,
+repeated inputs and length checks at the `Int` limit.
 The [fault-injection tests](../../../../../lib/tests/std/str-to-string.zy) overwrite the scratch bytes
 before release and check allocation limits, callback order and simultaneous import and release failures.
 

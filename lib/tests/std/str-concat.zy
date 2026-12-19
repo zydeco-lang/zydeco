@@ -1,0 +1,66 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/List; /list; /Str; /str; /string) = builtin |> (@(import(/std))) in
+let (/numeric) = @(import(/std/primitive/ops)) in
+let measure = @(import("../../std/text/concat-size.zy")) in
+let ! check (views : List Str) (expected : String) : Ret Unit =
+  do result <- ! str/concat views;
+  @[partial]
+  do +True() <- ! string/eq result expected;
+  ret ()
+in
+do source <- ! string/append "[xé" "中🙂y]";
+do full <- ! string/as_str source;
+@[partial]
+do +Some(inner) <- ! str/get full 1 12;
+@[partial]
+do +Some(piece) <- ! str/get inner 1 6;
+@[partial]
+do +Some(face) <- ! str/get inner 6 10;
+do empty <- ! string/as_str "";
+do separator <- ! string/as_str "\0e\u{301}";
+do _ <- ! check +Nil() "";
+do _ <- ! check +Cons(empty, +Cons(empty, +Nil())) "";
+do _ <- ! check +Cons(piece, +Nil()) "é中";
+let parts : List Str = +Cons(
+  face,
+  +Cons(empty, +Cons(piece, +Cons(separator, +Cons(piece, +Cons(empty, +Nil())))))
+) in
+do _ <- ! check parts "🙂é中\0e\u{301}é中";
+
+-- Seed the actual preflight near Int.MAX without constructing an enormous first view.
+let limit : Int = 4611686018427387903 in
+let suffix : List Str = +Cons(piece, +Cons(face, +Cons(empty, +Nil()))) in
+do exact <- ! numeric/int/sub limit 9;
+do over <- ! numeric/int/sub limit 8;
+let ! fits (initial : Int) : Ret Bool =
+  ! measure (Ret Bool) initial suffix {
+    fn fault =>
+      @[partial]
+      let +Overflow() = fault in
+      ret +False()
+  } {
+    fn total =>
+      @[partial]
+      let 4611686018427387903 = total in
+      ret +True()
+  }
+in
+@[partial]
+do +True() <- ! fits exact;
+@[partial]
+do +False() <- ! fits over;
+
+-- Reuse one nested view across both passes and check the entire result.
+let fix repeat (n : Int) (views : List Str) (expected : String) : Ret Unit =
+  ! numeric/int/eq (Ret Unit) n 0 { ! check views expected } {
+    do next <- ! numeric/int/sub n 1;
+    do doubled <- ! string/append expected expected;
+    do copies <- ! list/append Str views views;
+    ! repeat next copies doubled
+  }
+in
+do _ <- ! repeat 9 +Cons(piece, +Nil()) "é中";
+! process/exit 0

@@ -1,19 +1,18 @@
 -- The scratch address stays private until the matching free. Only the managed result escapes.
-let (/byte_slice) = @(import("../data/package.zy")) in
+let (/List; /list; /byte_slice) = @(import("../data/package.zy")) in
 let (/Str; /str) = @(import("package.zy")) in
 let (/numeric) = @(import("../primitive/package.zy")) in
+let measure = @(import("concat-size.zy")) in
 let int = numeric/int in
 begin
   param val (/Addr; builtin) : @(import("../builtin/memory.zy")) that
   let (/Alloc; /heap) = builtin |> (@(import("../memory/allocation.zy"))) in
   let (/Fault; /unsafe) = builtin |> (@(import("../memory/native.zy"))) in
-  let ! try_to_string (R : CType) (allocator : Alloc) (view : Str)
+  let ! materialize (R : CType) (allocator : Alloc) (size : Int) (first : Str) (rest : List Str)
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
     (yes : Thk (String -> R))
   : R =
-      do size <- ! str/byte_length view;
       ! int/eq R size 0 { ! yes "" } {
-        do bytes <- ! str/as_byte_slice view;
         ! allocator/allocate R size 1 no {
           fn base =>
             let ! release (prior : Option Fault) (done : Thk R) : R =
@@ -22,35 +21,61 @@ begin
             let ! failed (fault : Fault) : R =
               ! release +Some(fault) { ! no fault }
             in
-            -- Only [0, index) is initialized. Publish once every store has completed.
-            let fix fill (index : Int) : R =
-              ! int/eq R index size {
-                ! unsafe/to_string R base size failed {
-                  fn result => ! release +None() { ! yes result }
-                }
-              } {
-                do item <- ! byte_slice/get bytes index;
-                match item
-                | +None(_) => ! failed +Bounds()
-                | +Some(byte) =>
+            -- The same immutable views determined size. Only completed stores advance the prefix.
+            let ! write (start : Int) (view : Str) : Ret Int =
+              do bytes <- ! str/as_byte_slice view;
+              ! byte_slice/fold_left Int bytes start {
+                fn index byte =>
                   do target <- ! unsafe/offset base index;
-                  ! unsafe/store_u8 R target byte {
-                    do next <- ! int/add index 1;
-                    ! fill next
-                  }
-                end
+                  ! unsafe/store_u8 (Ret Int) target byte { ! int/add index 1 }
               }
             in
-            ! fill 0
+            do start <- ! write 0 first;
+            do written <- ! list/fold_left Str Int rest start write;
+            ! int/eq R written size {
+              ! unsafe/to_string R base size failed {
+                fn result => ! release +None() { ! yes result }
+              }
+            } { ! failed +Bounds() }
         }
       }
   in
-  -- Resource failure is fatal for the convenience operation, never a substitute string.
-  let ! to_string (view : Str) : Ret String =
-    @[partial]
-    do +Some(result) <- ! try_to_string (Ret (Option String)) heap view
-      { fn _ => ret +None() } { fn _ _ => ret +None() } { fn text => ret +Some(text) };
-    ret result
+  let ! try_to_string (R : CType) (allocator : Alloc) (view : Str)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
+    (yes : Thk (String -> R))
+  : R =
+      do size <- ! str/byte_length view;
+      ! materialize R allocator size view +Nil() no cleanup yes
   in
-  (= to_string, = try_to_string)
+  let ! try_concat (R : CType) (allocator : Alloc) (views : List Str)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
+    (yes : Thk (String -> R))
+  : R =
+      match views
+      | +Nil(_) => ! yes ""
+      | +Cons(first, rest) =>
+        do count <- ! str/byte_length first;
+        ! measure R count rest no {
+          fn size => ! materialize R allocator size first rest no cleanup yes
+        }
+      end
+  in
+  -- Resource failure is fatal for the convenience operations, never a substitute string.
+  let Result = Ret (Option String) in
+  let ! require
+    (
+      attempt : Thk (
+           Thk (Fault -> Result) -> Thk (Option Fault -> Fault -> Result)
+        -> Thk (String -> Result) -> Result
+      )
+    )
+  : Ret String =
+      @[partial]
+      do +Some(result) <- ! attempt { fn _ => ret +None() } { fn _ _ => ret +None() }
+        { fn text => ret +Some(text) };
+      ret result
+  in
+  let ! to_string (view : Str) : Ret String = ! require { ! try_to_string Result heap view } in
+  let ! concat (views : List Str) : Ret String = ! require { ! try_concat Result heap views } in
+  (= to_string, = try_to_string, = concat, = try_concat)
 end

@@ -2,7 +2,7 @@
 -- backends: all
 @[package(test(of(/std)))]
 param (/Addr; /memory_ops; /process; builtin) : @(import(/std/builtin)) in
-let (/Str; /str; /string; /uint8) = builtin |> (@(import(/std))) in
+let (/List; /Str; /str; /string; /uint8) = builtin |> (@(import(/std))) in
 let (/string = pure_string; /str = pure_str) = @(import(/std/text)) in
 let (/numeric; /text) = @(import(/std/primitive/ops)) in
 let (/memory; /scalar) = memory_ops in
@@ -37,6 +37,11 @@ do _ <- ! check view expected;
 @[partial]
 do +Some(empty) <- ! str/get view 2 2;
 do _ <- ! check empty "";
+@[partial]
+do +Some(left, tail) <- ! str/split_at view 2;
+@[partial]
+do +Some(nul, right) <- ! str/split_at tail 1;
+let pieces : List Str = +Cons(empty, +Cons(left, +Cons(nul, +Cons(empty, +Cons(right, +Nil()))))) in
 -- Simulate an import error by asking the real importer to stop inside the last scalar.
 let truncated : Memory = (
   = Addr,
@@ -105,50 +110,71 @@ let broken = truncated |> (@(import("../../std/text/materialize.zy"))) in
     let faulty = tracked +True() in
     let ! released (done : Thk OS) : OS = ! event OS 2 0 done in
     let ! finish = ! heap/free OS state 1 1 no { ! process/exit 0 } in
-    let ! double_failure =
-      ! broken/try_to_string OS faulty view no {
-        fn prior fault =>
-          @[partial]
-          let +Some(+InvalidEncoding()) = prior in
-          @[partial]
-          let +InvalidLayout() = fault in
-          ! released finish
-      } unexpected
+    let Attempt = Thk (
+         Alloc -> Thk (Fault -> OS) -> Thk (Option Fault -> Fault -> OS)
+      -> Thk (String -> OS) -> OS
+    ) in
+    let ! exercise (attempt : Attempt) (invalid : Attempt) (done : Thk OS) : OS =
+      let ! double_failure =
+        ! invalid faulty no {
+          fn prior fault =>
+            @[partial]
+            let +Some(+InvalidEncoding()) = prior in
+            @[partial]
+            let +InvalidLayout() = fault in
+            ! released done
+        } unexpected
+      in
+      let ! release_failure =
+        ! attempt faulty no {
+          fn prior fault =>
+            @[partial]
+            let +None() = prior in
+            @[partial]
+            let +InvalidLayout() = fault in
+            ! released double_failure
+        } unexpected
+      in
+      let ! import_failure =
+        ! invalid normal {
+          fn fault =>
+            @[partial]
+            let +InvalidEncoding() = fault in
+            ! released release_failure
+        } cleanup unexpected
+      in
+      let ! success =
+        ! attempt (limited 7 normal) no cleanup {
+          fn result => ! released { ! text/string/eq OS result expected import_failure fail }
+        }
+      in
+      let ! denied =
+        ! attempt (limited 6 normal) {
+          fn fault =>
+            @[partial]
+            let +AllocationFailed() = fault in
+            ! event OS 0 0 success
+        } cleanup unexpected
+      in
+      ! denied
     in
-    let ! release_failure =
-      ! str/try_to_string OS faulty view no {
-        fn prior fault =>
-          @[partial]
-          let +None() = prior in
-          @[partial]
-          let +InvalidLayout() = fault in
-          ! released double_failure
-      } unexpected
-    in
-    let ! import_failure =
-      ! broken/try_to_string OS normal view {
-        fn fault =>
-          @[partial]
-          let +InvalidEncoding() = fault in
-          ! released release_failure
-      } cleanup unexpected
-    in
-    let ! success =
-      ! str/try_to_string OS (limited 7 normal) view no cleanup {
-        fn result => ! released { ! text/string/eq OS result expected import_failure fail }
+    let ! many = ! exercise
+      { fn alloc => ! str/try_concat OS alloc pieces }
+      { fn alloc => ! broken/try_concat OS alloc pieces } finish in
+    let ! single = ! exercise
+      { fn alloc => ! str/try_to_string OS alloc view }
+      { fn alloc => ! broken/try_to_string OS alloc view } many in
+    let ! check_empty (views : List Str) (done : Thk OS) : OS =
+      ! str/try_concat OS normal views no cleanup {
+        fn result => ! text/string/eq OS result "" { ! event OS 0 0 done } fail
       }
-    in
-    let ! denied =
-      ! str/try_to_string OS (limited 6 normal) view {
-        fn fault =>
-          @[partial]
-          let +AllocationFailed() = fault in
-          ! event OS 0 0 success
-      } cleanup unexpected
     in
     ! scalar/uint8/store_le OS state 0 {
       ! str/try_to_string OS normal empty no cleanup {
-        fn result => ! text/string/eq OS result "" { ! event OS 0 0 denied } fail
+        fn result =>
+          ! text/string/eq OS result "" {
+            ! check_empty +Nil() { ! check_empty +Cons(empty, +Cons(empty, +Nil())) single }
+          } fail
       }
     }
 }

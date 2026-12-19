@@ -495,8 +495,10 @@ It returns `None` if either endpoint splits a scalar.
 See the [view contract](../../docs/references/library/src/memory/views-and-buffers.md#utf-8-text-views)
 and [runnable examples](../tests/std/str.zy).
 
-In the assembled `std`, `str/to_string view` returns an independent `String` containing just the visible text. Use
-`str/try_to_string` with an explicit scratch allocator to handle allocation, import or release failures. The
+In the assembled `std`, `str/to_string view` copies the visible text into an independent `String`. `str/concat views`
+combines a `List Str` in order, checking the total byte length before requesting a single scratch allocation. Empty
+results need no scratch space. Use `str/try_to_string` or `str/try_concat` with an explicit allocator to handle
+failures. The
 [materialization contract](../../docs/references/library/src/memory/views-and-buffers.md#materializing-an-independent-string)
 and [allocator tests](../tests/std/str-to-string.zy) show the continuation order.
 
@@ -769,6 +771,7 @@ when operations must be dynamically selectable.
 - `float32` and `float64`: IEEE-754 arithmetic, comparisons, negation, and string rendering.
 - `char`: UTF-8 text rendering and checked Unicode codepoint conversion.
 - `string`: scalar-aware observation, safe decomposition, character-list conversion, concatenation, and parsing.
+- `str` provides checked UTF-8 views, scalar traversal, independent copies and concatenation.
 - `byte_array` provides byte length and safe zero-based indexing of a managed snapshot.
 - `bytes`: immutable octet buffers with indexed access, sharing slices, singleton construction,
   structural equality, lexicographic order, list conversion, concatenation, UTF-8 encoding, and checked UTF-8 decoding.

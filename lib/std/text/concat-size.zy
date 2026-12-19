@@ -1,0 +1,20 @@
+-- The first view supplies the initial byte count. Check each addition before reserving scratch.
+let (/List) = @(import("../data/package.zy")) in
+let (/Str; /str) = @(import("package.zy")) in
+let (/Fault) = @(import("../memory/fault.zy")) in
+let size = @(import("../memory/dynamic-size.zy")) in
+let fix measure (R : CType) (total : Int) (rest : List Str)
+  (no : Thk (Fault -> R)) (yes : Thk (Int -> R))
+: R =
+    match rest
+    | +Nil(_) => ! yes total
+    | +Cons(view, tail) =>
+      do count <- ! str/byte_length view;
+      do sum <- ! size/add total count;
+      match sum
+      | +Left(_) => ! no +Overflow()
+      | +Right(next) => ! measure R next tail no yes
+      end
+    end
+in
+measure
