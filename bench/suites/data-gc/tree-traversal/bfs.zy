@@ -1,0 +1,89 @@
+let (/numeric) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+begin
+  param val direct : Int that
+  def Items : VType =
+    data
+    | +Nil : Unit
+    | +Cons : Int * Items
+    end
+  that
+  let Q = Items * Items that
+  def Step : VType =
+    data
+    | +Empty : Unit
+    | +Item : Int * Q
+    end
+  that
+  def fix reverse (src : Items) (dst : Items) : Ret Items =
+    match src
+    | +Nil() => ret dst
+    | +Cons(x, xs) => ! reverse xs +Cons(x, dst)
+    end
+  that
+  def ! enqueue (q : Q) (x : Int) : Ret Q =
+    let (front, back) = q in
+    ret (front, +Cons(x, back))
+  that
+  def ! dequeue (q : Q) : Ret Step =
+    let (front, back) = q in
+    match front
+    | +Cons(x, xs) => ret +Item(x, (xs, back))
+    | +Nil() =>
+      do ready <- ! reverse back +Nil();
+      match ready
+      | +Nil() => ret +Empty()
+      | +Cons(x, xs) => ret +Item(x, (xs, +Nil()))
+      end
+    end
+  that
+  -- The direct variant binds the same two operations lexically.
+  def ! traverse (push : Thk (Q -> Int -> Ret Q)) (pop : Thk (Q -> Ret Step))
+    (nodes : Int) (arity : Int) (order : Int)
+  : Ret (Int * Int * Int) =
+      let fix children (q : Q) (lo : Int) (hi : Int) (j : Int) : Ret Q =
+        ! int/eq (Ret Q) j hi { ret q } {
+          do child <- ! int/eq (Ret Int) order 0 { ret j } {
+            do delta <- ! int/sub j lo;
+            do last <- ! int/sub hi 1;
+            ! int/sub last delta
+          };
+          do more <- ! int/eq (Ret Q) direct 1 { ! enqueue q child } { ! push q child };
+          do next <- ! int/add j 1;
+          ! children more lo hi next
+        }
+      in
+      let fix visit (q : Q) (count : Int) (digest : Int) (size : Int) (peak : Int) : Ret (
+        Int * Int * Int
+      ) =
+        do step <- ! int/eq (Ret Step) direct 1 { ! dequeue q } { ! pop q };
+        match step
+        | +Empty() => ret (count, digest, peak)
+        | +Item(x, rest) =>
+          do base <- ! int/mul x arity;
+          do first <- ! int/add base 1;
+          do lo <- ! int/lt (Ret Int) first nodes { ret first } { ret nodes };
+          do end_idx <- ! int/add lo arity;
+          do hi <- ! int/lt (Ret Int) end_idx nodes { ret end_idx } { ret nodes };
+          do next_q <- ! children rest lo hi lo;
+          do width <- ! int/sub hi lo;
+          do remaining <- ! int/sub size 1;
+          do next_size <- ! int/add remaining width;
+          do next_peak <- ! int/gt (Ret Int) next_size peak { ret next_size } { ret peak };
+          do p <- ! int/mul digest 257;
+          do s <- ! int/add p x;
+          do h <- ! int/mod s 1000000007;
+          do next <- ! int/add count 1;
+          ! visit next_q next h next_size next_peak
+        end
+      in
+      ! int/eq (Ret (Int * Int * Int)) nodes 0 { ret (0, 0, 0) } {
+        ! visit (+Cons(0, +Nil()), +Nil()) 0 1 1 1
+      }
+  that
+  {
+    fn (nodes : Int) (fanout : Int) (order : Int) =>
+      do arity <- ! int/eq (Ret Int) fanout 0 { ret 1 } { ret fanout };
+      ! traverse enqueue dequeue nodes arity order
+  }
+end

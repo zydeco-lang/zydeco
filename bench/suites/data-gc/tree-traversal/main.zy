@@ -1,0 +1,9 @@
+param (/OS; builtin) : @(import("../../../../lib/std/builtin.zy")) in
+let (/run; /report) = builtin |> (@(import("../../../support/three.zy"))) in
+let workload = 0 |> (@(import("bfs.zy"))) in
+! run {
+  fn x y z =>
+    do result <- ! workload x y z;
+    let (a, b, c) = result in
+    ! report a b c
+}

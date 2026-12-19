@@ -1,0 +1,35 @@
+[workload]
+id = "data-gc/tree-traversal"
+tier = "data-gc"
+summary = "FIFO traversal of an implicit tree with first-class or direct two-list queue operations"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["31", "2", "1"]
+expected_stdout = "31\n530183874\n16\n"
+
+[scales.standard]
+args = ["30000", "4", "0"]
+expected_stdout = "30000\n681185546\n22500\n"
+
+[scales.large]
+args = ["150000", "8", "1"]
+expected_stdout = "150000\n403707660\n112551\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "zydeco-direct"
+language = "zydeco"
+source = "direct.zy"
+role = "variant"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"

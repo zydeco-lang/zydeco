@@ -20,3 +20,14 @@ Both variants report valid rows, the sum of `100 * left + right` and the first b
 The decoded control consumes the generator’s fields and failure tags directly.
 The difference includes rendering, splitting and parsing.
 Subtract a zero-row run at the same width before dividing allocated bytes or returns by rows.
+
+## Breadth-first traversal
+
+[data-gc/tree-traversal](suites/data-gc/tree-traversal/bench.toml) takes node count,
+branching factor (zero means one) and child order (zero for ascending, otherwise descending).
+Node `i` has up to `b` children starting at `b*i + 1`.
+Both variants use a front list and a reversed back list.
+The first passes queue operations as arguments. The second calls them directly.
+For `n > 0`, the traversal requests `n - 1` pushes after seeding the root and `n + 1` pops including the empty check.
+Inspect the loop with `zydeco build -t zir` to see which calls remain after lowering.
+The result gives visited nodes, an order-sensitive base-257 checksum modulo 1,000,000,007 and peak queue length.
