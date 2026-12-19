@@ -3,6 +3,10 @@ let (/Bool) = @(import("bool.zy")) in
 let (/Option) = @(import("option.zy")) in
 let (/Either) = @(import("either.zy")) in
 let (/ByteSlice; /byte_slice) = @(import("byte-slice.zy")) in
+let (/List; /nil; /cons; /case; /list_fold; /singleton; /append; /list_map; /fold_left; /reverse) =
+  @(import("list.zy"))
+in
+let traversal = @(import("byte-traversal.zy")) in
 let slice_ops = @(import("byte-slice-ops.zy")) in
 let ascii = @(import("byte-ascii.zy")) in
 let (/numeric; /byte_array) = @(import("../primitive/package.zy")) in
@@ -207,83 +211,6 @@ begin
     ! not on_left
   that
 
-  def List (A : VType) : VType =
-    data
-    | +Nil : Unit
-    | +Cons : A * List A
-    end
-  that
-  def ! nil (A : VType) : Ret (List A) = ret +Nil() that
-  def ! cons (A : VType) (head : A) (tail : List A) : Ret (List A) = ret +Cons(
-    head,
-    tail
-  ) that
-  def ! case (A : VType)
-    (B : CType)
-    (list : List A)
-    (when_nil : Thk B)
-    (when_cons : Thk (A -> List A -> B))
-  : B =
-      match list
-      | +Nil(_) => ! when_nil
-      | +Cons(head, tail) => ! when_cons head tail
-      end
-  that
-  def fix list_fold (A : VType)
-    (B : CType)
-    (list : List A)
-    (when_nil : Thk B)
-    (when_cons : Thk (A -> Thk B -> B))
-  : B =
-      match list
-      | +Nil(_) => ! when_nil
-      | +Cons(head, tail) => ! when_cons head { ! list_fold A B tail when_nil when_cons }
-      end
-  that
-  def ! singleton (A : VType) (value : A) : Ret (List A) =
-    do empty <- ! nil A;
-    ! cons A value empty
-  that
-  def fix append (A : VType) (left : List A) (right : List A) : Ret (List A) =
-    match left
-    | +Nil(_) => ret right
-    | +Cons(head, tail) =>
-      do rest <- ! append A tail right;
-      ! cons A head rest
-    end
-  that
-  def fix list_map (A : VType)
-    (B : VType)
-    (list : List A)
-    (transform : Thk (A -> Ret B))
-  : Ret (List B) =
-      match list
-      | +Nil(_) => ! nil B
-      | +Cons(head, tail) =>
-        do transformed <- ! transform head;
-        do rest <- ! list_map A B tail transform;
-        ! cons B transformed rest
-      end
-  that
-  def fix fold_left (A : VType)
-    (B : VType)
-    (list : List A)
-    (initial : B)
-    (combine : Thk (B -> A -> Ret B))
-  : Ret B =
-      match list
-      | +Nil(_) => ret initial
-      | +Cons(head, tail) =>
-        do next <- ! combine initial head;
-        ! fold_left A B tail next combine
-      end
-  that
-  def ! reverse (A : VType) (list : List A) : Ret (List A) =
-    do empty <- ! nil A;
-    ! fold_left A (List A) list empty {
-      fn reversed value => ! cons A value reversed
-    }
-  that
   def ! length (A : VType) (list : List A) : Ret Int = ! fold_left A Int list 0 {
     fn count _ => ! int/add count 1
   } that
@@ -418,7 +345,7 @@ begin
       = tail,
       = get
     ),
-    #byte_slice = (byte_slice, slice_ops, ascii/ops),
+    #byte_slice = (byte_slice, slice_ops, ascii/ops, traversal),
     #byte_array = (
       #length = byte_array/length,
       #get = byte_array_get,

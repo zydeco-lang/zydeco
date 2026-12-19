@@ -1,0 +1,108 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/byte_slice; /ByteSlice; /List; /string; /uint8; /bytes) = builtin |> (@(import(/std))) in
+let (/byte_slice = pure) = @(import(/std/data)) in
+let ! window (text : String) : Ret ByteSlice =
+  do raw <- ! string/as_byte_array text;
+  ! pure/from_byte_array raw
+in
+let fix check (parts : List ByteSlice) (expected : List String) : Ret Unit =
+  match expected
+  | +Nil() =>
+    @[partial]
+    let +Nil() = parts in
+    ret ()
+  | +Cons(s, rest) =>
+    @[partial]
+    let +Cons(part, more) = parts in
+    do want <- ! window s;
+    @[partial]
+    do +True() <- ! pure/eq part want;
+    ! check more rest
+  end
+in
+do full <- ! window "[abcde]";
+@[partial]
+do +Some(view) <- ! pure/slice full 1 5;
+@[partial]
+do +Some(empty) <- ! pure/slice view 5 0;
+@[partial]
+do +None() <- ! pure/windows view 0;
+@[partial]
+do +None() <- ! byte_slice/windows empty -1;
+@[partial]
+do +None() <- ! pure/chunks view 0;
+@[partial]
+do +None() <- ! byte_slice/chunks empty -1;
+@[partial]
+do +None() <- ! pure/rchunks view 0;
+@[partial]
+do +None() <- ! byte_slice/rchunks empty -1;
+@[partial]
+do +None() <- ! pure/chunks_exact view 0;
+@[partial]
+do +None() <- ! byte_slice/chunks_exact empty -1;
+@[partial]
+do +None() <- ! pure/rchunks_exact view 0;
+@[partial]
+do +None() <- ! byte_slice/rchunks_exact empty -1;
+@[partial]
+do +Some(parts) <- ! pure/windows view 2;
+do _ <- ! check parts +Cons("ab", +Cons("bc", +Cons("cd", +Cons("de", +Nil()))));
+@[partial]
+do +Some(parts) <- ! byte_slice/windows view 1;
+do _ <- ! check parts +Cons("a", +Cons("b", +Cons("c", +Cons("d", +Cons("e", +Nil())))));
+@[partial]
+do +Some(parts) <- ! pure/windows view 4611686018427387903;
+do _ <- ! check parts +Nil();
+@[partial]
+do +Some(parts) <- ! pure/windows empty 1;
+do _ <- ! check parts +Nil();
+@[partial]
+do +Some(parts) <- ! byte_slice/chunks view 2;
+do _ <- ! check parts +Cons("ab", +Cons("cd", +Cons("e", +Nil())));
+@[partial]
+do +Some(parts) <- ! pure/rchunks view 2;
+do _ <- ! check parts +Cons("de", +Cons("bc", +Cons("a", +Nil())));
+@[partial]
+do +Some(parts) <- ! pure/chunks view 4611686018427387903;
+do _ <- ! check parts +Cons("abcde", +Nil());
+@[partial]
+do +Some(parts) <- ! pure/chunks empty 1;
+do _ <- ! check parts +Nil();
+@[partial]
+do +Some(parts, rest) <- ! pure/chunks_exact view 2;
+do _ <- ! check parts +Cons("ab", +Cons("cd", +Nil()));
+do _ <- ! check +Cons(rest, +Nil()) +Cons("e", +Nil());
+@[partial]
+do +Some(parts, rest) <- ! byte_slice/rchunks_exact view 2;
+do _ <- ! check parts +Cons("de", +Cons("bc", +Nil()));
+do _ <- ! check +Cons(rest, +Nil()) +Cons("a", +Nil());
+@[partial]
+do +Some(parts, rest) <- ! pure/chunks_exact view 5;
+do _ <- ! check parts +Cons("abcde", +Nil());
+do _ <- ! check +Cons(rest, +Nil()) +Cons("", +Nil());
+@[partial]
+do +Some(parts, rest) <- ! pure/rchunks_exact view 4611686018427387903;
+do _ <- ! check parts +Nil();
+do _ <- ! check +Cons(rest, +Nil()) +Cons("abcde", +Nil());
+@[partial]
+do +Some(parts, rest) <- ! pure/rchunks_exact empty 1;
+do _ <- ! check parts +Nil();
+do _ <- ! check +Cons(rest, +Nil()) +Cons("", +Nil());
+do pairs <- ! window "aaabbac";
+do parts <- ! pure/chunk_by pairs uint8/eq;
+do _ <- ! check parts +Cons("aaa", +Cons("bb", +Cons("a", +Cons("c", +Nil()))));
+do parts <- ! byte_slice/chunk_by empty uint8/eq;
+do _ <- ! check parts +Nil();
+-- Windows may cut through UTF-8 byte sequences.
+do pair <- ! window "é";
+@[partial]
+do +Some(+Cons(a, +Cons(b, +Nil()))) <- ! byte_slice/windows pair 1;
+@[partial]
+do +Some(195) <- ! pure/first a;
+@[partial]
+do +Some(169) <- ! pure/first b;
+! process/exit 0

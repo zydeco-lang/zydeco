@@ -1,0 +1,140 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/Addr; /memory_ops; /process; builtin) : @(import(/std/builtin)) in
+let (/byte_slice; /ByteSlice; /List; /string; /int; /uint8; /bytes) = builtin |> (
+  @(import(/std))
+) in
+let (/byte_slice = pure) = @(import(/std/data)) in
+let ! window (text : String) : Ret ByteSlice =
+  do raw <- ! string/as_byte_array text;
+  ! pure/from_byte_array raw
+in
+let fix check (parts : List ByteSlice) (expected : List String) : Ret Unit =
+  match expected
+  | +Nil() =>
+    @[partial]
+    let +Nil() = parts in
+    ret ()
+  | +Cons(s, rest) =>
+    @[partial]
+    let +Cons(part, more) = parts in
+    do want <- ! window s;
+    @[partial]
+    do +True() <- ! pure/eq part want;
+    ! check more rest
+  end
+in
+let (/numeric) = @(import(/std/primitive/ops)) in
+let (/memory; /scalar) = memory_ops in
+let ! comma (b : UInt8) : Ret Bool = ! uint8/eq b 44 in
+do blank <- ! window "";
+do parts <- ! pure/split blank comma;
+do _ <- ! check parts +Cons("", +Nil());
+do parts <- ! pure/rsplit blank comma;
+do _ <- ! check parts +Cons("", +Nil());
+do parts <- ! pure/split_inclusive blank comma;
+do _ <- ! check parts +Nil();
+do raw <- ! bytes/from_list +Cons(0, +Cons(255, +Cons(0, +Cons(128, +Cons(0, +Nil())))));
+@[partial]
+do +Some(array) <- ! bytes/to_byte_array raw;
+do binary <- ! byte_slice/from_byte_array array;
+@[partial]
+do +Cons(a, +Cons(b, +Cons(c, +Cons(d, +Nil())))) <- ! byte_slice/split binary {
+  fn x => ! uint8/eq x 0
+};
+@[partial]
+do +True() <- ! pure/is_empty a;
+@[partial]
+do +Some(255) <- ! pure/first b;
+@[partial]
+do +Some(128) <- ! pure/last c;
+@[partial]
+do +True() <- ! pure/is_empty d;
+do full <- ! window "[,a,,b,]";
+@[partial]
+do +Some(view) <- ! pure/slice full 1 6;
+-- Each predicate checks the next expected callback byte and advances a private counter.
+let fail = { fn (_ : Int) => ! process/exit 1 } in
+! memory/allocate OS 1 1 fail {
+  fn state =>
+    let ! record (trace : ByteSlice) (byte : UInt8) : Ret Unit =
+      ! scalar/uint8/load_le (Ret Unit) state {
+        fn count =>
+          do index <- ! uint8/to_int count;
+          @[partial]
+          do +Some(want) <- ! pure/get trace index;
+          @[partial]
+          do +True() <- ! uint8/eq byte want;
+          do next <- ! numeric/uint8/add count 1;
+          ! scalar/uint8/store_le (Ret Unit) state next { ret () }
+      }
+    in
+    let ! verify (trace : ByteSlice) : Ret Unit =
+      ! scalar/uint8/load_le (Ret Unit) state {
+        fn count =>
+          do index <- ! uint8/to_int count;
+          do size <- ! pure/length trace;
+          @[partial]
+          do +True() <- ! int/eq index size;
+          ! scalar/uint8/store_le (Ret Unit) state 0 { ret () }
+      }
+    in
+    let ! traced (trace : ByteSlice) (byte : UInt8) : Ret Bool =
+      do _ <- ! record trace byte;
+      ! comma byte
+    in
+    ! scalar/uint8/store_le OS state 0 {
+      do trace <- ! window ",a,,b,";
+      do parts <- ! pure/split view { ! traced trace };
+      do _ <- ! check parts +Cons("", +Cons("a", +Cons("", +Cons("b", +Cons("", +Nil())))));
+      do _ <- ! verify trace;
+      do trace <- ! window ",b,,a,";
+      do parts <- ! byte_slice/rsplit view { ! traced trace };
+      do _ <- ! check parts +Cons("", +Cons("b", +Cons("", +Cons("a", +Cons("", +Nil())))));
+      do _ <- ! verify trace;
+      do trace <- ! window ",a,,b,";
+      do parts <- ! pure/split_inclusive view { ! traced trace };
+      do _ <- ! check parts +Cons(",", +Cons("a,", +Cons(",", +Cons("b,", +Nil()))));
+      do _ <- ! verify trace;
+      do trace <- ! window "";
+      do parts <- ! byte_slice/splitn view 0 { ! traced trace };
+      do _ <- ! check parts +Nil();
+      do _ <- ! verify trace;
+      do trace <- ! window "";
+      do parts <- ! pure/rsplitn view -1 { ! traced trace };
+      do _ <- ! check parts +Nil();
+      do _ <- ! verify trace;
+      do trace <- ! window "";
+      do parts <- ! byte_slice/rsplitn view 1 { ! traced trace };
+      do _ <- ! check parts +Cons(",a,,b,", +Nil());
+      do _ <- ! verify trace;
+      do trace <- ! window ",a,";
+      do parts <- ! pure/splitn view 3 { ! traced trace };
+      do _ <- ! check parts +Cons("", +Cons("a", +Cons(",b,", +Nil())));
+      do _ <- ! verify trace;
+      do trace <- ! window ",b,";
+      do parts <- ! byte_slice/rsplitn view 3 { ! traced trace };
+      do _ <- ! check parts +Cons("", +Cons("b", +Cons(",a,", +Nil())));
+      do _ <- ! verify trace;
+      do trace <- ! window ",a,,b,";
+      do parts <- ! pure/splitn view 4611686018427387903 { ! traced trace };
+      do _ <- ! check parts +Cons("", +Cons("a", +Cons("", +Cons("b", +Cons("", +Nil())))));
+      do _ <- ! verify trace;
+      do pairs <- ! window "aaabbc";
+      do trace <- ! window "aaaaabbbbc";
+      let ! together (x : UInt8) (y : UInt8) : Ret Bool =
+        do _ <- ! record trace x;
+        do _ <- ! record trace y;
+        ! uint8/eq x y
+      in
+      do parts <- ! pure/chunk_by pairs together;
+      do _ <- ! check parts +Cons("aaa", +Cons("bb", +Cons("c", +Nil())));
+      do _ <- ! verify trace;
+      do one <- ! window "a";
+      do parts <- ! pure/chunk_by one together;
+      do _ <- ! check parts +Cons("a", +Nil());
+      do _ <- ! verify blank;
+      ! memory/free OS state 1 1 fail { ! process/exit 0 }
+    }
+}

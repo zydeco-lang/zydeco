@@ -1,0 +1,203 @@
+let (/ByteSlice; /byte_slice) = @(import("byte-slice.zy")) in
+let (/List; /reverse) = @(import("list.zy")) in
+let (/numeric) = @(import("../primitive/package.zy")) in
+let int = numeric/int in
+let Parts = List ByteSlice in
+-- All callers establish 0 <= lo <= hi <= length before moving either edge.
+let ! range (view : ByteSlice) (lo : Int) (hi : Int) : Ret ByteSlice =
+  do count <- ! int/sub hi lo;
+  @[partial]
+  do +Some(result) <- ! byte_slice/slice view lo count;
+  ret result
+in
+let ! read (view : ByteSlice) (at : Int) : Ret UInt8 =
+  @[partial]
+  do +Some(b) <- ! byte_slice/get view at;
+  ret b
+in
+-- The unchecked width is compared with the remaining span before any endpoint addition.
+let ! windows (view : ByteSlice) (width : Int) : Ret (Option Parts) =
+  let R = Ret (Option Parts) in
+  ! int/lt R width 1 { ret +None() } {
+    do size <- ! byte_slice/length view;
+    do last <- ! int/sub size width;
+    let fix scan (at : Int) (parts : Parts) : R =
+      ! int/gt R at last {
+        do ordered <- ! reverse ByteSlice parts;
+        ret +Some(ordered)
+      } {
+        do hi <- ! int/add at width;
+        do part <- ! range view at hi;
+        do next <- ! int/add at 1;
+        ! scan next +Cons(part, parts)
+      }
+    in
+    ! scan 0 +Nil()
+  }
+in
+let ! partition (A : VType) (view : ByteSlice) (width : Int) (backward : Bool)
+  (finish : Thk (Parts -> ByteSlice -> Ret A))
+: Ret (Option A) =
+    let R = Ret (Option A) in
+    ! int/lt R width 1 { ret +None() } {
+      do size <- ! byte_slice/length view;
+      let fix scan (lo : Int) (hi : Int) (parts : Parts) : R =
+        do remaining <- ! int/sub hi lo;
+        ! int/lt R remaining width {
+          do rest <- ! range view lo hi;
+          do result <- ! finish parts rest;
+          ret +Some(result)
+        } {
+          match backward
+          | +False() =>
+            do next <- ! int/add lo width;
+            do part <- ! range view lo next;
+            ! scan next hi +Cons(part, parts)
+          | +True() =>
+            do next <- ! int/sub hi width;
+            do part <- ! range view next hi;
+            ! scan lo next +Cons(part, parts)
+          end
+        }
+      in
+      ! scan 0 size +Nil()
+    }
+in
+let ! include_rest (parts : Parts) (rest : ByteSlice) : Ret Parts =
+  do count <- ! byte_slice/length rest;
+  match count
+  | 0 => ! reverse ByteSlice parts
+  | _ => ! reverse ByteSlice +Cons(rest, parts)
+  end
+in
+let ! separate_rest (parts : Parts) (rest : ByteSlice) : Ret (Parts * ByteSlice) =
+  do ordered <- ! reverse ByteSlice parts;
+  ret (ordered, rest)
+in
+let ! chunks (view : ByteSlice) (width : Int) : Ret (Option Parts) =
+  ! partition Parts view width +False() include_rest
+in
+let ! rchunks (view : ByteSlice) (width : Int) : Ret (Option Parts) =
+  ! partition Parts view width +True() include_rest
+in
+let ! chunks_exact (view : ByteSlice) (width : Int) : Ret (Option (Parts * ByteSlice)) =
+  ! partition (Parts * ByteSlice) view width +False() separate_rest
+in
+let ! rchunks_exact (view : ByteSlice) (width : Int) : Ret (Option (Parts * ByteSlice)) =
+  ! partition (Parts * ByteSlice) view width +True() separate_rest
+in
+-- Adjacent pairs are tested once in source order, including the pair at each cut.
+let ! chunk_by (view : ByteSlice) (together : Thk (UInt8 -> UInt8 -> Ret Bool)) : Ret Parts =
+  do size <- ! byte_slice/length view;
+  match size
+  | 0 => ret +Nil()
+  | _ =>
+    do first <- ! read view 0;
+    let fix scan (start : Int) (at : Int) (previous : UInt8) (parts : Parts) : Ret Parts =
+      ! int/eq (Ret Parts) at size {
+        do tail <- ! range view start size;
+        ! reverse ByteSlice +Cons(tail, parts)
+      } {
+        do current <- ! read view at;
+        do keep <- ! together previous current;
+        do next <- ! int/add at 1;
+        match keep
+        | +True() => ! scan start next current parts
+        | +False() =>
+          do part <- ! range view start at;
+          ! scan at next current +Cons(part, parts)
+        end
+      }
+    in
+    ! scan 0 1 first +Nil()
+  end
+in
+let Separator = Thk (UInt8 -> Ret Bool) in
+let Direction =
+  data
+  | +Forward : Unit
+  | +Backward : Unit
+  | +Inclusive : Unit
+  end
+in
+-- A cut consumes one separator. With one slot left the whole interval is returned unexamined.
+let ! divide (view : ByteSlice) (direction : Direction) (limit : Option Int) (separator : Separator)
+: Ret Parts =
+    let R = Ret Parts in
+    do size <- ! byte_slice/length view;
+    let ! finish (lo : Int) (hi : Int) (parts : Parts) : R =
+      let keep : Thk R = {
+        do rest <- ! range view lo hi;
+        ! reverse ByteSlice +Cons(rest, parts)
+      } in
+      match direction
+      | +Inclusive() => ! int/eq R lo hi { ! reverse ByteSlice parts } keep
+      | _ => ! keep
+      end
+    in
+    let fix scan (lo : Int) (hi : Int) (remaining : Option Int) (parts : Parts) : R =
+      let ! seek (rest : Option Int) : R =
+        do (start, stop, step) <-
+          match direction
+          | +Backward() => ret (hi, lo, -1)
+          | _ => ret (lo, hi, 1)
+          end;
+        let fix probe (edge : Int) : R =
+          ! int/eq R edge stop { ! finish lo hi parts } {
+            do next <- ! int/add edge step;
+            do index <-
+              match direction
+              | +Backward() => ret next
+              | _ => ret edge
+              end;
+            do b <- ! read view index;
+            do cut <- ! separator b;
+            match cut
+            | +False() => ! probe next
+            | +True() =>
+              match direction
+              | +Backward() =>
+                do part <- ! range view edge hi;
+                ! scan lo next rest +Cons(part, parts)
+              | +Forward() =>
+                do part <- ! range view lo edge;
+                ! scan next hi rest +Cons(part, parts)
+              | +Inclusive() =>
+                do part <- ! range view lo next;
+                ! scan next hi rest +Cons(part, parts)
+              end
+            end
+          }
+        in
+        ! probe start
+      in
+      match remaining
+      | +None() => ! seek +None()
+      | +Some(n) =>
+        ! int/lt R n 1 { ret +Nil() } {
+          ! int/eq R n 1 { ! finish lo hi parts } {
+            do rest <- ! int/sub n 1;
+            ! seek +Some(rest)
+          }
+        }
+      end
+    in
+    ! scan 0 size limit +Nil()
+in
+let ! split (view : ByteSlice) (separator : Separator) : Ret Parts =
+  ! divide view +Forward() +None() separator
+in
+let ! rsplit (view : ByteSlice) (separator : Separator) : Ret Parts =
+  ! divide view +Backward() +None() separator
+in
+let ! split_inclusive (view : ByteSlice) (separator : Separator) : Ret Parts =
+  ! divide view +Inclusive() +None() separator
+in
+let ! splitn (view : ByteSlice) (count : Int) (separator : Separator) : Ret Parts =
+  ! divide view +Forward() +Some(count) separator
+in
+let ! rsplitn (view : ByteSlice) (count : Int) (separator : Separator) : Ret Parts =
+  ! divide view +Backward() +Some(count) separator
+in
+(= windows, = chunks, = rchunks, = chunks_exact, = rchunks_exact, = chunk_by,
+  = split, = rsplit, = split_inclusive, = splitn, = rsplitn)
