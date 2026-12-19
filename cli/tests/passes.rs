@@ -314,6 +314,34 @@ fn selected_sequences_preserve_sharing_effects_and_results_across_backends() {
     }
 }
 
+#[test]
+fn wasm_preserves_live_continuations_across_stack_growth_and_reuse() {
+    let fixture = Fixture::new(
+        r#"
+let fix sum (n : Int) : Ret Int =
+  ! numeric/int/eq (Ret Int) n 0 { ret 0 } {
+    do prev <- ! numeric/int/sub n 1;
+    do rest <- ! sum prev;
+    ! numeric/int/add rest n
+  }
+in
+do first <- ! sum 10000;
+do second <- ! sum 5000;
+do answer <- ! numeric/int/sub first second;
+! system/stdio/write_int answer { ! process/exit 0 }
+"#,
+    );
+    for fragment in SpsFragment::ALL {
+        let output = fixture.execute_options(
+            "default",
+            "wasm-sps",
+            &["--verify-passes", "--sps-fragment", fragment.name()],
+        );
+        Fixture::assert_success(&output);
+        assert_eq!(output.stdout, b"37502500", "{fragment}");
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn runtime_constructor_bindings_work_with_and_without_normalization() {

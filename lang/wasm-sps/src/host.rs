@@ -20,10 +20,7 @@ pub const ENTRY_SYMBOL: &str = "zydeco_wasm_entry";
 pub struct WasmRuntimeFailure;
 
 impl WasmRuntimeFailure {
-    /// Mandatory host imports precede optional builtins in every relocatable object.
     pub const FUNCTION: FuncRef = FuncRef(0);
-    pub const ALLOC_FUNCTION: FuncRef = FuncRef(1);
-    pub const IMPORT_COUNT: u32 = 2;
 
     pub fn emit(failure: RuntimeFailure, function: &mut RelocFunction) {
         function.instruction(&Instruction::I32Const(failure.code()));
@@ -100,8 +97,13 @@ impl StringTable {
 pub struct HostSections;
 
 impl HostSections {
-    /// Append `zydeco_runtime_error`, `zydeco_wasm_alloc`, and host import types/imports,
-    /// returning the next free type index.
+    // Mandatory runtime imports precede the program-specific builtins.
+    pub const ALLOC_FUNCTION: FuncRef = FuncRef(1);
+    pub const PUSH_FUNCTION: FuncRef = FuncRef(2);
+    pub const POP_FUNCTION: FuncRef = FuncRef(3);
+    pub const IMPORT_COUNT: u32 = 4;
+
+    /// Append runtime and builtin imports and return the next free type index.
     pub fn append_imports(
         builder: &mut WasmObjectBuilder, first_type: u32, host_imports: &[HostImport],
     ) -> u32 {
@@ -113,7 +115,17 @@ impl HostSections {
 
         builder.types_mut().ty().function([ValType::I32], [ValType::I32]);
         let alloc_ref = builder.import_function(ALLOC_SYMBOL, next_type);
-        debug_assert_eq!(alloc_ref, WasmRuntimeFailure::ALLOC_FUNCTION);
+        debug_assert_eq!(alloc_ref, Self::ALLOC_FUNCTION);
+        next_type += 1;
+
+        builder.types_mut().ty().function([ValType::I64, ValType::I64], [ValType::I64]);
+        let push_ref = builder.import_function("zydeco_wasm_stack_push", next_type);
+        debug_assert_eq!(push_ref, Self::PUSH_FUNCTION);
+        next_type += 1;
+
+        builder.types_mut().ty().function([ValType::I64], [ValType::I64]);
+        let pop_ref = builder.import_function("zydeco_wasm_stack_pop", next_type);
+        debug_assert_eq!(pop_ref, Self::POP_FUNCTION);
         next_type += 1;
 
         for import in host_imports {

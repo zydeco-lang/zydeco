@@ -24,11 +24,19 @@ to its case function; and closure/continuation jumps load linked `__indirect_fun
 from `.rodata.cases` (`R_WASM_TABLE_INDEX_I32`) and emit `return_call_indirect`.
 `zydeco_wasm_entry` tail-calls `sps.root`.
 
-Closure code handles are tagged case indices. Persistent `[head, tail]` stack frames,
-boxed products, boxed `Int64`/`UInt64`/`Float64` scalars, and dynamic strings allocate 8-byte-aligned blocks
-through `zydeco_wasm_alloc` from a bump arena over WASI linear memory, while manual `Addr` loads
-and stores execute inline unaligned `i64.load*`/`i64.store*` instructions directly in linear memory.
-Products lay out their components contiguously; constructors use `[tag, payload]`.
+The [SPS stack discipline](sps.md#correspondence-with-sps) permits slot reuse.
+Each path consumes its ambient stack exactly once, and values cannot capture that stack.
+A case receives its depth in words. The host keeps one growable vector of `i64` words per invocation.
+Arguments, destructor tags, continuation code and the residual environment word each occupy one slot.
+Popping a word releases the slot for the next push. The depth remains valid across vector growth,
+and a returning host call reads the continuation code before reusing its slot.
+Stack capacity therefore follows the maximum live depth.
+
+Closure code handles are tagged case indices.
+Products (including multi-value capture environments), closures, boxed scalars
+and dynamic strings still allocate 8-byte-aligned blocks in a non-collecting arena over WASI linear memory.
+Manual `Addr` loads and stores use unaligned `i64.load*` and `i64.store*` instructions directly in linear memory.
+Products lay out their components contiguously and constructors use `[tag, payload]`.
 Emission sorts arena-derived IDs before assigning functions, imports, locals,
 and static-data offsets; unsupported forms report typed emission errors.
 Native C imports and Zydeco units remain rejected by the emitter.
@@ -44,6 +52,8 @@ and host functions from `"env"`, linked statically with `zydeco-host::wasm`:
 | Control operation | Zydeco arguments as `i64`; returns `i32` pointer to `#[repr(C)] WasmHostTransfer` (`count`, `closure`, `first`, `second`) |
 | Potential full-width scalar result | One trailing `i32` spare-box address allocated with `zydeco_wasm_alloc(1)` |
 | `zydeco_wasm_alloc` | Requested 8-byte word count as `i32`, aligned linear-memory pointer as `i32` |
+| `zydeco_wasm_stack_push` | Head word and current depth as `i64`, returns the new depth as `i64` |
+| `zydeco_wasm_stack_pop` | Current nonzero depth as `i64`, returns the head word as `i64`. The caller subtracts one from the depth. |
 | `zydeco_runtime_error` | Fault code (`RuntimeFailure`) as `i32`, never returns |
 
 Static string literals are packed at 8-byte-aligned offsets
@@ -59,4 +69,5 @@ For CLI execution and tests, `WasmRunner` runs the linked `.sps.wasm` binary wit
 with `-W tail-call=y` and `--dir` preopens) and falls back to Node.js `node:wasi` (`NODE`) when `wasmtime` is absent.
 `run` inherits terminal streams; `test` captures output with explicit input through the shared execution runner.
 Conformance tests verify relocatable object imports, standalone `wasi_snapshot_preview1` imports,
-100k-iteration tail recursion without stack overflow, memory faults, and cross-backend numeric/I/O parity.
+tail recursion under an 8 MiB memory limit, nested continuations across stack growth, memory faults,
+and cross-backend numeric/I/O parity.

@@ -57,8 +57,6 @@ pub enum EmitError {
     MissingVariable(DefId),
     #[error("SPS WebAssembly backend cannot find local for value {0:?}")]
     MissingValue(ValueId),
-    #[error("SPS WebAssembly backend cannot find local for stack {0:?}")]
-    MissingStack(StackId),
     #[error("SPS WebAssembly backend cannot find local for pattern {0:?}")]
     MissingPattern(VPatId),
     #[error("SPS WebAssembly backend cannot find static string data for value {0:?}")]
@@ -90,9 +88,7 @@ struct Case {
 struct LocalPlan {
     variables: HashMap<DefId, u32>,
     values: HashMap<ValueId, u32>,
-    stacks: HashMap<StackId, u32>,
     patterns: HashMap<VPatId, u32>,
-    scratch_stack: u32,
     scratch_word: u32,
     scratch_payload: u32,
     result: u32,
@@ -133,15 +129,10 @@ impl LocalPlan {
         values.sort_unstable();
         let values = Self::assign(values, &mut next, "SPS value count")?;
 
-        let mut stacks = collector.stacks.into_iter().collect::<Vec<_>>();
-        stacks.sort_unstable();
-        let stacks = Self::assign(stacks, &mut next, "SPS stack count")?;
-
         let mut patterns = collector.patterns.into_iter().collect::<Vec<_>>();
         patterns.sort_unstable();
         let patterns = Self::assign(patterns, &mut next, "SPS pattern count")?;
 
-        let scratch_stack = Self::take(&mut next, "SPS local count")?;
         let scratch_word = Self::take(&mut next, "SPS local count")?;
         let scratch_payload = Self::take(&mut next, "SPS local count")?;
         let result = Self::take(&mut next, "SPS local count")?;
@@ -156,9 +147,7 @@ impl LocalPlan {
         Ok(Self {
             variables,
             values,
-            stacks,
             patterns,
-            scratch_stack,
             scratch_word,
             scratch_payload,
             result,
@@ -186,10 +175,6 @@ impl LocalPlan {
 
     fn value(&self, value: ValueId) -> Result<u32, EmitError> {
         self.values.get(&value).copied().ok_or(EmitError::MissingValue(value))
-    }
-
-    fn stack(&self, stack: StackId) -> Result<u32, EmitError> {
-        self.stacks.get(&stack).copied().ok_or(EmitError::MissingStack(stack))
     }
 
     fn pattern(&self, pattern: VPatId) -> Result<u32, EmitError> {
@@ -516,7 +501,7 @@ impl ModulePlan {
         let (static_data, strings) = StringTable::build(string_entries)?;
         let strings_symbol = (!static_data.is_empty()).then_some(DataSymbol(1));
 
-        let first_host_function = WasmRuntimeFailure::IMPORT_COUNT;
+        let first_host_function = HostSections::IMPORT_COUNT;
         let builtins = arena
             .inner
             .compus
@@ -582,7 +567,7 @@ impl ModulePlan {
     }
 
     fn alloc_function(&self) -> FuncRef {
-        WasmRuntimeFailure::ALLOC_FUNCTION
+        HostSections::ALLOC_FUNCTION
     }
 
     fn pair_function(&self) -> FuncRef {
@@ -731,13 +716,20 @@ impl<'a> CaseEncoder<'a> {
         Ok(self.function)
     }
 
-    fn consume_argument(&mut self, binder: VPatId) -> Result<(), EmitError> {
-        self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_stack));
-        self.load_local_word(self.locals.scratch_stack, 0);
-        self.emit_pattern(binder)?;
-        self.load_local_word(self.locals.scratch_stack, 1);
+    // Consume the depth on the operand stack. Leave the head there and bind the
+    // residual depth as the new ambient stack in local 0.
+    fn pop_frame(&mut self) {
+        self.function.instruction(&WasmInstruction::LocalTee(0));
+        self.function.call(HostSections::POP_FUNCTION);
+        self.function.instruction(&WasmInstruction::LocalGet(0));
+        self.function.instruction(&WasmInstruction::I64Const(1));
+        self.function.instruction(&WasmInstruction::I64Sub);
         self.function.instruction(&WasmInstruction::LocalSet(0));
-        Ok(())
+    }
+
+    fn consume_argument(&mut self, binder: VPatId) -> Result<(), EmitError> {
+        self.pop_frame();
+        self.emit_pattern(binder)
     }
 
     // One arm per computation form is the clearest shape for this emitter.
@@ -847,7 +839,7 @@ impl<'a> CaseEncoder<'a> {
                     })) => {
                         self.emit_value(argument.word().1)?;
                         self.emit_stack(stack)?;
-                        self.function.call(self.plan.pair_function());
+                        self.function.call(HostSections::PUSH_FUNCTION);
                         self.emit_value(target)?;
                         self.emit_indirect_tail_call();
                         break;
@@ -911,13 +903,9 @@ impl<'a> CaseEncoder<'a> {
                     }
                     | Computation::CoCase(sps::SCoMatch { scrut, arms }) => {
                         self.emit_stack(scrut)?;
-                        self.function
-                            .instruction(&WasmInstruction::LocalSet(self.locals.scratch_stack));
-                        self.load_local_word(self.locals.scratch_stack, 0);
+                        self.pop_frame();
                         self.function
                             .instruction(&WasmInstruction::LocalSet(self.locals.scratch_word));
-                        self.load_local_word(self.locals.scratch_stack, 1);
-                        self.function.instruction(&WasmInstruction::LocalSet(0));
                         for sps::CoMatcher { dtor: sps::Cons(dtor, sps::StackVar), tail } in arms {
                             self.function
                                 .instruction(&WasmInstruction::LocalGet(self.locals.scratch_word));
@@ -951,12 +939,7 @@ impl<'a> CaseEncoder<'a> {
                         sps::OpenContinuation { package, code, body },
                     )) => {
                         self.emit_stack(package)?;
-                        self.function
-                            .instruction(&WasmInstruction::LocalSet(self.locals.scratch_stack));
-                        self.load_local_word(self.locals.scratch_stack, 0);
-                        self.emit_pattern(code)?;
-                        self.load_local_word(self.locals.scratch_stack, 1);
-                        self.function.instruction(&WasmInstruction::LocalSet(0));
+                        self.consume_argument(code)?;
                         id = body;
                     }
                     | Computation::ExternCall(sps::ExternCall { function, stack }) => {
@@ -1165,7 +1148,6 @@ impl<'a> CaseEncoder<'a> {
 
     fn emit_stack(&mut self, id: StackId) -> Result<(), EmitError> {
         zydeco_foundation::stack::maybe_grow(|| {
-            let target = self.locals.stack(id)?;
             match self.arena.inner.stacks[&id].clone() {
                 | sps::Stack::Var(sps::StackVar) => {
                     self.function.instruction(&WasmInstruction::LocalGet(0));
@@ -1173,7 +1155,7 @@ impl<'a> CaseEncoder<'a> {
                 | sps::Stack::Arg(sps::Cons(value, stack)) => {
                     self.emit_value(value)?;
                     self.emit_stack(stack)?;
-                    self.function.call(self.plan.pair_function());
+                    self.function.call(HostSections::PUSH_FUNCTION);
                 }
                 | sps::Stack::Tag(sps::Cons(dtor, stack)) => {
                     self.function
@@ -1181,17 +1163,16 @@ impl<'a> CaseEncoder<'a> {
                             RuntimeWord::index(dtor.idx)? as i64
                         ));
                     self.emit_stack(stack)?;
-                    self.function.call(self.plan.pair_function());
+                    self.function.call(HostSections::PUSH_FUNCTION);
                 }
                 | sps::Stack::Ext(sps::StackExt::ContinuationPackage(
                     sps::ContinuationPackage { code, residual },
                 )) => {
                     self.emit_value(code)?;
                     self.emit_stack(residual)?;
-                    self.function.call(self.plan.pair_function());
+                    self.function.call(HostSections::PUSH_FUNCTION);
                 }
             }
-            self.function.instruction(&WasmInstruction::LocalTee(target));
             Ok(())
         })
     }
@@ -1254,11 +1235,10 @@ impl<'a> CaseEncoder<'a> {
     fn emit_extern(&mut self, role: HostOp, stack: StackId) -> Result<(), EmitError> {
         let import = self.plan.host(role)?.clone();
         self.emit_stack(stack)?;
-        self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_stack));
+        self.function.instruction(&WasmInstruction::LocalSet(0));
         for _ in 0..import.arity {
-            self.load_local_word(self.locals.scratch_stack, 0);
-            self.load_local_word(self.locals.scratch_stack, 1);
-            self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_stack));
+            self.function.instruction(&WasmInstruction::LocalGet(0));
+            self.pop_frame();
         }
         WordEmitter::new(&mut self.function, self.plan.alloc_function()).spare_box(import.spare);
         self.function.call(import.function);
@@ -1270,11 +1250,15 @@ impl<'a> CaseEncoder<'a> {
     }
 
     fn resume_returning_call(&mut self) {
+        // Read the continuation code before its slot is reused for the result.
         self.function.instruction(&WasmInstruction::LocalSet(self.locals.result));
+        self.function.instruction(&WasmInstruction::LocalGet(0));
+        self.pop_frame();
+        self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_word));
         self.function.instruction(&WasmInstruction::LocalGet(self.locals.result));
-        self.load_local_word(self.locals.scratch_stack, 1);
-        self.function.call(self.plan.pair_function());
-        self.load_local_word(self.locals.scratch_stack, 0);
+        self.function.instruction(&WasmInstruction::LocalGet(0));
+        self.function.call(HostSections::PUSH_FUNCTION);
+        self.function.instruction(&WasmInstruction::LocalGet(self.locals.scratch_word));
         self.emit_indirect_tail_call();
     }
 
@@ -1293,9 +1277,9 @@ impl<'a> CaseEncoder<'a> {
         self.function.instruction(&WasmInstruction::I64Eq);
         self.function.instruction(&WasmInstruction::If(BlockType::Empty));
         self.load_transfer_word(24);
-        self.function.instruction(&WasmInstruction::LocalGet(self.locals.scratch_stack));
-        self.function.call(self.plan.pair_function());
-        self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_stack));
+        self.function.instruction(&WasmInstruction::LocalGet(0));
+        self.function.call(HostSections::PUSH_FUNCTION);
+        self.function.instruction(&WasmInstruction::LocalSet(0));
         self.function.instruction(&WasmInstruction::End);
 
         self.load_transfer_word(0);
@@ -1303,16 +1287,16 @@ impl<'a> CaseEncoder<'a> {
         self.function.instruction(&WasmInstruction::I32Eqz);
         self.function.instruction(&WasmInstruction::If(BlockType::Empty));
         self.load_transfer_word(16);
-        self.function.instruction(&WasmInstruction::LocalGet(self.locals.scratch_stack));
-        self.function.call(self.plan.pair_function());
-        self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_stack));
+        self.function.instruction(&WasmInstruction::LocalGet(0));
+        self.function.call(HostSections::PUSH_FUNCTION);
+        self.function.instruction(&WasmInstruction::LocalSet(0));
         self.function.instruction(&WasmInstruction::End);
 
         self.load_transfer_word(8);
         self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_word));
         self.load_local_word(self.locals.scratch_word, 0);
-        self.function.instruction(&WasmInstruction::LocalGet(self.locals.scratch_stack));
-        self.function.call(self.plan.pair_function());
+        self.function.instruction(&WasmInstruction::LocalGet(0));
+        self.function.call(HostSections::PUSH_FUNCTION);
         self.load_local_word(self.locals.scratch_word, 1);
         self.emit_indirect_tail_call();
     }

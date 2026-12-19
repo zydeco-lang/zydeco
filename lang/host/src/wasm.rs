@@ -94,6 +94,8 @@ impl WasmArena {
 
 struct WasmHostState {
     arena: WasmArena,
+    // SPS consumes its ambient stack once. No value can retain a reference to a popped slot.
+    stack: Vec<u64>,
     io: HostIoRuntime,
     retained: RetainedMemory,
     arguments: Vec<u64>,
@@ -104,6 +106,7 @@ impl WasmHostState {
     fn new() -> Self {
         Self {
             arena: WasmArena::new(),
+            stack: Vec::new(),
             io: HostIoRuntime::new(),
             retained: RetainedMemory::default(),
             arguments: Vec::new(),
@@ -309,6 +312,22 @@ fn import_bytes(host: &mut WasmHostState, bytes: &[u8]) -> io::Result<(u64, u64)
 pub extern "C" fn zydeco_wasm_alloc(words: u32) -> u32 {
     let bytes = (words as usize).checked_mul(ARENA_ALIGNMENT).expect("allocation size overflow");
     state().arena.alloc(bytes) as usize as u32
+}
+
+/// The stack handle is its depth in words, so growing the vector cannot invalidate it.
+#[unsafe(no_mangle)]
+pub extern "C" fn zydeco_wasm_stack_push(head: u64, depth: u64) -> u64 {
+    let stack = &mut state().stack;
+    assert_eq!(depth, stack.len() as u64, "invalid SPS stack depth on push");
+    stack.push(head);
+    stack.len() as u64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zydeco_wasm_stack_pop(depth: u64) -> u64 {
+    let stack = &mut state().stack;
+    assert_eq!(depth, stack.len() as u64, "invalid SPS stack depth on pop");
+    stack.pop().expect("empty SPS stack")
 }
 
 #[unsafe(no_mangle)]

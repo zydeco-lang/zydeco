@@ -245,6 +245,8 @@ fn arithmetic_modules_import_only_their_remaining_host_calls() {
             "zydeco_exit",
             "zydeco_runtime_error",
             "zydeco_wasm_alloc",
+            "zydeco_wasm_stack_pop",
+            "zydeco_wasm_stack_push",
         ]
         .into_iter()
         .collect()

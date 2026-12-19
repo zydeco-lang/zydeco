@@ -9,7 +9,7 @@ The native layout is an implementation ABI, not source-level control over addres
 | --- | --- | --- |
 | Interpreter | Explicit evaluator state; Rust-owned values and environments | CLI/REPL I/O; returning C imports on Unix |
 | Native AMD64 | Machine control stack; growable retained environments; geometrically growing copying semispaces from 64 KiB | Supplied runtime, Linux/macOS toolchain, returning C imports and scalar exports |
-| `wasm-sps` | Direct Wasm tail calls (`return_call` / `return_call_indirect`) and persistent stack frames; growing non-collecting linear-memory arena | Linked standalone `wasi_snapshot_preview1` executable with `zydeco-host` (`wasmtime`, or `node:wasi` fallback) |
+| `wasm-sps` | Direct Wasm tail calls, a [reusable SPS stack](../../compiler/src/webassembly.md) and a non-collecting heap in linear memory | Linked standalone `wasi_snapshot_preview1` executable with `zydeco-host` (`wasmtime`, or `node:wasi` fallback) |
 
 ## Memory, Cost, and Host Boundaries
 
@@ -21,7 +21,7 @@ Host-owned byte buffers remain retained within their runtime instance independen
 Environment growth and managed-heap capacity are distinct limits.
 Native tail transfers reclaim dead activations, and Wasm tail calls (`return_call`
 and `return_call_indirect`) execute unbounded source recursion in constant Wasm call-stack depth,
-though live continuations and escaping values can retain frame or heap storage.
+though deep pending continuations grow the SPS stack and cumulative heap allocation can exhaust linear memory.
 
 Static value-function application expands residual bodies and can increase code size.
 Product and thunk allocation depends on optimization.

@@ -3,15 +3,15 @@
 //! The backend preserves the lexical structure of [`SpsLowProgram`]. The root
 //! and every first-order [`Block`] become one WebAssembly function; ordinary
 //! SPS computations are emitted into that function as structured code. Dynamic
-//! jumps cross block boundaries through a private function table and a small
-//! trampoline, so source recursion does not consume the host call stack.
+//! jumps use indirect tail calls through a private function table, keeping
+//! source recursion off the host call stack.
 //!
 //! Generated `.o` objects follow one runtime contract: an OCaml-style
 //! 64-bit tagged-word representation with one-word boxes, `zydeco_wasm_alloc`
 //! over WASI linear memory, host imports under `env`, and `.rodata.strings`
 //! static literals linked with `zydeco-host`. Block handles are encoded as
-//! immediate table indices; products, closures, continuations, and persistent
-//! stack frames live in linear memory.
+//! immediate table indices. A reusable word stack holds arguments, tags and
+//! continuations. Products and closures live in a separate bump arena.
 //!
 //! [`SpsLowProgram`]: zydeco_stackir::SpsLowProgram
 //! [`Block`]: zydeco_stackir::low::syntax::Block
