@@ -43,6 +43,15 @@ do +Some(array) <- ! bytes/to_byte_array raw;
 do all <- ! binary/from_byte_array array;
 do spaces <- ! window " \t\n\r\u{c}";
 do capitals <- ! window "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+do small <- ! window "abcdefghijklmnopqrstuvwxyz";
+do lower_result <- ! byte_slice/to_ascii_lowercase all;
+do upper_result <- ! byte_slice/to_ascii_uppercase all;
+do lowercase <- ! binary/from_byte_array lower_result;
+do uppercase <- ! binary/from_byte_array upper_result;
+@[partial]
+do 256 <- ! binary/length lowercase;
+@[partial]
+do 256 <- ! binary/length uppercase;
 let fix verify (i : Int) : Ret Unit =
   @[partial]
   do +Some(one) <- ! binary/slice all i 1;
@@ -67,6 +76,22 @@ let fix verify (i : Int) : Ret Unit =
   do equal <- ! byte_slice/eq_ignore_ascii_case one other;
   @[partial]
   do +True() <- ! bool/eq letter equal;
+  -- Verify the output byte for both mappings, including every non-ASCII value.
+  do lower_index <- ! bool/if (Ret Int) letter { ! int/add i 32 } { ret i };
+  do small_letter <- ! binary/contains small b;
+  do upper_index <- ! bool/if (Ret Int) small_letter { ! int/sub i 32 } { ret i };
+  @[partial]
+  do +Some(expected_lower) <- ! binary/slice all lower_index 1;
+  @[partial]
+  do +Some(expected_upper) <- ! binary/slice all upper_index 1;
+  @[partial]
+  do +Some(actual_lower) <- ! binary/slice lowercase i 1;
+  @[partial]
+  do +Some(actual_upper) <- ! binary/slice uppercase i 1;
+  @[partial]
+  do +True() <- ! binary/eq actual_lower expected_lower;
+  @[partial]
+  do +True() <- ! binary/eq actual_upper expected_upper;
   ! numeric/int/eq (Ret Unit) i 255 { ret () } {
     do next <- ! int/add i 1;
     ! verify next

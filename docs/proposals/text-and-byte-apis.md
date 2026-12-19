@@ -16,10 +16,9 @@ and the existing [UTF-8 construction plan](utf8-text.md).
 ## Scope and dependencies
 
 P0 establishes shared read operations. P1 serves common consumers.
-P2 depends on concrete usage. A through E are implemented.
-F shares repetition, byte snapshots and ASCII conversion with E. Validated shared text is available.
-Independent text snapshots from byte windows remain.
-Keep text construction and byte snapshots separate so each can preserve its own validation and failure rules.
+P2 depends on concrete usage. A through F are implemented.
+G and H remain proposals. E and F share checked sizing, writing and release.
+Window validation and managed imports enforce the different guarantees for shared views and independent snapshots.
 
 | Batch | Priority | State | Depends on | Scope |
 | --- | --- | --- | --- | --- |
@@ -28,7 +27,7 @@ Keep text construction and byte snapshots separate so each can preserve its own 
 | C | P1 | Implemented | A | Directional, limited, inclusive and terminator splits, matches, match indices and lines |
 | D | P1 | Implemented | Byte reads only | ASCII classification, case-insensitive comparison, trimming and ASCII whitespace splitting |
 | E | P1 | Implemented | Existing materialization, A for replacement, D for ASCII conversion | Repeat, replace, replacen and ASCII case conversion with checked construction |
-| F | P1 | In progress | Byte windows, managed imports, D for ASCII conversion | Independent byte snapshots, validated shared text, binary repeat and ASCII case conversion |
+| F | P1 | Implemented | Byte windows, managed imports, D for ASCII conversion | Independent byte snapshots, validated shared text, binary repeat and ASCII case conversion |
 | G | P2 | Proposed | A and B, numeric parsing | Optional and repeated affix removal, circumfix removal and integer parsing on views |
 | H | P2 | Proposed | B | Windows, forward and reverse chunks, exact chunks, grouping and predicate splits |
 
@@ -58,6 +57,10 @@ and reconstruction with `str/join`.
   and [replacement](../references/library/src/memory/views-and-buffers.md#replacing-text) contracts.
   Run [transformations](../../lib/tests/std/view-transform.zy), [replacement](../../lib/tests/std/str-replace.zy)
   and [allocator failures](../../lib/tests/std/str-to-string.zy) together.
+- F distinguishes [shared UTF-8 views](../references/library/src/memory/views-and-buffers.md#validating-a-byte-window)
+  from [independent snapshots](../references/library/src/memory/views-and-buffers.md#copying-a-byte-window-to-text).
+  Compare [subwindows](../../lib/tests/std/byte-slice-utf8.zy) against whole-array validation,
+  and run the transformation and allocator tests above for the binary and text import paths.
 
 For subsequent batches, test both pure package imports and the assembled library.
 Compare compatible behavior with Rust and test deliberate differences separately.
@@ -68,9 +71,6 @@ window and split regressions passing.
 
 These are candidate names. Settle the return types, invalid inputs and traversal order before implementing each group.
 
-- **F, byte construction.** Distinguish an independent `to_byte_array` snapshot from a shared `to_str`.
-  Validate every visible byte before sharing text.
-  Consider an independent `to_string`, binary `repeat` and the two ASCII case conversions.
 - **G, affixes and parsing.** Explore `trim_prefix`, `trim_suffix` and `strip_circumfix` on both view types.
   For `str/trim_matches`, `trim_start_matches` and `trim_end_matches`, guarantee progress
   on empty patterns and avoid consuming overlapping affixes twice.

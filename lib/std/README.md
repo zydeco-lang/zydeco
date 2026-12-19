@@ -548,6 +548,8 @@ Read it through `byte_array` from `std/data` or the assembled `std`.
 For a subrange, `byte_slice/to_str` from `std/text` or `std`
 [validates the visible window](../../docs/references/library/src/memory/views-and-buffers.md#validating-a-byte-window)
 and returns `Option Str` sharing the original storage.
+Use [byte_slice/to_string](../../docs/references/library/src/memory/views-and-buffers.md#copying-a-byte-window-to-text)
+from `std` for an independent `Option String`.
 See the [UTF-8 round trips and rejected encodings](../tests/std/byte-array-utf8.zy).
 The [primitive contract](../../docs/references/language/src/primitives-and-capabilities.md#managed-byte-arrays)
 describes bounds and the raw import requirements.

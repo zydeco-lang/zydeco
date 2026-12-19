@@ -413,6 +413,26 @@ Convenience operations use the heap and stop on resource failure.
 The [transformation tests](../../../../../lib/tests/std/view-transform.zy) cover nested ranges, arbitrary bytes,
 allocation limits, negative counts and overflow.
 
+### Copying a Byte Window to Text
+
+Choose the result by its storage lifetime and encoding requirements.
+
+| Operation | Result | Encoding and ownership |
+| --- | --- | --- |
+| `byte_slice/to_str` | `Option Str` | Validate and share the original byte window. |
+| `byte_slice/to_string` | `Option String` | Validate and copy the visible text into independent storage. |
+| `byte_slice/to_byte_array` | `ByteArray` | Copy the visible bytes unchanged, including invalid UTF-8. |
+
+Both copying operations require the assembled `std`.
+`byte_slice/to_string` returns `None` for invalid input.
+`byte_slice/try_to_string R allocator view no cleanup yes` selects `no InvalidEncoding`
+before allocation if [window validation](#validating-a-byte-window) fails.
+On success it delegates to [string materialization](#materializing-an-independent-string),
+including the runtime check when publishing a managed string.
+It passes the independent `String` directly to `yes`.
+A release failure still suppresses the result.
+Resource errors stop the convenience operation and remain explicit through the `try_` interface.
+
 ### Replacing Text
 
 `str/replace view pattern replacement` returns an independent `String` containing all replacements.

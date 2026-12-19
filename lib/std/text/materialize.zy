@@ -1,6 +1,6 @@
 -- Only these private writers see the scratch address. Both result types share the release protocol.
 let (/List; /list; /option; /ByteSlice; /byte_slice) = @(import("../data/package.zy")) in
-let (/Str; /str; /string) = @(import("package.zy")) in
+let (/Str; /str; /string; /byte_slice = text_slice) = @(import("package.zy")) in
 let (/numeric) = @(import("../primitive/package.zy")) in
 let ascii = @(import("../data/byte-ascii.zy")) in
 let checked = @(import("../memory/dynamic-size.zy")) in
@@ -232,6 +232,25 @@ begin
   let ! to_string (view : Str) : Ret String = ! require String {
     ! try_to_string (Result String) heap view
   } in
+  -- Invalid text is an ordinary decoding outcome. Reject it before requesting scratch.
+  let ! try_decode (R : CType) (allocator : Alloc) (bytes : ByteSlice)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (String -> R))
+  : R =
+      do validated <- ! text_slice/to_str bytes;
+      match validated
+      | +None() => ! no +InvalidEncoding()
+      | +Some(view) => ! try_to_string R allocator view no cleanup yes
+      end
+  in
+  let ! decode (bytes : ByteSlice) : Ret (Option String) =
+    do validated <- ! text_slice/to_str bytes;
+    match validated
+    | +None() => ret +None()
+    | +Some(view) =>
+      do result <- ! to_string view;
+      ret +Some(result)
+    end
+  in
   let ! concat (views : List Str) : Ret String = ! require String {
     ! try_concat (Result String) heap views
   } in
@@ -241,6 +260,12 @@ begin
   (
     #str = (texts, = to_string, = try_to_string, = concat, = try_concat, = join, = try_join,
       = replace, = try_replace, = replacen, = try_replacen),
-    #byte_slice = (arrays, = to_byte_array, = try_to_byte_array)
+    #byte_slice = (
+      arrays,
+      = to_byte_array,
+      = try_to_byte_array,
+      #to_string = decode,
+      #try_to_string = try_decode
+    )
   )
 end

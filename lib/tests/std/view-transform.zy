@@ -82,6 +82,19 @@ do result <- ! byte_slice/repeat empty 4611686018427387903;
 do _ <- ! check_bytes result +Nil();
 do result <- ! byte_slice/to_byte_array empty;
 do _ <- ! check_bytes result +Nil();
+do binary <- ! bytes/from_list +Cons(97, +Cons(255, +Cons(98, +Nil())));
+@[partial]
+do +Some(bad) <- ! bytes/to_byte_array binary;
+do bad_view <- ! byte_slice/from_byte_array bad;
+@[partial]
+do +None() <- ! byte_slice/to_string bad_view;
+@[partial]
+do +Some(text) <- ! byte_slice/to_string empty;
+do _ <- ! expect text "";
+do valid <- ! str/as_byte_slice view;
+@[partial]
+do +Some(text) <- ! byte_slice/to_string valid;
+do _ <- ! expect text "aZé\0🙂";
 let none = limited 0 heap in
 let ! finish = ! byte_slice/try_repeat OS none empty 4611686018427387903 no cleanup {
   fn array =>
@@ -89,11 +102,23 @@ let ! finish = ! byte_slice/try_repeat OS none empty 4611686018427387903 no clea
     do 0 <- ! byte_array/length array;
     ! process/exit 0
 } in
+let ! invalid_text = ! byte_slice/try_to_string OS none bad_view {
+  fn fault =>
+    @[partial]
+    let +InvalidEncoding() = fault in
+    ! finish
+} cleanup unexpected in
+let ! denied_text = ! byte_slice/try_to_string OS none valid {
+  fn fault =>
+    @[partial]
+    let +AllocationFailed() = fault in
+    ! invalid_text
+} cleanup unexpected in
 let ! denied = ! byte_slice/try_to_byte_array OS (limited 4 heap) input {
   fn fault =>
     @[partial]
     let +AllocationFailed() = fault in
-    ! finish
+    ! denied_text
 } cleanup unexpected_array in
 let ! too_large = ! byte_slice/try_repeat OS none input 4611686018427387903 {
   fn fault =>
