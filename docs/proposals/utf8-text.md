@@ -135,7 +135,10 @@ This policy adds no flag, reference count or write check to `String`.
 
 ## Evaluation
 
-Compare the [scanner](../../bench/suites/memory-functors/utf8-scanner/scan.zy) with its former indexed loop.
+The [whole-string measurements](../evaluations/2026-12-19-whole-string/README.md) compared the one-pass
+[scanner](../../bench/suites/memory-functors/utf8-scanner/scan.zy) with its former indexed loop.
+The [lowering study](../evaluations/2026-12-19-text-lowering/README.md) holds the algorithm fixed
+to isolate direct reads and range copying.
 Evaluate a shared-input [backtracking parser](../../lib/tests/monadic/cbpv-monadic.zy)
 against the current whole-string implementation.
 Preserve scalar error positions separately when the parser reports them.
@@ -146,7 +149,7 @@ Compare copied bytes, retained bytes and managed allocations separately, includi
 The target for a single traversal is linear byte work and no copied suffix payloads.
 Benchmark elapsed time, host transfers and allocated bytes independently
 against the [previous scanner study](../evaluations/2026-12-18-utf8-scanner/README.md).
-Checked loads may cross the host boundary up to four times per scalar.
-If that dominates, compare compiler inlining or a fused decode of the same source step
-before extending the public primitive interface.
+The compiled targets now perform checked loads and scalar construction directly.
+Measure the allocation sites that remain in the decode loop.
+Compare source inlining and a fused decode before extending the public primitive interface.
 The model makes no assumption that a slice record or a continuation is allocation-free.
