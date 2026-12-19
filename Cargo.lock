@@ -2834,6 +2834,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml_edit",
+ "wasm-encoder",
  "wasmparser",
  "zydeco-abi",
  "zydeco-cranelift",

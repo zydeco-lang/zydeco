@@ -533,6 +533,57 @@ fn wasm_sps_linked_module_imports_only_wasi_snapshot_preview1() {
 }
 
 #[test]
+fn wasm_sps_reuses_consumed_frames_under_a_linear_memory_limit() {
+    use wasm_encoder::{MemorySection, MemoryType, Module, RawSection};
+    use wasmparser::{Parser, Payload};
+
+    let fixture = Fixture::new();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../bench/suites/tail-control/collatz-parity/codata.zy");
+    let build = fixture.directory.path().join("build");
+    let output = fixture
+        .command(&["build"])
+        .arg(source)
+        .args(["-t", "wasm-sps", "--sps-fragment", "full", "--build-dir"])
+        .arg(&build)
+        .output()
+        .unwrap();
+    Fixture::stdout(&output, 0);
+
+    // Cap the linked module itself so the same test works on Wasmtime and Node.
+    // The live SPS stack is shallow even though the loop pushes millions of words.
+    let bytes = std::fs::read(build.join("codata.sps.wasm")).unwrap();
+    let mut module = Module::new();
+    let mut capped = false;
+    for payload in Parser::new(0).parse_all(&bytes) {
+        let payload = payload.unwrap();
+        if let Payload::MemorySection(memories) = payload {
+            assert_eq!(memories.count(), 1);
+            let memory = memories.into_iter().next().unwrap().unwrap();
+            let mut section = MemorySection::new();
+            section.memory(MemoryType {
+                minimum: memory.initial,
+                maximum: Some(128), // 8 MiB
+                memory64: memory.memory64,
+                shared: memory.shared,
+                page_size_log2: memory.page_size_log2,
+            });
+            module.section(&section);
+            capped = true;
+        } else if let Some((id, range)) = payload.as_section() {
+            let data = &bytes[range.start as usize..range.end as usize];
+            module.section(&RawSection { id, data });
+        }
+    }
+    assert!(capped);
+    let path = build.join("capped.wasm");
+    std::fs::write(&path, module.finish()).unwrap();
+    let output =
+        zydeco_cli::execution::wasm_command(&path).unwrap().arg("200000").output().unwrap();
+    assert_eq!(Fixture::stdout(&output, 0), "22938602\n");
+}
+
+#[test]
 fn wasm_sps_tail_calls_run_100k_iterations_without_stack_overflow() {
     let fixture = Fixture::new();
     let builtin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lib/std/builtin.zy");
