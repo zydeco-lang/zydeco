@@ -59,6 +59,9 @@ Each benchmark workload lives under `bench/suites/<tier>/<name>/` with a `bench.
 | `effects-monads` | `@[monadic]` relative-monad dispatch vs. hand-specialized CBPV | `effects-monads/state-exn` |
 | `memory-functors` | Static `val` functor elimination and raw `Int64` `ScalarKernel` regions | `memory-functors/functor-stencil` |
 
+See [application inputs and checks](applications.md) for the workloads with three integer arguments,
+independent Rust references and paired implementations.
+
 ## Controlled comparisons
 
 After `cargo build --locked --release --bin zydeco`, run `python3 bench/streams.py` with Python 3.11 or newer.

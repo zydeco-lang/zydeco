@@ -1,0 +1,35 @@
+[workload]
+id = "effects-monads/log-analyzer"
+tier = "effects-monads"
+summary = "Parse two fixed-width decimal fields or consume their decoded values, including malformed records"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["30", "3", "5"]
+expected_stdout = "24\n61140\n5\n"
+
+[scales.standard]
+args = ["20000", "6", "13"]
+expected_stdout = "18462\n101563059\n13\n"
+
+[scales.large]
+args = ["100000", "10", "7"]
+expected_stdout = "85715\n471781845\n7\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "zydeco-decoded"
+language = "zydeco"
+source = "decoded.zy"
+role = "variant"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"

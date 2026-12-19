@@ -1,0 +1,27 @@
+-- Pass three nonnegative integer arguments to a workload and print three result fields.
+let (/numeric; /text) = @(import("../../lib/std/primitive/package.zy")) in
+begin
+  param val (/OS; /args; /stdio; /process) : @(import("../../lib/std/builtin.zy")) that
+  let fail = { ! process/exit 2 } in
+  let ! argument (i : Int) (k : Thk (Int -> OS)) : OS =
+    ! args/at OS i fail {
+      fn raw =>
+        ! text/string/parse_int OS raw fail { fn n => ! numeric/int/lt OS n 0 fail { ! k n } }
+    }
+  in
+  let ! run (work : Thk (Int -> Int -> Int -> OS)) : OS =
+    ! argument 0 { fn x => ! argument 1 { fn y => ! argument 2 { fn z => ! work x y z } } }
+  in
+  let ! report (a : Int) (b : Int) (c : Int) : OS =
+    ! stdio/write_int a {
+      ! stdio/write_line "" {
+        ! stdio/write_int b {
+          ! stdio/write_line "" {
+            ! stdio/write_int c { ! stdio/write_line "" { ! process/exit 0 } }
+          }
+        }
+      }
+    }
+  in
+  (= run, = report)
+end

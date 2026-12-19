@@ -1,0 +1,85 @@
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let string = text/string in
+begin
+  param val decoded : Int that
+  def fix zeros (width : Int) (prefix : String) : Ret String =
+    ! int/gt (Ret String) width 2 {
+      do rest <- ! int/sub width 1;
+      do more <- ! string/append prefix "0";
+      ! zeros rest more
+    } { ret prefix }
+  that
+  def ! parse (record : String) : Ret Int =
+    ! string/split_once (Ret Int) record ':' { ret -1 } {
+      fn left right =>
+        ! string/parse_int (Ret Int) left { ret -1 } {
+          fn a =>
+            ! string/parse_int (Ret Int) right { ret -1 } {
+              fn b =>
+                do high <- ! int/mul a 100;
+                ! int/add high b
+            }
+        }
+    }
+  that
+  def ! row (prefix : String) (kind : Int) (a : Int) (b : Int) : Ret Int =
+    ! int/eq (Ret Int) decoded 1 {
+      ! int/eq (Ret Int) kind 0 {
+        do high <- ! int/mul a 100;
+        ! int/add high b
+      } { ret -1 }
+    } {
+      do left <- ! int/to_string a;
+      do right <- ! int/to_string b;
+      do first <- ! string/append prefix left;
+      do head <- ! int/eq (Ret String) kind 1 { ! string/append first "-" } {
+        ! string/append first ":"
+      };
+      do tail <- ! int/eq (Ret String) kind 2 { ret "xx" } { ret right };
+      do field <- ! string/append prefix tail;
+      do record <- ! string/append head field;
+      ! parse record
+    }
+  that
+  def fix scan
+    (n : Int)
+    (prefix : String)
+    (every : Int)
+    (i : Int)
+    (valid : Int)
+    (sum : Int)
+    (bad : Int)
+  : Ret (Int * Int * Int) =
+      ! int/gt (Ret (Int * Int * Int)) i n { ret (valid, sum, bad) } {
+        do kind <- ! int/eq (Ret Int) every 0 { ret 0 } {
+          do rem <- ! int/mod i every;
+          ! int/eq (Ret Int) rem 0 {
+            do block <- ! int/div i every;
+            do alt <- ! int/mod block 2;
+            ! int/add alt 1
+          } { ret 0 }
+        };
+        do lo <- ! int/mod i 90;
+        do a <- ! int/add lo 10;
+        do p <- ! int/mul i 7;
+        do hi <- ! int/mod p 90;
+        do b <- ! int/add hi 10;
+        do value <- ! row prefix kind a b;
+        do next <- ! int/add i 1;
+        ! int/lt (Ret (Int * Int * Int)) value 0 {
+          do first <- ! int/eq (Ret Int) bad 0 { ret i } { ret bad };
+          ! scan n prefix every next valid sum first
+        } {
+          do count <- ! int/add valid 1;
+          do total <- ! int/add sum value;
+          ! scan n prefix every next count total bad
+        }
+      }
+  that
+  {
+    fn (n : Int) (width : Int) (every : Int) =>
+      do prefix <- ! zeros width "";
+      ! scan n prefix every 1 0 0 0
+  }
+end

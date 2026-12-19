@@ -14,12 +14,18 @@ def replace_once(path, before, after):
 
 
 def instrument(host):
-    replace_once(host, "struct WasmHostState {", "struct WasmHostState {\n    allocations: u64,")
-    replace_once(host, "arena: WasmArena::new(),", "allocations: 0, arena: WasmArena::new(),")
+    replace_once(host, "struct WasmHostState {",
+                 "struct WasmHostState {\n    allocations: u64, returns: [u64; 3],")
+    replace_once(host, "arena: WasmArena::new(),",
+                 "allocations: 0, returns: [0; 3], arena: WasmArena::new(),")
+    for label, variant in enumerate(("none", "one", "two")):
+        call = f"self.transfer = HostTransfer::{variant}("
+        replace_once(host, call, f"self.returns[{label}] += 1;\n        " + call)
     replace_once(host, 'fn zydeco_wasm_alloc(words: u32) -> u32 {',
                  'fn zydeco_wasm_alloc(words: u32) -> u32 {\n    state().allocations += 1;')
     exit_call = "std::process::exit(decode_signed(code) as i32);"
-    replace_once(host, exit_call, 'std::eprintln!("ALLOCATIONS {}", state().allocations);\n    ' + exit_call)
+    replace_once(host, exit_call, 'std::eprintln!("ALLOCATIONS {}", state().allocations);\n    '
+                 'std::eprintln!("RETURNS {:?}", state().returns);\n    ' + exit_call)
 
 
 def captures(root):
