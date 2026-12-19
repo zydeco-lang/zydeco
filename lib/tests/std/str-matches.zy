@@ -1,0 +1,62 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/Str; /str; /string; /int; /List) = builtin |> (@(import(/std))) in
+let (/str = pure) = @(import(/std/text)) in
+-- Compare both list shapes against the same byte offsets and the exact pattern text.
+let fix verify (pattern : Str) (pieces : List Str) (pairs : List (Int * Str)) (expected : List Int)
+: Ret Unit =
+    match expected
+    | +Nil() =>
+      @[partial]
+      let +Nil() = pieces in
+      @[partial]
+      let +Nil() = pairs in
+      ret ()
+    | +Cons(index, rest) =>
+      @[partial]
+      let +Cons(piece, more) = pieces in
+      @[partial]
+      let +Cons((at, value), tail) = pairs in
+      @[partial]
+      do +True() <- ! int/eq at index;
+      @[partial]
+      do +True() <- ! str/eq piece pattern;
+      @[partial]
+      do +True() <- ! str/eq value pattern;
+      ! verify pattern more tail rest
+    end
+in
+let ! check (view : Str) (pattern : Str) (forward : List Int) (backward : List Int) : Ret Unit =
+  do pieces <- ! pure/matches view pattern;
+  do pairs <- ! str/match_indices view pattern;
+  do _ <- ! verify pattern pieces pairs forward;
+  do pieces <- ! str/rmatches view pattern;
+  do pairs <- ! pure/rmatch_indices view pattern;
+  ! verify pattern pieces pairs backward
+in
+do full <- ! string/as_str "[é中🙂é中🙂]";
+do needle <- ! string/as_str "(中🙂)";
+@[partial]
+do +Some(view) <- ! str/get full 1 19;
+@[partial]
+do +Some(pattern) <- ! str/get needle 1 8;
+do outside <- ! string/as_str "🙂]";
+do empty <- ! string/as_str "";
+do repeated <- ! string/as_str "aaaaa";
+do pair <- ! string/as_str "aa";
+do nul <- ! string/as_str "\0";
+do mixed <- ! string/as_str "a\0中\0";
+do _ <- ! check view pattern +Cons(2, +Cons(11, +Nil())) +Cons(11, +Cons(2, +Nil()));
+do _ <- ! check view outside +Nil() +Nil();
+do _ <- ! check view full +Nil() +Nil();
+do _ <- ! check empty pattern +Nil() +Nil();
+do _ <- ! check empty empty +Cons(0, +Nil()) +Cons(0, +Nil());
+do _ <- ! check view empty +Cons(
+  0,
+  +Cons(2, +Cons(5, +Cons(9, +Cons(11, +Cons(14, +Cons(18, +Nil()))))))
+) +Cons(18, +Cons(14, +Cons(11, +Cons(9, +Cons(5, +Cons(2, +Cons(0, +Nil())))))));
+do _ <- ! check repeated pair +Cons(0, +Cons(2, +Nil())) +Cons(3, +Cons(1, +Nil()));
+do _ <- ! check mixed nul +Cons(1, +Cons(5, +Nil())) +Cons(5, +Cons(1, +Nil()));
+! process/exit 0

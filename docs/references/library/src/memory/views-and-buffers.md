@@ -192,6 +192,21 @@ An empty or absent separator returns `None`.
 The [search tests](../../../../../lib/tests/std/str-search.zy) also exercise nested windows
 and results retained across allocation.
 
+### Traversing Matches
+
+`str/matches view pattern` and `str/rmatches view pattern` return a `List Str`
+of non-overlapping matches sharing the source.
+`str/match_indices` and `str/rmatch_indices` return a `List (Int * Str)`
+with each match’s relative byte offset and view.
+The forward scan resumes after the matched bytes.
+The reverse scan resumes before the match and emits the rightmost match first.
+For example, `aa` in `aaaaa` yields offsets 0 and 2 going forward, or 3 and 1 going backward.
+
+An empty query matches each Unicode scalar boundary exactly once, including the end of the view.
+For `é中` the offsets are 0, 2 and 5. Empty input has one such boundary.
+The [traversal tests](../../../../../lib/tests/std/str-matches.zy) check both directions, nested windows,
+overlapping candidates and missing matches.
+
 ### Splitting into Shared Views
 
 `str/split : Thk (Str -> Str -> Ret (List Str))` takes the input view first and the separator second.

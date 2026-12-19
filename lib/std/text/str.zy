@@ -27,6 +27,10 @@ let StrSig =
           * (#contains :: Thk (Str -> Str -> Ret Bool))
           * (#split_once :: Thk (Str -> Str -> Ret (Option (Str * Str))))
           * (#rsplit_once :: Thk (Str -> Str -> Ret (Option (Str * Str))))
+          * (#matches :: Thk (Str -> Str -> Ret (List Str)))
+          * (#rmatches :: Thk (Str -> Str -> Ret (List Str)))
+          * (#match_indices :: Thk (Str -> Str -> Ret (List (Int * Str))))
+          * (#rmatch_indices :: Thk (Str -> Str -> Ret (List (Int * Str))))
           * (#split :: Thk (Str -> Str -> Ret (List Str)))
           * (#uncons :: Thk (Str -> Ret (Option (Char * Str))))
           * (#fold_left :: Thk (forall (A : VType) . Str -> A -> Thk (A -> Char -> Ret A) -> Ret A))
@@ -151,6 +155,65 @@ in
 let ! rsplit_once (view : Str) (separator : Str) : Ret (Option (Str * Str)) =
   ! divide view separator +True()
 in
+-- The cursor is the next unconsumed edge. A caller can stop without scanning the rest.
+let ! next_match (view : Str) (pattern : Str) (backward : Bool) (edge : Int) : Ret (Option Int) =
+  match backward
+  | +True() => ! search/locate view pattern 0 edge bool/true
+  | +False() =>
+    do size <- ! byte_length view;
+    ! search/locate view pattern edge size bool/false
+  end
+in
+let ! collect_matches (A : VType) (view : Str) (pattern : Str) (backward : Bool)
+  (emit : Thk (Int -> Str -> Ret A))
+: Ret (List A) =
+    let R = Ret (List A) in
+    do size <- ! byte_length view;
+    do width <- ! byte_length pattern;
+    do (start, stop, stride) <-
+      match backward
+      | +True() => ret (size, 0, -1)
+      | +False() => ret (0, size, 1)
+      end;
+    let fix scan (edge : Int) (items : List A) : R =
+      do found <- ! next_match view pattern backward edge;
+      match found
+      | +None() => ! list/reverse A items
+      | +Some(at) =>
+        do after <- ! int/add at width;
+        do piece <- ! range view at after;
+        do item <- ! emit at piece;
+        let updated : List A = +Cons(item, items) in
+        ! int/eq R width 0 {
+          -- Include the terminal boundary exactly once. Step before rounding to ensure progress.
+          ! int/eq R at stop { ! list/reverse A updated } {
+            do adjacent <- ! int/add at stride;
+            @[partial]
+            do +Some(next) <- ! round_boundary view adjacent stride;
+            ! scan next updated
+          }
+        } {
+          match backward
+          | +True() => ! scan at updated
+          | +False() => ! scan after updated
+          end
+        }
+      end
+    in
+    ! scan start +Nil()
+in
+let ! matches (view : Str) (pattern : Str) : Ret (List Str) =
+  ! collect_matches Str view pattern bool/false { fn _ piece => ret piece }
+in
+let ! rmatches (view : Str) (pattern : Str) : Ret (List Str) =
+  ! collect_matches Str view pattern bool/true { fn _ piece => ret piece }
+in
+let ! match_indices (view : Str) (pattern : Str) : Ret (List (Int * Str)) =
+  ! collect_matches (Int * Str) view pattern bool/false { fn at piece => ret (at, piece) }
+in
+let ! rmatch_indices (view : Str) (pattern : Str) : Ret (List (Int * Str)) =
+  ! collect_matches (Int * Str) view pattern bool/true { fn at piece => ret (at, piece) }
+in
 -- Only an empty separator yields no fields. A valid split always emits the final field.
 let ! split (view : Str) (separator : Str) : Ret (List Str) =
   let R = Ret (List Str) in
@@ -158,7 +221,7 @@ let ! split (view : Str) (separator : Str) : Ret (List Str) =
   ! int/eq R width 0 { ret +Nil() } {
     do size <- ! byte_length view;
     let fix scan (start : Int) (fields : List Str) : R =
-      do found <- ! search/locate view separator start size +False();
+      do found <- ! next_match view separator bool/false start;
       match found
       | +None() =>
         match fields
@@ -273,6 +336,10 @@ seal (
     = contains,
     = split_once,
     = rsplit_once,
+    = matches,
+    = rmatches,
+    = match_indices,
+    = rmatch_indices,
     = split,
     = uncons,
     = fold_left,
