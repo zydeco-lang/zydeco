@@ -1,9 +1,9 @@
 -- These dictionaries typecheck, but the observation-based law suite must reject them.
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
-let (/string) = text in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
 param (/OS = _; builtin) : @(import(
   "../../std/builtin.zy"
 )) in
+let (/string) = builtin |> (@(import("../../std/text/operations.zy"))) in
 let (/Monad) = @(import("../../std/effect/monad.zy")) in
 let (/Monoid; writer) = @(import("../../std/effect/writer.zy")) in
 let (/with_trace) = builtin |> (@(import("effect-test-basis.zy"))) in

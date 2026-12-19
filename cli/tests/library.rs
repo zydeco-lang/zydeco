@@ -292,6 +292,13 @@ impl Fixture {
             .unwrap()
     }
 
+    fn text_operations() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../lib/std/text/operations.zy")
+            .canonicalize()
+            .unwrap()
+    }
+
     fn build(
         &self, source: &Path, kind: &str, directory: &str, dependencies: &[PathBuf],
     ) -> Output {
@@ -454,8 +461,9 @@ fn c_export_preserves_wide_integer_arguments_across_gc() {
         &format!(
             r#"
 @[package(library(c, export(root, symbol("after_gc"))), name(example/wide))]
-param val (/Thk; /Ret; /Int; /Int64; /UInt64; /String; /Unit) : @(import({:?})) in
-let (/numeric; /text) = @(import({:?})) in
+param val (/Thk; /Ret; /Int; /Int64; /UInt64; /String; /Unit; builtin) : @(import({:?})) in
+let (/numeric) = @(import({:?})) in
+let text = builtin |> (@(import({:?}))) in
 ({{ fn signed unsigned =>
   -- The 64 KiB string goes directly to tenured space, collecting the nursery.
   let fix grow (s : String) : Ret Unit =
@@ -469,6 +477,7 @@ let (/numeric; /text) = @(import({:?})) in
 "#,
             Fixture::builtin(),
             Fixture::primitive(),
+            Fixture::text_operations(),
         ),
     );
     Fixture::success(&fixture.build(&source, "sharedlib", "build", &[]));
@@ -789,13 +798,15 @@ fn repeated_c_calls_recycle_runtime_instances_cleanly_with_string_work() {
     let fixture = Fixture::new();
     let builtin = Fixture::builtin();
     let primitive = Fixture::primitive();
+    let operations = Fixture::text_operations();
     let source = fixture.write(
         "library.zy",
         &format!(
             r#"
 @[package(library(c, export(root, symbol("str_work"))), name(example/reusable))]
-param val (/Thk; /Ret; /Int; /String) : @(import({builtin:?})) in
-let (/numeric; /text) = @(import({primitive:?})) in
+param val (/Thk; /Ret; /Int; /String; builtin) : @(import({builtin:?})) in
+let (/numeric) = @(import({primitive:?})) in
+let text = builtin |> (@(import({operations:?}))) in
 let int_to_string = numeric/int/to_string in
 let append = text/string/append in
 let byte_len = text/string/byte_length in

@@ -1,4 +1,5 @@
-let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let (/numeric) = @(import("../../../../lib/std/primitive/package.zy")) in
+let (/Str; /as_str; /str) = @(import("../../../../lib/std/text/str.zy")) in
 let int = numeric/int in
 begin
   param val copied : Int that
@@ -6,6 +7,7 @@ begin
     "../../../../lib/std/builtin.zy"
   )) that
   let (/report) = builtin |> (@(import("../../../support/three.zy"))) in
+  let (/string; /char) = builtin |> (@(import("../../../../lib/std/text/operations.zy"))) in
   let mem : @(import("../../../../lib/std/builtin/memory.zy")) = (= Addr, memory_ops) in
   let (/Bytes; /bytes) = mem |> (@(import("../../../../lib/std/text/bytes.zy"))) in
   let fail = { ! process/exit 41 } in
@@ -22,21 +24,20 @@ begin
       do rest <- ! int/sub n half;
       do left <- ! blocks percent first half;
       do right <- ! blocks percent next rest;
-      ! text/string/append left right
+      ! string/append left right
     }
   in
-  -- Hash Unicode scalar values in order, independently of their encoded lengths.
-  let fix digest (s : String) (i : Int) (len : Int) (acc : Int) : Ret Int =
-    ! int/eq (Ret Int) i len { ret acc } {
-      ! text/string/get (Ret Int) s i { ret -1 } {
-        fn c =>
-          do cp <- ! text/char/codepoint c;
-          do p <- ! int/mul acc 257;
-          do sum <- ! int/add p cp;
-          do h <- ! int/mod sum 1000000007;
-          do next <- ! int/add i 1;
-          ! digest s next len h
-      }
+  -- Count and hash Unicode scalars together in a single pass over the validated window.
+  let ! digest (s : String) (count : Int) (acc : Int) : Ret (Int * Int) =
+    do view <- ! as_str s;
+    ! str/fold_left (Int * Int) view (count, acc) {
+      fn (n, h) c =>
+        do next <- ! int/add n 1;
+        do cp <- ! char/codepoint c;
+        do p <- ! int/mul h 257;
+        do sum <- ! int/add p cp;
+        do hash <- ! int/mod sum 1000000007;
+        ret (next, hash)
     }
   in
   -- A bad continuation or truncated last block can invalidate an earlier lead byte.
@@ -50,9 +51,7 @@ begin
           }
         } {
           fn s =>
-            do n <- ! text/string/length s;
-            do total <- ! int/add count n;
-            do h <- ! digest s 0 n acc;
+            do (total, h) <- ! digest s count acc;
             do offset <- ! int/add start size;
             do first <- ! int/add offset 1;
             ! report total h first
@@ -78,7 +77,7 @@ begin
   in
   let ! run (length : Int) (percent : Int) (fault : Int) (width : Int) : OS =
     do period <- ! blocks percent 0 100;
-    do twice <- ! text/string/append period period;
+    do twice <- ! string/append period period;
     do input <- ! bytes/from_string twice;
     let fix scan (pos : Int) (count : Int) (acc : Int) : OS =
       ! int/eq OS pos length { ! report count acc 0 } {
@@ -89,9 +88,7 @@ begin
         let ! decode (window : Bytes) : OS =
           ! bytes/to_string OS window { ! prefix window size pos count acc } {
             fn s =>
-              do n <- ! text/string/length s;
-              do total <- ! int/add count n;
-              do h <- ! digest s 0 n acc;
+              do (total, h) <- ! digest s count acc;
               ! scan next total h
           }
         in
@@ -112,7 +109,7 @@ begin
   {
     fn (length : Int) (percent : Int) (fault : Int) =>
       do width <- ! args/at (Ret Int) 3 { ret 8 } {
-        fn raw => ! text/string/parse_int (Ret Int) raw { ret 0 } { fn n => ret n }
+        fn raw => ! string/parse_int (Ret Int) raw { ret 0 } { fn n => ret n }
       };
       do remainder <- ! int/mod width 8;
       let reject = { ! process/exit 2 } in

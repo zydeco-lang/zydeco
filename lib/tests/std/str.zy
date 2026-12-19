@@ -2,7 +2,7 @@
 -- backends: all
 @[package(test(of(/std)))]
 param (/process; builtin) : @(import(/std/builtin)) in
-let (/Str; /str; /string; /char; /byte_slice; /List; /int) = builtin |> (@(import(/std))) in
+let (/Str; /str; /string; /bytes; /char; /byte_slice; /List; /int) = builtin |> (@(import(/std))) in
 let (/str = text_str; /string = text_string) = @(import(/std/text)) in
 let max : Int = 4611686018427387903 in
 let ! contents (view : Str) (expected : String) : Ret Unit =
@@ -82,7 +82,10 @@ let fix grow (value : String) (rounds : Int) : Ret Int =
   match rounds
   | 0 => ! string/byte_length value
   | _ =>
-    do larger <- ! string/append value value;
+    do source <- ! bytes/from_string value;
+    do doubled <- ! bytes/append source source;
+    @[partial]
+    do +Some(larger) <- ! bytes/to_string doubled;
     do rest <- ! int/sub rounds 1;
     ! grow larger rest
   end

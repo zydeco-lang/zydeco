@@ -138,20 +138,12 @@
   ),
   #text = (
     #char = (
-      #to_string = @(intrinsic(char/to_string)),
       #codepoint = @(intrinsic(char/codepoint)),
       #from_codepoint = @(intrinsic(char/from_codepoint))
     ),
     #string = (
-      #length = @(intrinsic(string/length)),
       #byte_length = @(intrinsic(string/byte_length)),
-      #as_byte_array = @(intrinsic(string/as_byte_array)),
-      #append = @(intrinsic(string/append)),
-      #split_once = @(intrinsic(string/split_once)),
-      #split_at = @(intrinsic(string/split_at)),
-      #eq = @(intrinsic(string/eq)),
-      #get = @(intrinsic(string/get)),
-      #parse_int = @(intrinsic(string/parse_int))
+      #as_byte_array = @(intrinsic(string/as_byte_array))
     )
   ),
   #byte_array = (

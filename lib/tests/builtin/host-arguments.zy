@@ -1,4 +1,4 @@
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
 param (/process; /args) : @(import(
   "../../std/builtin.zy"
 )) in
@@ -6,7 +6,7 @@ begin
   let make_arguments = @(import("../../std/system/arguments.zy")) in
   let arguments = args |> make_arguments in
   let int = numeric/int that
-  let string = text/string that
+  let (/string) = @(import("../../std/text/branches.zy")) in
   do length <- ! arguments/fold
     (Ret Int)
     { ret 0 }

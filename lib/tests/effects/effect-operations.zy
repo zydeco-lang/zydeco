@@ -1,8 +1,8 @@
 param (/OS = _; builtin) : @(import(
   "../../std/builtin.zy"
 )) in
-let (/numeric; /text = _prim_text) = @(import("../../std/primitive/package.zy")) in
-let (/string) = _prim_text in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let (/string) = builtin |> (@(import("../../std/text/operations.zy"))) in
 let (/Monad; /Algebra; /WithMonad) = @(import("../../std/effect/monad.zy")) in
 let (/instance = ret_instance) = @(import("../../std/effect/ret.zy")) in
 let reader = @(import("../../std/effect/reader.zy")) in

@@ -1,10 +1,10 @@
 param (/stdio; /process; builtin) : @(import("../../std/builtin.zy")) in
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let (/string) = builtin |> (@(import("../../std/text/operations.zy"))) in
 begin
   let monadic_basis = @(import("../../std/effect/monad.zy")) that
 
   let int = numeric/int that
-  let string = text/string that
   let (/Monad; /Algebra) = monadic_basis in
   begin
     def Bool =

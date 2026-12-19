@@ -24,7 +24,8 @@ begin
   let codecs = memory_builtin |> (@(import("numeric/codecs.zy"))) in
   let (= Buffer, buffer) = memory_builtin |> (@(import("memory/buffer.zy"))) in
   let bytes = memory_builtin |> (@(import("text/bytes-ops.zy"))) in
-  let materialize = memory_builtin |> (@(import("text/materialize.zy"))) in
+  let producers = builtin |> (@(import("text/operations.zy"))) in
+  let materialize = producers/materialize in
   let memory = memory_builtin |> (@(import("memory/package.zy"))) in
   let (/Path; /IoErrorKind; /IoError; /io; /fs; /stdio; /process; system) =
     builtin |> (@(import("system/package.zy")))
@@ -73,8 +74,8 @@ begin
       = dictionaries, = buffer
     ),
     (
-      = char,
-      = string,
+      #char = (char, #to_string = producers/char/to_string),
+      #string = (string, producers/construct),
       #str = (str, materialize/str),
       = bytes
     ),

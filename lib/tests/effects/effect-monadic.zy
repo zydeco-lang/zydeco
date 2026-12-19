@@ -1,7 +1,6 @@
 -- Closed translated clients consume only carrier-indexed operations.
-param (/stdio; /process) : @(import("../../std/builtin.zy")) in
-let (/text = _prim_text) = @(import("../../std/primitive/package.zy")) in
-let (/string) = _prim_text in
+param (/stdio; /process; builtin) : @(import("../../std/builtin.zy")) in
+let (/string) = builtin |> (@(import("../../std/text/operations.zy"))) in
 let (/Monad; /Algebra; /WithMonad) = @(import("../../std/effect/monad.zy")) in
 let (/Top) = @(import("../../std/effect/monad.zy")) in
 let (/instance = ret_instance) = @(import("../../std/effect/ret.zy")) in

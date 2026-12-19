@@ -1,9 +1,8 @@
 begin
-  param (/process) : @(import("../../std/builtin.zy")) that
-  let (/numeric; /text) = @(import("../../std/primitive/package.zy")) that
+  param (/process; builtin) : @(import("../../std/builtin.zy")) that
+  let (/numeric) = @(import("../../std/primitive/package.zy")) that
   let int = numeric/int that
-  let char = text/char that
-  let string = text/string that
+  let (/char; /string) = builtin |> (@(import("../../std/text/operations.zy"))) in
   do twelve <- ! int/to_string 12;
   do combined <- ! string/append twelve twelve;
   do length <- ! string/length combined;

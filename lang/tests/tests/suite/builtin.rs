@@ -115,7 +115,8 @@ fn intrinsic_primitive_operations_execute_across_all_backends() {
 param (/process; /stdio) : @(import("{std}/builtin.zy")) in
 let add = @(intrinsic(int/add)) in
 let eq = @(intrinsic(int/eq)) in
-let append = @(intrinsic(string/append)) in
+let as_bytes = @(intrinsic(string/as_byte_array)) in
+let byte_length = @(intrinsic(byte_array/length)) in
 let codepoint = @(intrinsic(char/codepoint)) in
 let widen = @(intrinsic(int64/from_int)) in
 let eq64 = @(intrinsic(int64/eq)) in
@@ -123,12 +124,14 @@ let vadd = @(intrinsic(val/int/add)) in
 let val_sum = vadd 3 4 in
 do dyn_sum <- ! add val_sum 5;
 ! eq OS dyn_sum 12 {{
-  do greeting <- ! append "ok-" "yes";
+  let greeting = "ok-yes" in
+  do bytes <- ! as_bytes greeting;
+  do size <- ! byte_length bytes;
   do cp <- ! codepoint 'A';
   ! eq OS cp 65 {{
     do w <- ! widen 9;
     ! eq64 OS w (9 : Int64) {{
-      ! stdio/write_line greeting {{ ! process/exit 0 }}
+      ! eq OS size 6 {{ ! stdio/write_line greeting {{ ! process/exit 0 }} }} {{ ! process/exit 4 }}
     }} {{ ! process/exit 3 }}
   }} {{ ! process/exit 2 }}
 }} {{ ! process/exit 1 }}
@@ -170,14 +173,26 @@ do sum <- ! (@(intrinsic(int/add))) 20 22;
 }
 
 #[test]
-fn retired_intrinsic_int_add_name_is_rejected() {
-    let err = zydeco_tests::utils::SourceCase::check("let _ = @(intrinsic(int_add)) in ! exit 0")
-        .unwrap_err();
-    let msg = format!("{err:?}");
-    assert!(
-        msg.contains("UnknownRole(\"int_add\")"),
-        "expected unknown intrinsic role `int_add`, got: {msg}"
-    );
+fn retired_intrinsic_roles_are_rejected() {
+    for role in [
+        "int_add",
+        "string/length",
+        "string/get",
+        "string/eq",
+        "string/parse_int",
+        "string/append",
+        "string/split_at",
+        "string/split_once",
+        "char/to_string",
+    ] {
+        let source = format!("let _ = @(intrinsic({role})) in ! exit 0");
+        let err = zydeco_tests::utils::SourceCase::check(&source).unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains(&format!("UnknownRole(\"{role}\")")),
+            "expected unknown intrinsic role `{role}`, got: {msg}"
+        );
+    }
 }
 
 #[test]

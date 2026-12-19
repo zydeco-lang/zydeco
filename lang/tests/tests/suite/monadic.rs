@@ -43,11 +43,13 @@ let (/Monad; /Algebra) = @(import("{std}/effect/monad.zy")) in
 let (/instance = ret_instance) = @(import("{std}/effect/ret.zy")) in
 def ! m = @[monadic] begin
   do sum <- ! (@(intrinsic(int/add))) 20 22;
-  do cp <- ! (@(intrinsic(char/codepoint))) 'A';
-  do tag <- ! (@(intrinsic(string/append))) "k" "!";
+  do size <- ! (@(intrinsic(string/byte_length))) "kλ";
   ! (@(intrinsic(int/eq))) (Ret Int) sum 42 {{
-    ! (@(intrinsic(int/eq))) (Ret Int) cp 65 {{
-      ! (@(intrinsic(string/eq))) (Ret Int) tag "k!" {{ ret 0 }} {{ ret 3 }}
+    ! (@(intrinsic(int/eq))) (Ret Int) size 3 {{
+      ! (@(intrinsic(char/from_codepoint))) (Ret Int) 65 {{ ret 3 }} {{ fn ch =>
+        do cp <- ! (@(intrinsic(char/codepoint))) ch;
+        ! (@(intrinsic(int/eq))) (Ret Int) cp 65 {{ ret 0 }} {{ ret 4 }}
+      }}
     }} {{ ret 2 }}
   }} {{ ret 1 }}
 end in

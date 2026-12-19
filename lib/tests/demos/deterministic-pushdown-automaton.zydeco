@@ -1,9 +1,8 @@
 param (/stdio; /process; builtin) : @(import(
   "../../std/builtin.zy"
 )) in
-let (/text) = @(import("../../std/primitive/package.zy")) in
+let (/string) = builtin |> (@(import("../../std/text/operations.zy"))) in
 begin
-  let string = text/string that
   def Bool =
     data
     | +True : Unit

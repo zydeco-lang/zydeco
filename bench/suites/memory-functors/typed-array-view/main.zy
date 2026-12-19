@@ -1,10 +1,10 @@
 param (/Addr; /memory_ops; /args; /stdio; /process; /OS; /Int; /Int64) : @(import(
   "../../../../lib/std/builtin.zy"
 )) in
-let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let (/numeric) = @(import("../../../../lib/std/primitive/package.zy")) in
 let int = numeric/int in
 let int64 = numeric/int64 in
-let string = text/string in
+let (/string) = @(import("../../../../lib/std/text/branches.zy")) in
 let memory_builtin : @(import("../../../../lib/std/builtin/memory.zy")) = (= Addr, memory_ops) in
 begin
   let (

@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn intrinsic_catalog_is_complete_unique_and_consistent() {
         let ops: alloc::vec::Vec<_> = IntrinsicOp::all().collect();
-        assert_eq!(ops.len(), 10 * 9 + 2 * 8 + 19);
+        assert_eq!(ops.len(), 10 * 9 + 2 * 8 + 11);
 
         let mut source_names = BTreeSet::new();
         let mut host_names = BTreeSet::new();
@@ -121,6 +121,31 @@ mod tests {
             Some(IntrinsicRole::ValueInt(ValueIntOp::Add))
         );
         assert_eq!(IntrinsicRole::from_source_name("int_add"), None);
+    }
+
+    #[test]
+    fn removed_string_and_char_operations_have_no_source_or_host_entries() {
+        let hosts = IntrinsicOp::all()
+            .map(IntrinsicOp::host_name)
+            .chain(BuiltinValueRole::all().map(BuiltinValueRole::host_name))
+            .collect::<BTreeSet<_>>();
+        for (source, host) in [
+            ("char/to_string", "char_to_str"),
+            ("string/length", "str_scalar_length"),
+            ("string/append", "str_append"),
+            ("string/split_once", "str_split_once_branch"),
+            ("string/split_at", "str_split_at_branch"),
+            ("string/eq", "str_eq_branch"),
+            ("string/get", "str_get_branch"),
+            ("string/parse_int", "str_parse_int_branch"),
+        ] {
+            for name in [source, host] {
+                assert_eq!(IntrinsicOp::from_source_name(name), None, "{name}");
+                assert_eq!(IntrinsicRole::from_source_name(name), None, "{name}");
+                assert_eq!(BuiltinRole::from_source_name(name), None, "{name}");
+            }
+            assert!(!hosts.contains(host), "unexpected host symbol {host}");
+        }
     }
 
     #[test]

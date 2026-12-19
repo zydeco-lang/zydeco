@@ -1,19 +1,21 @@
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
-param (/process; /args) : @(import(
-  "../../std/builtin.zy"
-)) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+param (/process; /args; /memory; builtin) : @(import("../../std/builtin.zy")) in
 begin
   let make_arguments = @(import("../../std/system/arguments.zy")) in
   let arguments = args |> make_arguments in
   let int = numeric/int that
-  let char = text/char that
-  let string = text/string that
+  let (/char; /string) = builtin |> (@(import("../../std/text/operations.zy"))) in
   do twelve <- ! int/to_string 12;
   do combined <- ! string/append twelve twelve;
   do length <- ! string/length combined;
+  -- Exercise the two-argument host continuation with a round trip.
+  let fault = { fn (_ : Int) => ret "" } in
+  do copied <- ! memory/from_string (Ret String) combined fault {
+    fn base count => ! memory/to_string (Ret String) base count fault { fn text => ret text }
+  };
   do parsed <- ! string/parse_int
     (Ret Int)
-    combined
+    copied
     { ret 0 }
     { fn integer => ret integer };
   do first <- ! string/get

@@ -1,0 +1,52 @@
+-- Continuation interface for whole-string queries, including callers without a memory provider.
+let (/numeric; /text) = @(import("../primitive/package.zy")) in
+let (/Str; /as_str; /str) = @(import("str.zy")) in
+let (/bool; /option) = @(import("../data/package.zy")) in
+let int = numeric/int in
+let ! length (source : String) : Ret Int =
+  do view <- ! as_str source;
+  ! str/length view
+in
+let ! eq (R : CType) (left : String) (right : String) (yes : Thk R) (no : Thk R) : R =
+  do a <- ! as_str left;
+  do b <- ! as_str right;
+  do same <- ! str/eq a b;
+  ! bool/if R same yes no
+in
+let ! parse_int (R : CType) (source : String) (no : Thk R) (yes : Thk (Int -> R)) : R =
+  do view <- ! as_str source;
+  do parsed <- ! str/parse_int view;
+  ! option/fold Int R parsed no yes
+in
+-- Scalar ordinals include the end for splitting. Only decode the target for get.
+let ! offset (R : CType) (view : Str) (ordinal : Int) (no : Thk R) (yes : Thk (Int -> R)) : R =
+  do size <- ! str/byte_length view;
+  let fix scan (at : Int) (remaining : Int) : R =
+    match remaining
+    | 0 => ! yes at
+    | _ =>
+      ! int/eq R at size no {
+        do next <- ! int/add at 1;
+        @[partial]
+        do +Some(boundary) <- ! str/ceil_char_boundary view next;
+        do rest <- ! int/sub remaining 1;
+        ! scan boundary rest
+      }
+    end
+  in
+  ! int/lt R ordinal 0 no { ! int/gt R ordinal size no { ! scan 0 ordinal } }
+in
+let ! get (R : CType) (source : String) (ordinal : Int) (no : Thk R) (yes : Thk (Char -> R)) : R =
+  do view <- ! as_str source;
+  ! offset R view ordinal no {
+    fn at =>
+      @[partial]
+      do +Some(_, suffix) <- ! str/split_at view at;
+      do first <- ! str/uncons suffix;
+      match first
+      | +None() => ! no
+      | +Some(ch, _) => ! yes ch
+      end
+  }
+in
+(= offset, #char = text/char, #string = (text/string, = length, = eq, = parse_int, = get))

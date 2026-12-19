@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use zydeco_cli::CommandCompiler;
 use zydeco_stackir::low::syntax::{Computation, ExternalFunction, Value};
-use zydeco_syntax::{BuiltinValueRole, HostOp, IntegerArithmetic, IntegerType, PrimitiveOp};
+use zydeco_syntax::{
+    BuiltinValueRole, HostOp, IntegerArithmetic, IntegerType, IntrinsicOp, PrimitiveOp,
+};
 use zydeco_tests::utils::{ExecutionTarget, SourceCase, SourceProgram};
 
 #[test]
@@ -61,10 +63,11 @@ fn dead_definitions_and_undemanded_operations_are_not_emitted() {
             | _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        host_calls,
-        [HostOp::Builtin(BuiltinValueRole::Exit)],
-        "only the called exit must survive as a host operation:\n{}",
+    let expected =
+        [HostOp::Builtin(BuiltinValueRole::Exit), HostOp::Intrinsic(IntrinsicOp::StringByteLength)];
+    assert!(
+        host_calls.len() == expected.len() && expected.iter().all(|role| host_calls.contains(role)),
+        "only byte length and exit should survive as host operations, got {host_calls:?}:\n{}",
         backend.render_sps_low()
     );
 }

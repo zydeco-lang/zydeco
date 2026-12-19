@@ -2,7 +2,7 @@
 -- backends: all
 @[package(test(of(/std)))]
 param (/process; builtin) : @(import(/std/builtin)) in
-let (/Str; /str; /string; /int) = builtin |> (@(import(/std))) in
+let (/Str; /str; /string; /bytes; /int) = builtin |> (@(import(/std))) in
 let (/str = pure) = @(import(/std/text)) in
 let ! text (view : Str) (expected : String) : Ret Unit =
   do copy <- ! str/to_string view;
@@ -171,7 +171,10 @@ let fix grow (s : String) (n : Int) : Ret Int =
   match n
   | 0 => ! string/byte_length s
   | _ =>
-    do larger <- ! string/append s s;
+    do source <- ! bytes/from_string s;
+    do doubled <- ! bytes/append source source;
+    @[partial]
+    do +Some(larger) <- ! bytes/to_string doubled;
     do next <- ! int/sub n 1;
     ! grow larger next
   end

@@ -1,8 +1,8 @@
 -- The recursive closure is opened locally; its captured wide scalar remains live.
 param (/process; /args; builtin) : @(import("../../std/builtin.zy")) in
-let (/numeric; /text = _prim_text) = @(import("../../std/primitive/package.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
 let (/int) = numeric in
-let (/string) = _prim_text in
+let (/string) = @(import("../../std/text/branches.zy")) in
 begin
   def Chain : VType =
     data

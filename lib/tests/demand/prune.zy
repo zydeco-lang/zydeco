@@ -1,14 +1,15 @@
 param (/process; builtin) : @(import("../../std/builtin.zy")) in
-let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
 begin
   let int = numeric/int in
   let fix helper (x : Int) : Ret Int =
-    do one <- ret 1;
-    ! int/add x one
+    ! int/add x -1
   in
   let fix dead_plain (x : Int) : Ret Int = ! int/mul x 7 in
   let fix dead_loop (x : Int) : Ret Int = ! dead_loop x in
 
-  do z <- ! helper -1;
+  -- Keep the addition live through constant folding by consuming a host result.
+  do width <- ! text/string/byte_length "x";
+  do z <- ! helper width;
   ! process/exit z
 end

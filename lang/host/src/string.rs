@@ -9,38 +9,9 @@ use crate::bytes::borrow_heap_bytes;
 #[cfg(target_pointer_width = "64")]
 use crate::bytes::{heap_bytes_words, write_heap_bytes};
 
-/// Number of Unicode scalar values in `string`.
-pub fn scalar_len(string: &str) -> usize {
-    string.chars().count()
-}
-
 /// UTF-8 byte length of `string`.
 pub const fn byte_len(string: &str) -> usize {
     string.len()
-}
-
-/// Scalar character at `index`, returning `None` when negative or out of bounds.
-pub fn scalar_at(string: &str, index: i64) -> Option<char> {
-    usize::try_from(index).ok().and_then(|index| string.chars().nth(index))
-}
-
-/// Byte offset splitting `string` at scalar position `index` (`0..=scalar_len(string)`).
-pub fn split_at_scalar_byte(string: &str, index: i64) -> Option<usize> {
-    let index = usize::try_from(index).ok()?;
-    match string.char_indices().nth(index) {
-        | Some((byte, _)) => Some(byte),
-        | None if index == string.chars().count() => Some(string.len()),
-        | None => None,
-    }
-}
-
-/// Byte ranges `(first_len, second_start, second_len)` for splitting `string` on the first
-/// occurrence of `separator`.
-pub fn split_once_byte_ranges(string: &str, separator: char) -> Option<(usize, usize, usize)> {
-    let (first, second) = string.split_once(separator)?;
-    let first_len = first.len();
-    let second_start = first_len + separator.len_utf8();
-    Some((first_len, second_start, second.len()))
 }
 
 /// Parse a signed base-10 integer within [`RuntimeWord::SIGNED_MIN`..=`RuntimeWord::SIGNED_MAX`].
@@ -87,23 +58,7 @@ mod tests {
 
     #[test]
     fn pure_string_helpers_handle_boundaries_and_utf8() {
-        assert_eq!(scalar_len("héllo"), 5);
         assert_eq!(byte_len("héllo"), 6);
-        assert_eq!(scalar_at("héllo", 1), Some('é'));
-        assert_eq!(scalar_at("héllo", -1), None);
-        assert_eq!(scalar_at("héllo", 5), None);
-
-        assert_eq!(split_at_scalar_byte("héllo", 0), Some(0));
-        assert_eq!(split_at_scalar_byte("héllo", 2), Some(3));
-        assert_eq!(split_at_scalar_byte("héllo", 5), Some(6));
-        assert_eq!(split_at_scalar_byte("héllo", 6), None);
-        assert_eq!(split_at_scalar_byte("héllo", -1), None);
-
-        let (first_len, second_start, second_len) = split_once_byte_ranges("α:β:γ", ':').unwrap();
-        assert_eq!(first_len, 2);
-        assert_eq!(second_start, 3);
-        assert_eq!(second_len, 5);
-        assert_eq!(split_once_byte_ranges("abc", ':'), None);
 
         assert_eq!(parse_signed_int("42"), Some(42));
         assert_eq!(parse_signed_int("-42"), Some(-42));
@@ -128,14 +83,11 @@ mod tests {
             assert_eq!(borrowed, text);
         }
 
-        let mut words = alloc::vec![0_usize; heap_bytes_words("alpha_omega_🦀".len())];
+        let text = "alpha_omega_🦀";
+        let mut words = alloc::vec![0_usize; heap_bytes_words(text.len())];
         unsafe {
-            crate::bytes::write_heap_bytes_concat(
-                words.as_mut_ptr().cast::<u8>(),
-                b"alpha_",
-                "omega_🦀".as_bytes(),
-            );
-            assert_eq!(borrow_heap_str(words.as_ptr() as Word), "alpha_omega_🦀");
+            write_heap_bytes(words.as_mut_ptr().cast(), text.as_bytes());
+            assert_eq!(borrow_heap_str(words.as_ptr() as Word), text);
         }
     }
 }

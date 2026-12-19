@@ -2,14 +2,16 @@
 -- backends: all
 @[package(test(of(/std)))]
 param (/process; /memory; /scalar; builtin) : @(import(/std/builtin)) in
-let (/byte_array; /string; /option) = builtin |> (@(import(/std))) in
-let (/numeric; /text; /byte_array = raw) = @(import(/std/primitive/ops)) in
+let (/byte_array; /string; /option; /bool) = builtin |> (@(import(/std))) in
+let (/numeric; /byte_array = raw) = @(import(/std/primitive/ops)) in
 let fail = { ! process/exit 1 } in
 let fault = { fn (_ : Int) => ! fail } in
 let ! expect (array : ByteArray) (expected : String) (next : Thk OS) : OS =
   do result <- ! byte_array/to_string array;
   ! option/fold String OS result fail {
-    fn actual => ! text/string/eq OS actual expected next fail
+    fn actual =>
+      do same <- ! string/eq actual expected;
+      ! bool/if OS same next fail
   }
 in
 let ! round_trip (source : String) (next : Thk OS) : OS =

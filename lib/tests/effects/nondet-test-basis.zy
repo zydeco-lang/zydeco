@@ -1,15 +1,16 @@
 -- Shared observations for the search regressions.
 let (/List; /list) = @(import("../../std/data/package.zy")) in
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
-let string = text/string in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let (/string) = @(import("../../std/text/branches.zy")) in
+param val append : Thk (String -> String -> Ret String) in
 begin
   def ! render (values : List Int) : Ret String =
     ! list/fold Int (Ret String) values { ret "" } {
       fn value rest =>
         do head <- ! numeric/int/to_string value;
         do tail <- ! rest;
-        do separated <- ! string/append "," tail;
-        ! string/append head separated
+        do separated <- ! append "," tail;
+        ! append head separated
     }
   that
   def ! check (observation : Thk (Ret String)) (expected : String) (expected_trace : Int)

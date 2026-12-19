@@ -3,10 +3,10 @@ let nondet = @(import("../../std/effect/nondet.zy")) in
 param (/OS = _; builtin) : @(import(
   "../../std/builtin.zy"
 )) in
-let (/numeric; /text = _prim_text) = @(import("../../std/primitive/package.zy")) in
-let (/string) = _prim_text in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let (/string) = builtin |> (@(import("../../std/text/operations.zy"))) in
 let (/with_trace) = builtin |> (@(import("effect-test-basis.zy"))) in
-let (/render; /check) = @(import("nondet-test-basis.zy")) in
+let (/render; /check) = string/append |> (@(import("nondet-test-basis.zy"))) in
 let (N, n) = nondet/instance in
 let collect : Thk (Thk (N Int) -> Ret String) = {
   fn m =>

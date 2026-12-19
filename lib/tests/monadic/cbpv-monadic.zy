@@ -1,13 +1,12 @@
 param (/stdio; /process; builtin) : @(import("../../std/builtin.zy")) in
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let (/char; /string) = builtin |> (@(import("../../std/text/operations.zy"))) in
 begin
   let U = Thk that
   let F = Ret that
   let monadic_basis = @(import("../../std/effect/monad.zy")) that
 
   let int = numeric/int that
-  let char = text/char that
-  let string = text/string that
   let (/Monad; /Algebra) = monadic_basis in
   begin
     let Ret = F that

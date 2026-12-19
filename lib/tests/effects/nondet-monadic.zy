@@ -4,12 +4,12 @@ let (/INonDet; nondet) = @(import("../../std/effect/nondet.zy")) in
 param (/OS = _; builtin) : @(import(
   "../../std/builtin.zy"
 )) in
-let (/numeric; /text = _prim_text) = @(import("../../std/primitive/package.zy")) in
-let (/string) = _prim_text in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let (/string) = builtin |> (@(import("../../std/text/operations.zy"))) in
 let (/Monad; /Algebra; /WithMonad) = @(import("../../std/effect/monad.zy")) in
 let (/Top) = @(import("../../std/effect/monad.zy")) in
 let (/Monoid; writer) = @(import("../../std/effect/writer.zy")) in
-let (/check) = @(import("nondet-test-basis.zy")) in
+let (/check) = string/append |> (@(import("nondet-test-basis.zy"))) in
 let (/with_trace) = builtin |> (@(import("effect-test-basis.zy"))) in
 let (/instance = ret_instance) = @(import("../../std/effect/ret.zy")) in
 let (N, n) = nondet/instance in

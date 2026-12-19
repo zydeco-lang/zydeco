@@ -183,7 +183,10 @@ let fix grow (s : String) (n : Int) : Ret Int =
   match n
   | 0 => ! string/byte_length s
   | _ =>
-    do larger <- ! string/append s s;
+    do source <- ! bytes/from_string s;
+    do doubled <- ! bytes/append source source;
+    @[partial]
+    do +Some(larger) <- ! bytes/to_string doubled;
     do next <- ! int/sub n 1;
     ! grow larger next
   end

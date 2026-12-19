@@ -1,6 +1,6 @@
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
 let (/int) = numeric in
-let (/string) = text in
+let (/string) = @(import("../../std/text/branches.zy")) in
 param (/args; /process; builtin) : @(import("../../std/builtin.zy")) in
 begin
   let make_arguments = @(import("../../std/system/arguments.zy")) in

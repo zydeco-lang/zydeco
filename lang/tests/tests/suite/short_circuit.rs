@@ -103,8 +103,21 @@ impl Fixture {
         assert_eq!(labels.len(), 1, "M5 must be the body of one procedure label");
         let p5 = labels[0].label;
         assert_eq!(facts.jumps.iter().filter(|jump| jump.label == p5).count(), 2);
-        assert_eq!(facts.boolean_cases.len(), 2, "only M1 and M2 need Boolean dispatch");
-        for branch in facts.boolean_cases {
+        // Only M1 and M2 enclose M4 in their true arms. Parsing the arguments also tests
+        // Booleans (for example, the sign of a decimal number).
+        let dispatches = facts
+            .cases
+            .iter()
+            .filter(|branch| {
+                branch.arms.iter().any(|arm| {
+                    matches!(&arena.vpats[&arm.binder], ValuePattern::Ctor(Ctor(ctor, _))
+                        if ctor.name.as_str() == "+True")
+                        && Facts::collect(arena, arm.tail).true_bodies == 1
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(dispatches.len(), 2, "M1 and M2 must both guard M4");
+        for branch in dispatches {
             let tail = branch
                 .arms
                 .iter()
@@ -135,7 +148,7 @@ struct Facts {
     false_bodies: usize,
     labels: Vec<LetLabel>,
     jumps: Vec<JumpLabel>,
-    boolean_cases: Vec<SCoprodMatch>,
+    cases: Vec<SCoprodMatch>,
 }
 
 impl Facts {
@@ -163,9 +176,8 @@ impl Visitor<SpsLow> for Facts {
             | Node::Computation(_, Computation::Ext(CompuExt::JumpLabel(jump))) => {
                 self.jumps.push(jump.clone())
             }
-            // read_bool's rejection is an empty case; its integer tests are Compare nodes.
-            | Node::Computation(_, Computation::CoprodMatch(branch)) if !branch.arms.is_empty() => {
-                self.boolean_cases.push(branch.clone())
+            | Node::Computation(_, Computation::CoprodMatch(branch)) => {
+                self.cases.push(branch.clone())
             }
             | _ => {}
         }

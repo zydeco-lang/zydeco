@@ -5,6 +5,7 @@ let (/numeric) = @(import("../primitive/package.zy")) in
 let ascii = @(import("../data/byte-ascii.zy")) in
 let checked = @(import("../memory/dynamic-size.zy")) in
 let measure = @(import("concat-size.zy")) in
+let encode = @(import("encode.zy")) in
 let replace_ops = @(import("replace.zy")) in
 let int = numeric/int in
 begin
@@ -64,12 +65,15 @@ begin
   in
   let MapByte = Thk (UInt8 -> Ret UInt8) in
   let unchanged : MapByte = { fn byte => ret byte } in
+  let ! store (base : Addr) (index : Int) (value : UInt8) : Ret Int =
+    do target <- ! unsafe/offset base index;
+    ! unsafe/store_u8 (Ret Int) target value { ! int/add index 1 }
+  in
   let ! write (base : Addr) (start : Int) (view : ByteSlice) (convert : MapByte) : Ret Int =
     ! byte_slice/fold_left Int view start {
       fn index byte =>
         do value <- ! convert byte;
-        do target <- ! unsafe/offset base index;
-        ! unsafe/store_u8 (Ret Int) target value { ! int/add index 1 }
+        ! store base index value
     }
   in
   let ! copy (A : VType) (R : CType) (allocator : Alloc) (output : Output A)
@@ -148,6 +152,54 @@ begin
     do bytes <- ! str/as_byte_slice view;
     ! write base start bytes unchanged
   in
+  let ! try_append (R : CType) (allocator : Alloc) (left : String) (right : String)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (String -> R))
+  : R =
+      do a <- ! string/byte_length left;
+      do b <- ! string/byte_length right;
+      do total <- ! checked/add a b;
+      match total
+      | +Left(_) => ! no +Overflow()
+      | +Right(size) =>
+        ! build String R allocator text_output size {
+          fn base =>
+            do first <- ! string/as_str left;
+            do second <- ! string/as_str right;
+            do next <- ! write_text base 0 first;
+            ! write_text base next second
+        } no cleanup yes
+      end
+  in
+  let ! append (left : String) (right : String) : Ret String =
+    ! require String { ! try_append (Result String) heap left right }
+  in
+  let ! try_from_chars (R : CType) (allocator : Alloc) (chars : List Char)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (String -> R))
+  : R =
+      let fix sum (rest : List Char) (total : Int) : R =
+        match rest
+        | +Nil() =>
+          ! build String R allocator text_output total {
+            fn base =>
+              ! list/fold_left Char Int chars 0 {
+                fn index ch => ! encode/write ch index { ! store base }
+              }
+          } no cleanup yes
+        | +Cons(ch, tail) =>
+          do count <- ! encode/size ch;
+          do next <- ! checked/add total count;
+          match next
+          | +Left(_) => ! no +Overflow()
+          | +Right(size) => ! sum tail size
+          end
+        end
+      in
+      ! sum chars 0
+  in
+  let ! from_chars (chars : List Char) : Ret String =
+    ! require String { ! try_from_chars (Result String) heap chars }
+  in
+  let ! render (ch : Char) : Ret String = ! from_chars +Cons(ch, +Nil()) in
   let ! try_to_string (R : CType) (allocator : Alloc) (view : Str)
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (String -> R))
   : R =
@@ -258,6 +310,7 @@ begin
     ! require String { ! try_join (Result String) heap separator views }
   in
   (
+    #whole = (= append, = try_append, = from_chars, = try_from_chars, #to_string = render),
     #str = (texts, = to_string, = try_to_string, = concat, = try_concat, = join, = try_join,
       = replace, = try_replace, = replacen, = try_replacen),
     #byte_slice = (

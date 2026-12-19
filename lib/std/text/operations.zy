@@ -1,0 +1,85 @@
+-- Whole-string producers publish through the same private scratch protocol as Str.
+let (/List; /list) = @(import("../data/package.zy")) in
+let (/Str; /str; /string = pure) = @(import("package.zy")) in
+let (/numeric) = @(import("../primitive/package.zy")) in
+let (/char; /string; /offset) = @(import("branches.zy")) in
+let int = numeric/int in
+begin
+  param val (/Addr; /memory_ops) : @(import("../builtin.zy")) in
+  let provider : @(import("../builtin/memory.zy")) = (= Addr, memory_ops) in
+  let materialize = provider |> (@(import("materialize.zy"))) in
+  let whole = materialize/whole in
+  let ! pair (R : CType) (left : Str) (right : Str) (yes : Thk (String -> String -> R)) : R =
+    do a <- ! materialize/str/to_string left;
+    do b <- ! materialize/str/to_string right;
+    ! yes a b
+  in
+  let ! split_at (R : CType) (source : String) (ordinal : Int) (no : Thk R)
+    (yes : Thk (String -> String -> R))
+  : R =
+      do view <- ! pure/as_str source;
+      ! offset R view ordinal no {
+        fn at =>
+          @[partial]
+          do +Some(left, right) <- ! str/split_at view at;
+          ! pair R left right yes
+      }
+  in
+  -- Advance shared suffixes. On a match only the two selected ranges are copied.
+  let ! split_once (R : CType) (source : String) (delimiter : Char) (no : Thk R)
+    (yes : Thk (String -> String -> R))
+  : R =
+      do view <- ! pure/as_str source;
+      do size <- ! str/byte_length view;
+      do want <- ! char/codepoint delimiter;
+      let fix seek (rest : Str) : R =
+        do item <- ! str/uncons rest;
+        match item
+        | +None() => ! no
+        | +Some(ch, tail) =>
+          do code <- ! char/codepoint ch;
+          ! int/eq R code want {
+            do remaining <- ! str/byte_length rest;
+            do end_offset <- ! int/sub size remaining;
+            @[partial]
+            do +Some(left) <- ! str/get view 0 end_offset;
+            ! pair R left tail yes
+          } { ! seek tail }
+        end
+      in
+      ! seek view
+  in
+  let ! uncons (source : String) : Ret (Option (Char * String)) =
+    do view <- ! pure/as_str source;
+    do item <- ! str/uncons view;
+    match item
+    | +None() => ret +None()
+    | +Some(ch, tail) =>
+      do rest <- ! materialize/str/to_string tail;
+      ret +Some(ch, rest)
+    end
+  in
+  let ! concat (values : List String) : Ret String =
+    do views <- ! list/fold_left String (List Str) values +Nil() {
+      fn acc value =>
+        do view <- ! pure/as_str value;
+        ret +Cons(view, acc)
+    };
+    do ordered <- ! list/reverse Str views;
+    ! materialize/str/concat ordered
+  in
+  let Pair = Option (String * String) in
+  let missing : Thk (Ret Pair) = { ret +None() } in
+  let found : Thk (String -> String -> Ret Pair) = { fn left right => ret +Some(left, right) } in
+  let ! at (source : String) (index : Int) : Ret Pair = ! split_at (Ret Pair) source index missing
+    found in
+  let ! once (source : String) (ch : Char) : Ret Pair = ! split_once (Ret Pair) source ch missing
+    found in
+  (
+    #char = (char, #to_string = whole/to_string),
+    #string = (string, #append = whole/append, = split_at, = split_once),
+    #construct = (#append = whole/append, = concat, #split_at = at, #split_once = once,
+      = uncons, #from_chars = whole/from_chars),
+    = materialize
+  )
+end

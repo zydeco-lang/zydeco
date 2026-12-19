@@ -1,0 +1,46 @@
+-- Char already excludes surrogates and out-of-range code points.
+let (/numeric; /text) = @(import("../primitive/package.zy")) in
+let (/uint8) = @(import("../numeric/package.zy")) in
+let int = numeric/int in
+let ! width (code : Int) : Ret Int =
+  ! int/lt (Ret Int) code 128 { ret 1 } {
+    ! int/lt (Ret Int) code 2048 { ret 2 } {
+      ! int/lt (Ret Int) code 65536 { ret 3 } { ret 4 }
+    }
+  }
+in
+let ! size (ch : Char) : Ret Int =
+  do code <- ! text/char/codepoint ch;
+  ! width code
+in
+-- Emit the high group first so the initialized prefix always grows in order.
+let ! write (ch : Char) (start : Int) (store : Thk (Int -> UInt8 -> Ret Int)) : Ret Int =
+  do code <- ! text/char/codepoint ch;
+  do count <- ! width code;
+  do prefix <-
+    match count
+    | 1 => ret 0
+    | 2 => ret 192
+    | 3 => ret 224
+    | _ => ret 240
+    end;
+  let ! put (index : Int) (tag : Int) (bits : Int) : Ret Int =
+    do value <- ! int/add tag bits;
+    @[partial]
+    do +Some(byte) <- ! uint8/from_int value;
+    ! store index byte
+  in
+  let fix emit (value : Int) (remaining : Int) : Ret Int =
+    match remaining
+    | 1 => ! put start prefix value
+    | _ =>
+      do upper <- ! int/div value 64;
+      do lower <- ! int/mod value 64;
+      do rest <- ! int/sub remaining 1;
+      do index <- ! emit upper rest;
+      ! put index 128 lower
+    end
+  in
+  ! emit code count
+in
+(= size, = write)

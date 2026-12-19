@@ -36,11 +36,12 @@ fn avl_wasm_counts_only_eliminated_captures() {
         let (object, plan) = backend.emit_wasm_sps_with_unboxing().unwrap();
         objects.push(object);
         let counts = ZydecoToolchain::count_sps_low(&backend.sps_low, &plan);
-        // The seven saved environments can expand. The two Node payloads remain ordinary tuples.
-        let expected = if policy == RepresentationStrategy::Boxed { 0 } else { 7 };
+        // The argument parser and AVL code together have 13 expandable saved environments.
+        // Wasm keeps four ordinary products, including the two Node payloads.
+        let expected = if policy == RepresentationStrategy::Boxed { 0 } else { 13 };
         assert_eq!(counts.eliminated_cells, Some(expected), "{policy}: {counts:?}");
-        assert_eq!(counts.product_cells, 9 - expected, "{policy}");
-        assert_eq!((counts.closure_packages, counts.continuation_packages), (6, 13));
+        assert_eq!(counts.product_cells, 17 - expected, "{policy}");
+        assert_eq!((counts.closure_packages, counts.continuation_packages), (6, 20));
         assert_eq!(counts.unboxed_vars, Some(0));
     }
     assert!(objects[0] != objects[1]);
@@ -59,13 +60,13 @@ fn avl_native_counts_follow_the_emitted_plan() {
         assert!(!artifact.object.is_empty());
         let counts = ZydecoToolchain::count_sps_low(&backend.sps_low, &plan);
         let (products, eliminated) =
-            if policy == RepresentationStrategy::Boxed { (9, 0) } else { (0, 9) };
+            if policy == RepresentationStrategy::Boxed { (17, 0) } else { (2, 15) };
         assert_eq!(counts.product_cells, products, "{policy}");
         assert_eq!(counts.eliminated_cells, Some(eliminated), "{policy}");
         assert_eq!(counts.unboxed_vars, Some(0));
         assert_eq!(
             (counts.compus, counts.closure_packages, counts.continuation_packages),
-            (200, 6, 13)
+            (370, 6, 20)
         );
     }
 }

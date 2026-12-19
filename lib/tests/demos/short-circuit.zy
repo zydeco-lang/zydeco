@@ -2,8 +2,7 @@
 -- An argument is read and checked only when its test runs. In particular,
 -- `0 invalid` and `0` reach M5 without evaluating the second test.
 param (/args; /stdio; /process; builtin) : @(import("../../std/builtin.zy")) in
-let (/text = _prim_text) = @(import("../../std/primitive/package.zy")) in
-let (/string) = _prim_text in
+let (/string) = @(import("../../std/text/branches.zy")) in
 begin
   let (/Bool) = @(import("../../std/data/bool.zy")) in
   let ! read_bool (index : Int) : Ret Bool =

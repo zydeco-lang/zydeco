@@ -1,10 +1,10 @@
 param (/Addr; /OS; /memory; /scalar; /args; /stdio; /process) : @(import(
   "../../../../lib/std/builtin.zy"
 )) in
-let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let (/numeric) = @(import("../../../../lib/std/primitive/package.zy")) in
 let int = numeric/int in
 let int64 = numeric/int64 in
-let string = text/string in
+let (/string) = @(import("../../../../lib/std/text/branches.zy")) in
 begin
   let fail = { fn (_ : Int) => ! process/exit 41 } that
   def fix run_iters (rem : Int) (slot0 : Addr) (slot1 : Addr) (done : Thk OS) : OS =

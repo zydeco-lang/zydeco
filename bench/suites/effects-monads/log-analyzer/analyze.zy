@@ -1,8 +1,9 @@
-let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let (/numeric) = @(import("../../../../lib/std/primitive/package.zy")) in
 let int = numeric/int in
-let string = text/string in
 begin
   param val decoded : Int that
+  param val (/Addr; builtin) : @(import("../../../../lib/std/builtin.zy")) that
+  let (/string) = builtin |> (@(import("../../../../lib/std/text/operations.zy"))) that
   def fix zeros (width : Int) (prefix : String) : Ret String =
     ! int/gt (Ret String) width 2 {
       do rest <- ! int/sub width 1;

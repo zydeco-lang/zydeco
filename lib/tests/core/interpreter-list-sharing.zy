@@ -1,9 +1,9 @@
 -- Reproducer for https://github.com/zydeco-lang/zydeco/issues/71.
 -- Building and walking this list used to deep-copy the remaining spine at every step.
 param (/args; /stdio; /process) : @(import("../../std/builtin.zy")) in
-let (/numeric = _prim_numeric; /text = _prim_text) = @(import("../../std/primitive/package.zy")) in
-let (/int) = _prim_numeric in
-let (/string) = _prim_text in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let (/int) = numeric in
+let (/string) = @(import("../../std/text/branches.zy")) in
 begin
   def List : VType =
     data

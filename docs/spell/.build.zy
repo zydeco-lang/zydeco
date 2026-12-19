@@ -1,206 +1,61 @@
-begin
-  param (
-    /CType;
-    /Thk;
-    /Ret;
-    /Unit;
-    /OS;
-    /stdio;
-    /process;
-    /string;
-    /String;
-    /Int;
-    /numeric
-  ) : @(import("../../lib/std/builtin.zy")) that
-  let int = numeric/int that
-  def Bool =
-    data
-    | +True : Unit
-    | +False : Unit
+param (/stdio; /process; builtin) : @(import("../../lib/std/builtin.zy")) in
+let (/Bool; /bool; /Str; /string; /str) = builtin |> (
+  @(import("../../lib/std/std.zy"))
+) in
+do newline <- ! string/as_str "\n";
+do marker <- ! string/as_str "-- ";
+do bare <- ! string/as_str "--";
+-- Keep the unprocessed suffix shared. Only the line passed to stdio needs a flat string.
+let fix loop (remaining : Str) (in_code : Bool) : OS =
+  do item <- ! str/split_once remaining newline;
+  match item
+  | +None() =>
+    match in_code
+    | +True() => ! stdio/write "\n```\n" { ! process/exit 0 }
+    | +False() => ! process/exit 0
     end
-  that
-  def branch : Thk (
-    forall (B : CType) . Bool -> Thk B -> Thk B -> B
-  ) = {
-    fn B condition when_true when_false =>
-      match condition
-      | +True() => ! when_true
-      | +False() => ! when_false
+  | +Some(line, rest) =>
+    do comment <- ! str/strip_prefix line marker;
+    do (content, prose) <-
+      match comment
+      | +Some(body) => ret (body, bool/true)
+      | +None() =>
+        do blank <- ! str/eq line bare;
+        match blank
+        | +True() =>
+          do empty <- ! string/as_str "";
+          ret (empty, bool/true)
+        | +False() => ret (line, bool/false)
+        end
+      end;
+    do empty <- ! str/is_empty content;
+    match empty
+    | +True() =>
+      match in_code
+      | +True() => ! stdio/write "\n" { ! loop rest in_code }
+      | +False() => ! stdio/write "\n\n" { ! loop rest in_code }
       end
-  } that
-  def int_equal : Thk (
-    Int -> Int -> Ret Bool
-  ) = {
-    fn left right =>
-      ! int/eq
-        (Ret Bool)
-        left
-        right
-        { ret +True() }
-        { ret +False() }
-  } that
-  def int_less : Thk (
-    Int -> Int -> Ret Bool
-  ) = {
-    fn left right =>
-      ! int/lt
-        (Ret Bool)
-        left
-        right
-        { ret +True() }
-        { ret +False() }
-  } that
-  def string_equal : Thk (
-    String -> String -> Ret Bool
-  ) = {
-    fn left right =>
-      ! string/eq
-        (Ret Bool)
-        left
-        right
-        { ret +True() }
-        { ret +False() }
-  } that
-
-  -- Return the line without a leading comment marker and whether one existed.
-  def classify_line : Thk (
-       String
-    -> Ret (String * Bool)
-  ) = {
-    fn line =>
-      do length <- ! string/length line;
-      do too_short <- ! int_less length 3;
-      ! branch
-        (Ret (String * Bool))
-        too_short
-        {
-          do bare_comment <- ! string_equal line "--";
-          ! branch
-            (Ret (String * Bool))
-            bare_comment
-            { ret ("", +True()) }
-            { ret (line, +False()) }
-        }
-        {
-          ! string/split_at
-            (Ret (String * Bool))
-            line
-            3
-            { ret (line, +False()) }
-            {
-              fn prefix remainder =>
-                do is_comment <- ! string_equal prefix "-- ";
-                ! branch
-                  (Ret (String * Bool))
-                  is_comment
-                  { ret (remainder, +True()) }
-                  { ret (line, +False()) }
-            }
-        }
-  } that
-  def string_empty : Thk (
-    String -> Ret Bool
-  ) = {
-    fn text =>
-      do length <- ! string/length text;
-      ! int_equal length 0
-  } that
-
-  def loop : Thk (
-       String
-    -> Bool
-    -> OS
-  ) = {
-    fix (
-      loop : Thk (
-           String
-        -> Bool
-        -> OS
-      )
-    )
-    =>
-      fn remaining in_code =>
-        ! string/split_once
-          OS
-          remaining
-          '\n'
-          {
-            match in_code
-            | +True() => ! stdio/write "\n```\n" {
-              ! process/exit 0
-            }
-            | +False() => ! process/exit 0
-            end
-          }
-          {
-            fn line rest =>
-              do classified <- ! classify_line line;
-              match classified
-              | (content, comment) =>
-                do empty <- ! string_empty content;
-                match in_code
-                | +False() => ! branch
-                  OS
-                  empty
-                  {
-                    ! stdio/write "\n\n" {
-                      ! loop rest in_code
-                    }
-                  }
-                  {
-                    ! branch
-                      OS
-                      comment
-                      {
-                        ! stdio/write content {
-                          ! stdio/write " " {
-                            ! loop rest in_code
-                          }
-                        }
-                      }
-                      {
-                        ! stdio/write "\n```zydeco\n" {
-                          ! stdio/write content {
-                            ! loop rest +True()
-                          }
-                        }
-                      }
-                  }
-                | +True() => ! branch
-                  OS
-                  empty
-                  {
-                    ! stdio/write "\n" {
-                      ! loop rest in_code
-                    }
-                  }
-                  {
-                    ! branch
-                      OS
-                      comment
-                      {
-                        ! stdio/write "\n```\n\n" {
-                          ! stdio/write content {
-                            ! stdio/write " " {
-                              ! loop rest +False()
-                            }
-                          }
-                        }
-                      }
-                      {
-                        ! stdio/write "\n" {
-                          ! stdio/write content {
-                            ! loop rest in_code
-                          }
-                        }
-                      }
-                  }
-                end
-              end
-          }
-  } that
-
-  ! stdio/read_all {
-    fn file => ! loop file +False()
-  }
-end
+    | +False() =>
+      do text <- ! str/to_string content;
+      match prose
+      | +True() =>
+        let ! write = ! stdio/write text { ! stdio/write " " { ! loop rest +False() } } in
+        match in_code
+        | +True() => ! stdio/write "\n```\n\n" write
+        | +False() => ! write
+        end
+      | +False() =>
+        let ! write = ! stdio/write text { ! loop rest +True() } in
+        match in_code
+        | +True() => ! stdio/write "\n" write
+        | +False() => ! stdio/write "\n```zydeco\n" write
+        end
+      end
+    end
+  end
+in
+! stdio/read_all {
+  fn file =>
+    do view <- ! string/as_str file;
+    ! loop view +False()
+}

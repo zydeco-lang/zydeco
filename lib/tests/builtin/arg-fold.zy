@@ -1,14 +1,11 @@
 -- stage: run
 -- backends: interpreter, exe
 -- args: ["alpha", "beta"]
-let (/text) = @(import("../../std/primitive/package.zy")) in
-param (/process; /args) : @(import(
-  "../../std/builtin.zy"
-)) in
+param (/process; /args; builtin) : @(import("../../std/builtin.zy")) in
 begin
   let make_arguments = @(import("../../std/system/arguments.zy")) in
   let arguments = args |> make_arguments in
-  let string = text/string that
+  let (/string) = builtin |> (@(import("../../std/text/operations.zy"))) in
   do joined <- ! arguments/fold
     (Ret String)
     { ret "" }

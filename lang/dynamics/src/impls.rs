@@ -67,102 +67,12 @@ pub fn float_to_string(float_type: FloatType, args: Vec<ZValue>) -> Result<HostA
 }
 
 // /* Strings */
-/// Return the number of Unicode scalar values in a string.
-pub fn str_scalar_length(args: Vec<ZValue>) -> Result<HostAction, i32> {
-    match args.as_slice() {
-        | [ZValue::Literal(Literal::String(a))] => {
-            ret(Literal::Integer((a.scalar_len() as i64).into()).into())
-        }
-        | _ => unreachable!(""),
-    }
-}
-
 /// Return the number of bytes in a string's UTF-8 encoding.
 pub fn str_byte_length(args: Vec<ZValue>) -> Result<HostAction, i32> {
     match args.as_slice() {
         | [ZValue::Literal(Literal::String(string))] => {
             ret(Literal::Integer((string.byte_len() as i64).into()).into())
         }
-        | _ => unreachable!(""),
-    }
-}
-
-/// Concatenate two string literals.
-pub fn str_append(args: Vec<ZValue>) -> Result<HostAction, i32> {
-    match args.as_slice() {
-        | [ZValue::Literal(Literal::String(a)), ZValue::Literal(Literal::String(b))] => {
-            ret(Literal::String([a.as_str(), b.as_str()].concat().into()).into())
-        }
-        | _ => unreachable!(""),
-    }
-}
-
-struct OptionalPairBranch;
-
-impl OptionalPairBranch {
-    fn select(
-        pair: Option<(Utf8String, Utf8String)>, when_none: &ZValue, when_some: &ZValue,
-    ) -> Result<HostAction, i32> {
-        match pair {
-            | None => resume(when_none, []),
-            | Some((first, second)) => resume(
-                when_some,
-                vec![Literal::String(first).into(), Literal::String(second).into()],
-            ),
-        }
-    }
-}
-
-/// Split once and select a computation without constructing a
-/// library-defined optional pair.
-pub fn str_split_once_branch(args: Vec<ZValue>) -> Result<HostAction, i32> {
-    match args.as_slice() {
-        | [
-            ZValue::Literal(Literal::String(string)),
-            ZValue::Literal(Literal::Char(separator)),
-            when_none @ ZValue::Thunk(_),
-            when_some @ ZValue::Thunk(_),
-        ] => {
-            let pair = string
-                .as_str()
-                .split_once(*separator)
-                .map(|(first, second)| (first.into(), second.into()));
-            OptionalPairBranch::select(pair, when_none, when_some)
-        }
-        | _ => unreachable!(""),
-    }
-}
-
-/// Split at an index and select a computation without constructing a
-/// library-defined optional pair.
-pub fn str_split_at_branch(args: Vec<ZValue>) -> Result<HostAction, i32> {
-    match args.as_slice() {
-        | [
-            ZValue::Literal(Literal::String(string)),
-            ZValue::Literal(Literal::Integer(IntegerLiteral::Int(index))),
-            when_none @ ZValue::Thunk(_),
-            when_some @ ZValue::Thunk(_),
-        ] => {
-            let pair = host_str::split_at_scalar_byte(string.as_str(), *index).map(|split| {
-                let s = string.as_str();
-                (s[..split].into(), s[split..].into())
-            });
-            OptionalPairBranch::select(pair, when_none, when_some)
-        }
-        | _ => unreachable!(""),
-    }
-}
-
-/// Select a computation according to string equality without constructing a
-/// library-defined Boolean value.
-pub fn str_eq_branch(args: Vec<ZValue>) -> Result<HostAction, i32> {
-    match args.as_slice() {
-        | [
-            ZValue::Literal(Literal::String(a)),
-            ZValue::Literal(Literal::String(b)),
-            when_true @ ZValue::Thunk(_),
-            when_false @ ZValue::Thunk(_),
-        ] => Branch::select(a == b, when_true, when_false),
         | _ => unreachable!(""),
     }
 }
@@ -177,23 +87,6 @@ impl OptionalValueBranch {
             | None => resume(when_none, []),
             | Some(value) => resume(when_some, vec![value]),
         }
-    }
-}
-
-/// Safely index a string by Unicode scalar position and select a continuation.
-pub fn str_get_branch(args: Vec<ZValue>) -> Result<HostAction, i32> {
-    match args.as_slice() {
-        | [
-            ZValue::Literal(Literal::String(string)),
-            ZValue::Literal(Literal::Integer(IntegerLiteral::Int(index))),
-            when_none @ ZValue::Thunk(_),
-            when_some @ ZValue::Thunk(_),
-        ] => {
-            let character = host_str::scalar_at(string.as_str(), *index)
-                .map(|character| Literal::Char(character).into());
-            OptionalValueBranch::select(character, when_none, when_some)
-        }
-        | _ => unreachable!(""),
     }
 }
 
@@ -243,14 +136,6 @@ impl ByteArray {
     }
 }
 
-/// Convert a character literal to a single-character string.
-pub fn char_to_str(args: Vec<ZValue>) -> Result<HostAction, i32> {
-    match args.as_slice() {
-        | [ZValue::Literal(Literal::Char(a))] => ret(Literal::String((*a).into()).into()),
-        | _ => unreachable!(""),
-    }
-}
-
 /// Convert a character literal to its integer codepoint.
 pub fn char_codepoint(args: Vec<ZValue>) -> Result<HostAction, i32> {
     match args.as_slice() {
@@ -272,23 +157,6 @@ pub fn char_from_codepoint_branch(args: Vec<ZValue>) -> Result<HostAction, i32> 
             let character = host_str::char_from_codepoint(*codepoint)
                 .map(|character| Literal::Char(character).into());
             OptionalValueBranch::select(character, when_none, when_some)
-        }
-        | _ => unreachable!(""),
-    }
-}
-
-/// Parse a string as an integer and select a continuation without panicking.
-pub fn str_parse_int_branch(args: Vec<ZValue>) -> Result<HostAction, i32> {
-    match args.as_slice() {
-        | [
-            ZValue::Literal(Literal::String(string)),
-            when_none @ ZValue::Thunk(_),
-            when_some @ ZValue::Thunk(_),
-        ] => {
-            let integer = host_str::parse_signed_int(string.as_str())
-                .and_then(|integer| IntegerLiteral::new(integer.into()).with_type(IntegerType::Int))
-                .map(|integer| Literal::Integer(integer).into());
-            OptionalValueBranch::select(integer, when_none, when_some)
         }
         | _ => unreachable!(""),
     }

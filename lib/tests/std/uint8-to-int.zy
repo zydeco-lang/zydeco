@@ -6,6 +6,10 @@ let (/uint8) = @(import(/std/numeric)) in
 let (/numeric) = @(import(/std/primitive/ops)) in
 let fix check (byte : UInt8) (expected : Int) : OS =
   do actual <- ! uint8/to_int byte;
+  @[partial]
+  do +Some(narrowed) <- ! uint8/from_int expected;
+  @[partial]
+  do +True() <- ! uint8/eq narrowed byte;
   ! numeric/int/eq OS actual expected {
     ! numeric/int/eq OS expected 255 { ! process/exit 0 } {
       do next <- ! numeric/uint8/add byte 1;
@@ -14,4 +18,12 @@ let fix check (byte : UInt8) (expected : Int) : OS =
     }
   } { ! process/exit 1 }
 in
+@[partial]
+do +None() <- ! uint8/from_int -4611686018427387904;
+@[partial]
+do +None() <- ! uint8/from_int -1;
+@[partial]
+do +None() <- ! uint8/from_int 256;
+@[partial]
+do +None() <- ! uint8/from_int 4611686018427387903;
 ! check 0 0

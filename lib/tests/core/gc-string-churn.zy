@@ -1,10 +1,9 @@
 -- Churns dynamic managed strings across dozens of collections while keeping roots live.
 param (/process; builtin) : @(import("../../std/builtin.zy")) in
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
 begin
   let make_std = @(import("../../std/std.zy")) that
-  let (/bool; /int) = builtin |> make_std in
-  let string = text/string that
+  let (/bool; /int; /string) = builtin |> make_std in
   @[format(verbatim)]
   def fix churn (i : Int) (anchor : String) (checksum : Int) : Ret String =
     do zero? <- ! int/eq i 0;
@@ -22,32 +21,21 @@ begin
       {
         do rendered <- ! int/to_string i;
         do joined <- ! string/append rendered ":tail";
-        do ok? <- ! string/split_once
-          (Ret Int)
-          joined
-          ':'
-          { ret 0 }
-          {
-            fn prefix suffix =>
-              ! string/split_at
-                (Ret Int)
-                suffix
-                2
-                { ret 0 }
-                {
-                  fn left right =>
-                    do len <- ! string/length prefix;
-                    do left_len <- ! string/length left;
-                    ! numeric/int/gt
-                      (Ret Int)
-                      len
-                      0
-                      {
-                        ! numeric/int/eq (Ret Int) left_len 2 { ret 1 } { ret 0 }
-                      }
-                      { ret 0 }
-                }
-          };
+        do parts <- ! string/split_once joined ':';
+        do ok? <- match parts
+        | +None() => ret 0
+        | +Some(prefix, suffix) =>
+          do halves <- ! string/split_at suffix 2;
+          match halves
+          | +None() => ret 0
+          | +Some(left, right) =>
+            do len <- ! string/length prefix;
+            do left_len <- ! string/length left;
+            ! numeric/int/gt (Ret Int) len 0 {
+              ! numeric/int/eq (Ret Int) left_len 2 { ret 1 } { ret 0 }
+            } { ret 0 }
+          end
+        end;
         do checksum' <- ! int/add checksum ok?;
         do i' <- ! int/sub i 1;
         ! churn i' anchor checksum'
@@ -55,5 +43,6 @@ begin
   in
   do anchor <- ! string/append "anchor:" "live-root-42";
   do result <- ! churn 12000 anchor 0;
-  ! string/eq OS result "anchor:live-root-42" { ! process/exit 0 } { ! process/exit 1 }
+  do same <- ! string/eq result "anchor:live-root-42";
+  ! bool/if OS same { ! process/exit 0 } { ! process/exit 1 }
 end

@@ -39,21 +39,9 @@ pub const fn heap_bytes_words(byte_len: usize) -> usize {
 /// `payload` must be word-aligned, disjoint from `bytes`, and writable for
 /// `heap_bytes_words(bytes.len())` words.
 pub unsafe fn write_heap_bytes(payload: *mut u8, bytes: &[u8]) {
-    unsafe { write_heap_bytes_concat(payload, bytes, &[]) };
-}
-
-/// Copy two slices into one payload without an intermediate allocation.
-///
-/// # Safety
-/// `payload` must be word-aligned, disjoint from both slices, and writable for
-/// `heap_bytes_words(first.len() + second.len())` words.
-pub unsafe fn write_heap_bytes_concat(payload: *mut u8, first: &[u8], second: &[u8]) {
-    let length = first.len() + second.len();
     unsafe {
-        payload.cast::<u64>().write((length as u64).to_le());
-        let data = payload.add(WORD_BYTES);
-        ptr::copy_nonoverlapping(first.as_ptr(), data, first.len());
-        ptr::copy_nonoverlapping(second.as_ptr(), data.add(first.len()), second.len());
+        payload.cast::<u64>().write((bytes.len() as u64).to_le());
+        ptr::copy_nonoverlapping(bytes.as_ptr(), payload.add(WORD_BYTES), bytes.len());
     }
 }
 

@@ -55,9 +55,14 @@ def check_boundaries(reference, programs, scales):
         for width in ("8", "24", "792", "800"):
             for program in programs:
                 checked(program, [*args, width], expected)
-    for width in ("0", "-8", "7", "12", "808", "bad"):
+    # The decimal parser accepts a sign and leading zeros. A tagged Int must not wrap 2**63 + 8 to 8.
+    args = ["8", "50", "0"]
+    expected = subprocess.check_output([*reference, *args])
+    for program in [reference, *programs]:
+        checked(program, [*args, "+008"], expected)
+    for width in ("0", "-8", "7", "12", "808", "bad", "+", str(2**63 + 8)):
         for program in [reference, *programs]:
-            result = subprocess.run([*program, "8", "50", "0", width], capture_output=True)
+            result = subprocess.run([*program, *args, width], capture_output=True)
             if result.returncode != 2 or result.stdout:
                 raise ValueError(f"Expected exit 2 and empty stdout for invalid width: {result}")
 

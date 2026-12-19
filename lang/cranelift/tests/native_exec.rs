@@ -226,10 +226,12 @@ do zero64 <- ! numeric/int64/from_int 0;
 fn cheney_gc_preserves_products_boxed_scalars_closures_and_strings() {
     let builtin = builtin_path();
     let primitive = primitive_path();
+    let operations = repo_root().join("lib/std/text/operations.zy");
     let source = format!(
         r#"
-let (/numeric; /text) = @(import({primitive:?})) in
-param (/OS; /Unit; /Int; /Int64; /Float64; /String; /Thk; /Ret; /process; /system) : @(import({builtin:?})) in
+let (/numeric) = @(import({primitive:?})) in
+param (/OS; /Unit; /Int; /Int64; /Float64; /String; /Thk; /Ret; /process; /system; builtin) : @(import({builtin:?})) in
+let text = builtin |> (@(import({operations:?}))) in
 do keep_i64 <- ! numeric/int64/from_int 1234567;
 let keep_f64 = (3.25 : Float64) in
 let make_fn = {{ fn (base : Int64) =>
@@ -648,7 +650,7 @@ fn raw_wide_scalar_loop_cocase_peeling_and_const_div_rem_survive_gc() {
     let primitive = primitive_path();
     let source = format!(
         r#"
-let (/numeric; /text) = @(import({primitive:?})) in
+let (/numeric) = @(import({primitive:?})) in
 param (/VType; /CType; /OS; /Ret; /Thk; /Int; /Int64; /Float64; /Unit; /process; /system) : @(import({builtin:?})) in
 begin
   def Stepper : CType =

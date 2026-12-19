@@ -505,22 +505,6 @@ impl BuiltinOperationAbi {
         Self::thunk(BuiltinComputationClassifier::ForallCType(Box::new(body)))
     }
 
-    fn optional_pair(
-        parameters: impl IntoIterator<Item = BuiltinValueAtom>,
-    ) -> BuiltinValueClassifier {
-        let result = BuiltinComputationClassifier::Bound(0);
-        let when_none = Self::thunk(result.clone());
-        let when_some = Self::thunk(Self::arrows(
-            [Self::atom(BuiltinValueAtom::String), Self::atom(BuiltinValueAtom::String)],
-            result.clone(),
-        ));
-        let body = Self::arrows(
-            parameters.into_iter().map(Self::atom).chain([when_none, when_some]),
-            result,
-        );
-        Self::thunk(BuiltinComputationClassifier::ForallCType(Box::new(body)))
-    }
-
     fn optional(
         parameters: impl IntoIterator<Item = BuiltinValueAtom>, result_atom: BuiltinValueAtom,
     ) -> BuiltinValueClassifier {
@@ -1053,18 +1037,10 @@ define_intrinsic_ops! {
     (Int64ToInt, "int64/to_int", "int64_to_int_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::Integer(IntegerType::Int64)], INT)),
     (UInt64FromUInt, "uint64/from_uint", "uint64_from_uint", 1, Returning, Some(SpareBox::Opaque), BuiltinOperationAbi::pure([Atom::Integer(IntegerType::UInt)], Atom::Integer(IntegerType::UInt64))),
     (UInt64ToUInt, "uint64/to_uint", "uint64_to_uint_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::Integer(IntegerType::UInt64)], Atom::Integer(IntegerType::UInt))),
-    (CharToString, "char/to_string", "char_to_str", 1, Returning, None, BuiltinOperationAbi::pure([Atom::Char], Atom::String)),
     (CharCodepoint, "char/codepoint", "char_codepoint", 1, Returning, None, BuiltinOperationAbi::pure([Atom::Char], INT)),
     (CharFromCodepoint, "char/from_codepoint", "char_from_codepoint_branch", 3, Control, None, BuiltinOperationAbi::optional([INT], Atom::Char)),
-    (StringLength, "string/length", "str_scalar_length", 1, Returning, None, BuiltinOperationAbi::pure([Atom::String], INT)),
     (StringByteLength, "string/byte_length", "str_byte_length", 1, Returning, None, BuiltinOperationAbi::pure([Atom::String], INT)),
     (StringAsByteArray, "string/as_byte_array", "str_as_byte_array", 1, Returning, None, BuiltinOperationAbi::pure([Atom::String], Atom::ByteArray)),
-    (StringAppend, "string/append", "str_append", 2, Returning, None, BuiltinOperationAbi::pure([Atom::String, Atom::String], Atom::String)),
-    (StringSplitOnce, "string/split_once", "str_split_once_branch", 4, Control, None, BuiltinOperationAbi::optional_pair([Atom::String, Atom::Char])),
-    (StringSplitAt, "string/split_at", "str_split_at_branch", 4, Control, None, BuiltinOperationAbi::optional_pair([Atom::String, INT])),
-    (StringEq, "string/eq", "str_eq_branch", 4, Control, None, BuiltinOperationAbi::branch([Atom::String, Atom::String])),
-    (StringGet, "string/get", "str_get_branch", 4, Control, None, BuiltinOperationAbi::optional([Atom::String, INT], Atom::Char)),
-    (StringParseInt, "string/parse_int", "str_parse_int_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::String], INT)),
     (ByteArrayLength, "byte_array/length", "byte_array_length", 1, Returning, None, BuiltinOperationAbi::pure([Atom::ByteArray], INT)),
     (ByteArrayGet, "byte_array/get", "byte_array_get_branch", 4, Control, None, BuiltinOperationAbi::optional([Atom::ByteArray, INT], Atom::Integer(IntegerType::UInt8))),
     (ByteArrayToString, "byte_array/to_string", "byte_array_to_string_branch", 3, Control, None, BuiltinOperationAbi::optional([Atom::ByteArray], Atom::String)),

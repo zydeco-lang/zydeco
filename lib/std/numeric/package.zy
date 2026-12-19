@@ -44,6 +44,42 @@ begin
     do upper <- ! int/mul high 16;
     ! int/add upper low
   in
+  -- Only split into nibbles after checking the entire signed input.
+  let ! uint8_from_int (value : Int) : Ret (Option UInt8) =
+    let R = Ret (Option UInt8) in
+    let reject : Thk R = { ret +None() } in
+    let ! digit (n : Int) : Ret UInt8 =
+      match n
+      | 0 => ret 0
+      | 1 => ret 1
+      | 2 => ret 2
+      | 3 => ret 3
+      | 4 => ret 4
+      | 5 => ret 5
+      | 6 => ret 6
+      | 7 => ret 7
+      | 8 => ret 8
+      | 9 => ret 9
+      | 10 => ret 10
+      | 11 => ret 11
+      | 12 => ret 12
+      | 13 => ret 13
+      | 14 => ret 14
+      | _ => ret 15
+      end
+    in
+    ! int/lt R value 0 reject {
+      ! int/gt R value 255 reject {
+        do hi <- ! int/div value 16;
+        do lo <- ! int/mod value 16;
+        do high <- ! digit hi;
+        do low <- ! digit lo;
+        do upper <- ! uint8/mul high 16;
+        do byte <- ! uint8/add upper low;
+        ret +Some(byte)
+      }
+    }
+  in
   let (/operations = int8_module; /dictionary = int8_dictionary) =
     (
       (
@@ -252,7 +288,7 @@ begin
     #int32 = int32_module,
     #int64 = (int64_module, #from_int = int64/from_int, #to_int = int64/to_int),
     #int = int_module,
-    #uint8 = (uint8_module, #to_int = uint8_to_int),
+    #uint8 = (uint8_module, #to_int = uint8_to_int, #from_int = uint8_from_int),
     #uint16 = uint16_module,
     #uint32 = uint32_module,
     #uint64 = (uint64_module, #from_uint = uint64/from_uint, #to_uint = uint64/to_uint),

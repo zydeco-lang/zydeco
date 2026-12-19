@@ -2,7 +2,7 @@
 -- backends: all
 @[package(test(of(/std)))]
 param (/process; builtin) : @(import(/std/builtin)) in
-let (/Str; /str; /string; /int; /List; /list) = builtin |> (@(import(/std))) in
+let (/Str; /str; /string; /bytes; /int; /List; /list) = builtin |> (@(import(/std))) in
 let (/str = pure_str) = @(import(/std/text)) in
 
 -- Check every field as well as the round trip. Returning the whole input always round-trips.
@@ -79,7 +79,10 @@ let fix grow (value : String) (rounds : Int) : Ret String =
   match rounds
   | 0 => ret value
   | _ =>
-    do larger <- ! string/append value value;
+    do source <- ! bytes/from_string value;
+    do doubled <- ! bytes/append source source;
+    @[partial]
+    do +Some(larger) <- ! bytes/to_string doubled;
     do rest <- ! int/sub rounds 1;
     ! grow larger rest
   end

@@ -326,35 +326,36 @@ fn continuation_preserves_capture_order_and_caller_suffix() {
     // The recursive return saves x and y above the caller waiting for answer.
     // Swapping the captures changes 543 to 453. The caller also controls the
     // division between the two writes, so a trap must suppress just the newline.
-    let fixture = Fixture::new(
+    let branches = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../lib/std/text/branches.zy");
+    let fixture = Fixture::new(&format!(
         r#"
 let fix combine (r : Int) (x : Int) (y : Int) (n : Int) : Ret Int =
-  ! numeric/int/eq (Ret Int) n 0 { ret r } {
+  ! numeric/int/eq (Ret Int) n 0 {{ ret r }} {{
     do prev <- ! numeric/int/sub n 1;
     do resumed <- ! combine r x y prev;
     do tens <- ! numeric/int/mul x 10;
     do hundreds <- ! numeric/int/mul y 100;
     do partial <- ! numeric/int/add resumed tens;
     ! numeric/int/add partial hundreds
-  }
+  }}
 in
-let parse_int = @(intrinsic(string/parse_int)) in
+let (/string) = @(import({branches:?})) in
 let ! read (i : Int) : Ret Int =
-  ! system/args/at (Ret Int) i { ret 0 } { fn arg =>
-    ! parse_int (Ret Int) arg { ret 0 } { fn value => ret value }
-  }
+  ! system/args/at (Ret Int) i {{ ret 0 }} {{ fn arg =>
+    ! string/parse_int (Ret Int) arg {{ ret 0 }} {{ fn value => ret value }}
+  }}
 in
 do r <- ! read 0;
 do x <- ! read 1;
 do y <- ! read 2;
 do caller <- ! read 3;
 do answer <- ! combine r x y 1;
-! system/stdio/write_int answer {
+! system/stdio/write_int answer {{
   do unused <- ! numeric/int/div answer caller;
-  ! system/stdio/write_line "" { ! process/exit caller }
-}
-"#,
-    );
+  ! system/stdio/write_line "" {{ ! process/exit caller }}
+}}
+"#
+    ));
     let references = [
         (["3", "4", "5", "19"], 19, "543\n", ""),
         (["3", "5", "4", "0"], 1, "453", "integer division by zero"),
@@ -1481,9 +1482,9 @@ fn multi_use_inlining_and_closed_localization_preserve_verification_across_fragm
         &repro2,
         format!(
             "param (/args; /process; /OS; /Ret; /Thk; /Int) : @(import(\"{}\")) in\n\
-             let (/numeric; /text) = @(import(\"{}\")) in\n\
+             let (/numeric) = @(import(\"{}\")) in\n\
+             let (/string) = @(import(\"{}\")) in\n\
              let int = numeric/int in\n\
-             let string = text/string in\n\
              begin\n\
                def Flag = data | +Yes : Int | +No : Unit end that\n\
                ! args/at OS 0 {{ ! process/exit 0 }} {{\n\
@@ -1518,6 +1519,7 @@ fn multi_use_inlining_and_closed_localization_preserve_verification_across_fragm
              end\n",
             builtin.display(),
             prim.display(),
+            workspace.join("lib/std/text/branches.zy").display(),
         ),
     )
     .unwrap();

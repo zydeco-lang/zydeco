@@ -2,9 +2,11 @@
 -- backends: all
 @[package(test(of(/std)))]
 param (/Addr; /memory_ops; /process; builtin) : @(import(/std/builtin)) in
-let (/List; /Str; /str; /string; /uint8; /byte_slice; /byte_array) = builtin |> (@(import(/std))) in
+let (/List; /Str; /str; /string; /bool; /uint8; /byte_slice; /byte_array) = builtin |> (
+  @(import(/std))
+) in
 let (/string = pure_string; /str = pure_str) = @(import(/std/text)) in
-let (/numeric; /text) = @(import(/std/primitive/ops)) in
+let (/numeric) = @(import(/std/primitive/ops)) in
 let (/memory; /scalar) = memory_ops in
 let Memory = @(import(/std/builtin/memory)) in
 let provider : Memory = (= Addr, memory_ops) in
@@ -66,7 +68,9 @@ let truncated : Memory = (
   = scalar,
   ()
 ) in
-let (/str = broken; /byte_slice = broken_slice) = truncated |> (
+let (/whole) = provider |> (@(import("../../std/text/materialize.zy"))) in
+do chars <- ! string/to_chars expected;
+let (/str = broken; /byte_slice = broken_slice; /whole = corrupt) = truncated |> (
   @(import("../../std/text/materialize.zy"))
 ) in
 do window <- ! str/as_byte_slice view;
@@ -148,7 +152,11 @@ do window <- ! str/as_byte_slice view;
       in
       let ! success =
         ! attempt (limited 7 normal) no cleanup {
-          fn result => ! released { ! text/string/eq OS result expected import_failure fail }
+          fn result =>
+            ! released {
+              do same <- ! string/eq result expected;
+              ! bool/if OS same import_failure fail
+            }
         }
       in
       let ! denied =
@@ -189,11 +197,20 @@ do window <- ! str/as_byte_slice view;
       fn snapshot =>
         @[partial]
         do +Some(value) <- ! byte_array/to_string snapshot;
-        ! released { ! text/string/eq OS value expected bad_free fail }
+        ! released {
+          do same <- ! string/eq value expected;
+          ! bool/if OS same bad_free fail
+        }
     } in
+    let ! appended = ! exercise
+      { fn alloc => ! whole/try_append OS alloc "é" "\0🙂" }
+      { fn alloc => ! corrupt/try_append OS alloc "é" "\0🙂" } copied in
+    let ! encoded = ! exercise
+      { fn alloc => ! whole/try_from_chars OS alloc chars }
+      { fn alloc => ! corrupt/try_from_chars OS alloc chars } appended in
     let ! decoded = ! exercise
       { fn alloc => ! byte_slice/try_to_string OS alloc window }
-      { fn alloc => ! broken_slice/try_to_string OS alloc window } copied in
+      { fn alloc => ! broken_slice/try_to_string OS alloc window } encoded in
     let ! replace_all = ! exercise
       { fn alloc => ! str/try_replace OS alloc empty empty view }
       { fn alloc => ! broken/try_replace OS alloc empty empty view } decoded in
@@ -225,7 +242,8 @@ do window <- ! str/as_byte_slice view;
       { fn alloc => ! str/try_to_string OS alloc view }
       { fn alloc => ! broken/try_to_string OS alloc view } many in
     let ! check_empty (done : Thk OS) (result : String) : OS =
-      ! text/string/eq OS result "" { ! event OS 0 0 done } fail
+      do same <- ! string/eq result "";
+      ! bool/if OS same { ! event OS 0 0 done } fail
     in
     let ! zero_width = ! str/try_join OS normal empty blanks no cleanup { ! check_empty single } in
     let ! one_empty = ! str/try_join OS normal view +Cons(empty, +Nil()) no cleanup {

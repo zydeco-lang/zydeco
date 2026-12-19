@@ -2,8 +2,8 @@
 -- backends: all
 @[package(test(of(/std)))]
 param (/Addr; /process; /memory_ops; builtin) : @(import(/std/builtin)) in
-let (/numeric; /text = _prim_text) = @(import(/std/primitive/ops)) in
-let (/string) = _prim_text in
+let (/numeric) = @(import(/std/primitive/ops)) in
+let (/string) = @(import("../../std/text/branches.zy")) in
 let memory_builtin : @(import(/std/builtin/memory)) = (= Addr, memory_ops) in
 let (/Bytes; /bytes) = memory_builtin |> (@(import("../../std/text/bytes.zy"))) in
 let (/Fault; native) = memory_builtin |> (@(import("../../std/memory/native.zy"))) in

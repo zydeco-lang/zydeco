@@ -1,8 +1,8 @@
 param (/process; builtin) : @(import("../../std/builtin.zy")) in
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
 begin
   let int = numeric/int that
-  let string = text/string that
+  let (/string) = builtin |> (@(import("../../std/text/operations.zy"))) in
   do unicode_length <- ! string/length "λx";
   do joined <- ! string/append "uniform " "terms";
   ! int/eq

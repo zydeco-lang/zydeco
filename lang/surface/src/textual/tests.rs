@@ -787,7 +787,18 @@ fn source_unit_decodes_typed_intrinsic_splices() {
             )),
         ),
         ("char/codepoint", IntrinsicRole::Operation(zydeco_syntax::IntrinsicOp::CharCodepoint)),
-        ("string/append", IntrinsicRole::Operation(zydeco_syntax::IntrinsicOp::StringAppend)),
+        (
+            "char/from_codepoint",
+            IntrinsicRole::Operation(zydeco_syntax::IntrinsicOp::CharFromCodepoint),
+        ),
+        (
+            "string/byte_length",
+            IntrinsicRole::Operation(zydeco_syntax::IntrinsicOp::StringByteLength),
+        ),
+        (
+            "string/as_byte_array",
+            IntrinsicRole::Operation(zydeco_syntax::IntrinsicOp::StringAsByteArray),
+        ),
         ("byte_array/get", IntrinsicRole::Operation(zydeco_syntax::IntrinsicOp::ByteArrayGet)),
     ]
     .into_iter()
@@ -834,6 +845,8 @@ fn source_unit_rejects_ambiguous_or_malformed_intrinsic_splices() {
         ("@(intrinsic(monad))", ExpectedIntrinsicError::UnknownRole),
         ("@[intrinsic(int_add)] _", ExpectedIntrinsicError::UnknownRole),
         ("@(intrinsic(int_add))", ExpectedIntrinsicError::UnknownRole),
+        ("@[intrinsic(string/append)] _", ExpectedIntrinsicError::UnknownRole),
+        ("@(intrinsic(char/to_string))", ExpectedIntrinsicError::UnknownRole),
         ("@[intrinsic(unit)] Unit", ExpectedIntrinsicError::PayloadNotHole),
     ];
 

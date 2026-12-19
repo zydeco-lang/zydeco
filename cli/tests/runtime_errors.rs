@@ -21,7 +21,7 @@ impl RuntimeFixture {
         std::fs::write(
             &source,
             format!(
-            "let (/numeric; /text) = @(import(\"{}\")) in let (/char; /string) = text in param (/Addr; /OS; /Ret; /Int8; /Int16; /Int32; /Int64; /Int; /UInt8; /UInt16; /UInt32; /UInt64; /UInt; /Float32; /Float64; /String; /memory_ops; /process; /system; builtin) : @(import(\"{}\")) in let memory_builtin : @(import(\"{}\")) = (= Addr, memory_ops) in let (/memory; /scalar) = memory_ops in {body}\n",
+            "let (/numeric) = @(import(\"{}\")) in param (/Addr; /OS; /Ret; /Int8; /Int16; /Int32; /Int64; /Int; /UInt8; /UInt16; /UInt32; /UInt64; /UInt; /Float32; /Float64; /String; /memory_ops; /process; /system; builtin) : @(import(\"{}\")) in let memory_builtin : @(import(\"{}\")) = (= Addr, memory_ops) in let (/memory; /scalar) = memory_ops in {body}\n",
                 self.workspace.join("lib/std/primitive/package.zy").display(),
                 self.workspace.join("lib/std/builtin.zy").display(),
                 self.workspace.join("lib/std/builtin/memory.zy").display(),
@@ -72,30 +72,83 @@ impl RuntimeFixture {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn string_construction_stops_on_allocation_failure() {
+    let fixture = RuntimeFixture::new();
+    let materialize = fixture.workspace.join("lib/std/text/materialize.zy");
+    let contract = fixture.workspace.join("lib/std/builtin/memory.zy");
+    let program = format!(
+        r#"
+let denied : @(import({contract:?})) = (
+  = Addr,
+  #memory = (
+    #null = memory/null,
+    #offset = memory/offset,
+    #allocate = {{ fn R _ _ fail _ => ! fail 1 }},
+    #free = memory/free,
+    #retain = memory/retain,
+    #copy = memory/copy,
+    #fill = memory/fill,
+    #load_addr = memory/load_addr,
+    #store_addr = memory/store_addr,
+    #from_string = memory/from_string,
+    #to_string = memory/to_string,
+    #to_byte_array = memory/to_byte_array
+  ),
+  = scalar,
+  ()
+) in
+let (/whole) = denied |> (@(import({materialize:?}))) in
+do empty <- ! whole/append "" "";
+do text <- ! whole/append empty "λ";
+! system/stdio/write_line text {{ ! process/exit 0 }}
+"#,
+    );
+    for backend in ["interpreter", "exe", "wasm-sps"] {
+        RuntimeFixture::assert_failure(
+            fixture.run(&program, backend),
+            "pattern match failed",
+            backend,
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn host_transfers_preserve_the_environment_arguments_and_caller() {
     let fixture = RuntimeFixture::new();
-    // Split delivers two distinct words, parsing delivers one on success and none on failure.
-    // Each selected closure needs a captured value, and the caller still needs its own bias.
-    let program = r#"
+    // The host supplies two words (address and count), then one (the decoded string),
+    // then none (missing argument). Each transfer must preserve captures and the caller.
+    let operations = fixture.workspace.join("lib/std/text/operations.zy");
+    let program = format!(
+        r#"
+let (/string) = builtin |> (@(import({operations:?}))) in
 do bias <- ! string/length "abc";
-do input <- ! string/append "12:" "34";
-do pair <- ! string/split_once (Ret Int) input ':' { ret -1 } {
-  fn left right =>
-    do first <- ! string/parse_int (Ret Int) left { ret -2 } {
-      fn x => ! numeric/int/add x bias
-    };
-    ! string/parse_int (Ret Int) right { ret -3 } {
-      fn y => ! string/parse_int (Ret Int) input {
-        do high <- ! numeric/int/mul first 100;
-        ! numeric/int/add high y
-      } { fn _ => ret -4 }
-    }
-};
+do joined <- ! string/append "12:" "34";
+let ! combine (input : String) : Ret Int =
+  ! string/split_once (Ret Int) input ':' {{ ret -1 }} {{
+    fn left right =>
+      do first <- ! string/parse_int (Ret Int) left {{ ret -2 }} {{
+        fn x => ! numeric/int/add x bias
+      }};
+      ! string/parse_int (Ret Int) right {{ ret -3 }} {{
+        fn y => ! string/parse_int (Ret Int) input {{
+          do high <- ! numeric/int/mul first 100;
+          ! numeric/int/add high y
+        }} {{ fn _ => ret -4 }}
+      }}
+  }}
+in
+do pair <- ! memory/from_string (Ret Int) joined {{ fn _ => ret -5 }} {{
+  fn address count => ! memory/to_string (Ret Int) address count {{ fn _ => ret -6 }} {{
+    fn input => ! system/args/at (Ret Int) -1 {{ ! combine input }} {{ fn _ => ret -7 }}
+  }}
+}};
 do answer <- ! numeric/int/sub pair bias;
-! system/stdio/write_int answer { ! process/exit 0 }
-"#;
+! system/stdio/write_int answer {{ ! process/exit 0 }}
+"#
+    );
     for backend in ["interpreter", "exe", "wasm-sps"] {
-        let output = fixture.run(program, backend);
+        let output = fixture.run(&program, backend);
         assert!(output.status.success(), "{backend}: {output:?}");
         assert_eq!(output.stdout, b"1531", "{backend}");
         assert!(output.stderr.is_empty(), "{backend}: {output:?}");
@@ -495,6 +548,7 @@ fn integer_parsing_and_byte_codecs_reject_out_of_range_values() {
     }
     let body = format!(
         r#"
+let text = @(import("{root}/lib/std/text/branches.zy")) in
 let (/Bytes; /bytes) = memory_builtin |> (@(import("{root}/lib/std/text/bytes.zy"))) in
 let codecs = memory_builtin |> (@(import("{root}/lib/std/numeric/codecs.zy"))) in
 do prefix <- ! bytes/from_string "1234567";

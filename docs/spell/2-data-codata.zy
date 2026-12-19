@@ -16,11 +16,12 @@ begin
     /stdio;
     /process;
     /String;
-    /Int
+    /Int;
+    builtin
   ) : @(import("../../lib/std/builtin.zy")) that
-  let (/numeric; /text) = @(import("../../lib/std/primitive/package.zy")) that
+  let (/numeric) = @(import("../../lib/std/primitive/package.zy")) that
+  let (/string) = builtin |> (@(import("../../lib/std/text/operations.zy"))) that
   let int = numeric/int that
-  let string = text/string that
   def Option (A : VType) =
     data
     | +None : Unit

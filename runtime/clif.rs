@@ -8,16 +8,11 @@ use std::{
 };
 use zydeco_abi::{HostIoErrorKind, RuntimeFailure};
 use zydeco_host::{
-    bytes::{
-        borrow_heap_bytes, byte_at, heap_bytes_words, write_heap_bytes, write_heap_bytes_concat,
-    },
+    bytes::{borrow_heap_bytes, byte_at, heap_bytes_words, write_heap_bytes},
     gc::{GenerationalHeap, OutOfMemory, RootRange, Roots},
     io::{HostIoError, HostIoRuntime, LineInput, ReaderHandle, WriterHandle},
     random::random_signed_int,
-    string::{
-        StaticHeapString, borrow_heap_str, char_from_codepoint, parse_signed_int,
-        split_at_scalar_byte, split_once_byte_ranges,
-    },
+    string::{StaticHeapString, borrow_heap_str, char_from_codepoint, parse_signed_int},
 };
 use zydeco_machine::{
     clif::ClifVmCtxHeader,
@@ -516,129 +511,10 @@ unsafe extern "C" fn zydeco_clif_str_as_byte_array(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_str_scalar_length(
-    _vmctx: *mut ClifVmCtxHeader, string: Word,
-) -> Word {
-    Immediate::expect_signed(unsafe { borrow_heap_str(string) }.chars().count() as i64)
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn zydeco_clif_str_byte_length(
     _vmctx: *mut ClifVmCtxHeader, string: Word,
 ) -> Word {
     Immediate::expect_signed(unsafe { borrow_heap_str(string) }.len() as i64)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_str_append(
-    vmctx: *mut ClifVmCtxHeader, mut first: Word, mut second: Word,
-) -> Word {
-    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    let total_len = unsafe { borrow_heap_str(first).len() + borrow_heap_str(second).len() };
-    let payload = unsafe {
-        instance
-            .allocate_opaque(heap_bytes_words(total_len), &mut [&raw mut first, &raw mut second])
-    };
-    let first_bytes = unsafe { borrow_heap_str(first).as_bytes() };
-    let second_bytes = unsafe { borrow_heap_str(second).as_bytes() };
-    unsafe { write_heap_bytes_concat(payload, first_bytes, second_bytes) };
-    payload as Word
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_str_get_branch(
-    vmctx: *mut ClifVmCtxHeader, string: Word, index: Word, when_none: Word, when_some: Word,
-) {
-    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    let character = usize::try_from(Immediate::decode_signed(index))
-        .ok()
-        .and_then(|idx| unsafe { borrow_heap_str(string) }.chars().nth(idx));
-    match character {
-        | None => instance.set_transfer_none(when_none),
-        | Some(ch) => instance.set_transfer_one(when_some, Immediate::expect_unsigned(ch as Word)),
-    }
-}
-
-fn emit_optional_pair_ranges(
-    instance: &mut ClifRuntimeInstance, mut string: Word, ranges: Option<(usize, usize, usize)>,
-    when_none: Word, mut when_some: Word,
-) {
-    let Some((first_len, second_start, second_len)) = ranges else {
-        instance.set_transfer_none(when_none);
-        return;
-    };
-    let first_payload = unsafe {
-        instance.allocate_opaque(
-            heap_bytes_words(first_len),
-            &mut [&raw mut string, &raw mut when_some],
-        )
-    };
-    let first_slice = unsafe { &borrow_heap_str(string).as_bytes()[..first_len] };
-    unsafe { write_heap_bytes(first_payload, first_slice) };
-    let mut first_word = first_payload as Word;
-
-    let second_payload = unsafe {
-        instance.allocate_opaque(
-            heap_bytes_words(second_len),
-            &mut [&raw mut string, &raw mut when_some, &raw mut first_word],
-        )
-    };
-    let second_slice =
-        unsafe { &borrow_heap_str(string).as_bytes()[second_start..second_start + second_len] };
-    unsafe { write_heap_bytes(second_payload, second_slice) };
-    instance.set_transfer_two(when_some, first_word, second_payload as Word);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_str_split_once_branch(
-    vmctx: *mut ClifVmCtxHeader, string: Word, separator: Word, when_none: Word, when_some: Word,
-) {
-    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    let separator = char::from_u32(Immediate::decode_unsigned(separator) as u32)
-        .expect("invalid separator char");
-    let ranges = split_once_byte_ranges(unsafe { borrow_heap_str(string) }, separator);
-    emit_optional_pair_ranges(instance, string, ranges, when_none, when_some);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_str_split_at_branch(
-    vmctx: *mut ClifVmCtxHeader, string: Word, index: Word, when_none: Word, when_some: Word,
-) {
-    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    let text = unsafe { borrow_heap_str(string) };
-    let ranges = split_at_scalar_byte(text, Immediate::decode_signed(index))
-        .map(|split| (split, split, text.len() - split));
-    emit_optional_pair_ranges(instance, string, ranges, when_none, when_some);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_str_eq_branch(
-    vmctx: *mut ClifVmCtxHeader, first: Word, second: Word, when_true: Word, when_false: Word,
-) {
-    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    let equal = unsafe { borrow_heap_str(first) == borrow_heap_str(second) };
-    instance.set_transfer_none(if equal { when_true } else { when_false });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_str_parse_int_branch(
-    vmctx: *mut ClifVmCtxHeader, string: Word, when_none: Word, when_some: Word,
-) {
-    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    match parse_signed_int(unsafe { borrow_heap_str(string) }).and_then(Immediate::signed) {
-        | None => instance.set_transfer_none(when_none),
-        | Some(value) => instance.set_transfer_one(when_some, value),
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_char_to_str(vmctx: *mut ClifVmCtxHeader, character: Word) -> Word {
-    let ch =
-        char::from_u32(Immediate::decode_unsigned(character) as u32).expect("invalid character");
-    let mut buffer = [0_u8; 4];
-    let encoded = ch.encode_utf8(&mut buffer);
-    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    unsafe { instance.allocate_bytes(encoded.as_bytes(), &mut []) }
 }
 
 #[unsafe(no_mangle)]

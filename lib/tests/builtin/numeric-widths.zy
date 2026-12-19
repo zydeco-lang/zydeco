@@ -1,5 +1,5 @@
 param (/process; builtin) : @(import("../../std/builtin.zy")) in
-let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
 begin
   let int8 = numeric/int8 that
   let int16 = numeric/int16 that
@@ -11,7 +11,7 @@ begin
   let uint = numeric/uint that
   let float32 = numeric/float32 that
   let float64 = numeric/float64 that
-  let string = text/string that
+  let (/string) = @(import("../../std/text/branches.zy")) in
   do int8_value <- ! int8/add 127 1;
   ! int8/eq OS int8_value -128 {
     do int16_value <- ! int16/sub -32768 1;

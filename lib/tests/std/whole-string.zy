@@ -1,0 +1,111 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/int; /char; /string) = builtin |> (@(import(/std))) in
+let (/string = pure) = @(import(/std/text)) in
+let ! expect (actual : String) (expected : String) : Ret Unit =
+  @[partial]
+  do +True() <- ! pure/eq actual expected;
+  ret ()
+in
+-- Compare the encoder with independent literals at every UTF-8 width boundary.
+let ! scalar (code : Int) (literal : String) : Ret Unit =
+  @[partial]
+  do +Some(ch) <- ! char/from_codepoint code;
+  do encoded <- ! char/to_string ch;
+  do _ <- ! expect encoded literal;
+  @[partial]
+  do 1 <- ! pure/length encoded;
+  @[partial]
+  do +Some(first) <- ! pure/get encoded 0;
+  @[partial]
+  do +None() <- ! pure/get encoded 1;
+  do actual <- ! char/codepoint first;
+  @[partial]
+  do +True() <- ! int/eq actual code;
+  ret ()
+in
+do _ <- ! scalar 0 "\0";
+do _ <- ! scalar 127 "\u{7f}";
+do _ <- ! scalar 128 "\u{80}";
+do _ <- ! scalar 2047 "߿";
+do _ <- ! scalar 2048 "ࠀ";
+do _ <- ! scalar 55295 "\u{d7ff}";
+do _ <- ! scalar 57344 "\u{e000}";
+do _ <- ! scalar 65535 "\u{ffff}";
+do _ <- ! scalar 65536 "𐀀";
+do _ <- ! scalar 1114111 "\u{10ffff}";
+@[partial]
+do +None() <- ! char/from_codepoint -1;
+@[partial]
+do +None() <- ! char/from_codepoint 55296;
+@[partial]
+do +None() <- ! char/from_codepoint 57343;
+@[partial]
+do +None() <- ! char/from_codepoint 1114112;
+@[partial]
+do +None() <- ! char/from_codepoint 4294967296;
+@[partial]
+do +None() <- ! char/from_codepoint 4611686018427387903;
+do value <- ! string/append "é\0" "🙂e\u{301}🙂";
+do _ <- ! expect value "é\0🙂e\u{301}🙂";
+@[partial]
+do 6 <- ! pure/length value;
+@[partial]
+do +False() <- ! pure/eq "é" "e\u{301}";
+@[partial]
+do +None() <- ! pure/get value -1;
+@[partial]
+do +None() <- ! pure/get value 4611686018427387903;
+@[partial]
+do +None() <- ! string/split_at value -1;
+@[partial]
+do +None() <- ! string/split_at value 7;
+@[partial]
+do +None() <- ! string/split_at value 4611686018427387903;
+@[partial]
+do +Some(a, b) <- ! string/split_at value 0;
+@[partial]
+do +True() <- ! pure/is_empty a;
+@[partial]
+do +True() <- ! pure/eq b value;
+@[partial]
+do +Some(a, b) <- ! string/split_at value 6;
+@[partial]
+do +True() <- ! pure/eq a value;
+@[partial]
+do +True() <- ! pure/is_empty b;
+@[partial]
+do +Some(a, b) <- ! string/split_at value 3;
+do _ <- ! expect a "é\0🙂";
+do _ <- ! expect b "e\u{301}🙂";
+@[partial]
+do +Some(a, b) <- ! string/split_once value '🙂';
+do _ <- ! expect a "é\0";
+do _ <- ! expect b "e\u{301}🙂";
+@[partial]
+do +None() <- ! string/split_once value 'x';
+@[partial]
+do +Some(a, b) <- ! string/split_once "\0" '\0';
+@[partial]
+do +True() <- ! pure/is_empty a;
+@[partial]
+do +True() <- ! pure/is_empty b;
+@[partial]
+do +Some(a, b) <- ! string/split_at "" 0;
+@[partial]
+do +None() <- ! string/uncons "";
+@[partial]
+do +Some(ch, rest) <- ! string/uncons value;
+@[partial]
+do 233 <- ! char/codepoint ch;
+do _ <- ! expect rest "\0🙂e\u{301}🙂";
+do characters <- ! pure/to_chars value;
+do roundtrip <- ! string/from_chars characters;
+do _ <- ! expect roundtrip value;
+do empty <- ! string/from_chars +Nil();
+do _ <- ! expect empty "";
+do joined <- ! string/concat +Cons("é", +Cons("", +Cons(rest, +Nil())));
+do _ <- ! expect joined value;
+! process/exit 0
