@@ -30,6 +30,7 @@ in [ideas](../ideas/README.md).
 | 2026-12-18 | [Six applications and four benchmark controls](2026-12-18-application-benchmarks/README.md) | Paired implementations, standard timings, event counts and the 216-run Wasm matrix. |
 | 2026-12-18 | [UTF-8 allocation by window, scalar and byte](2026-12-18-utf8-scanner/README.md) | Matched view and copy measurements, native allocation, Wasm allocator calls and host string storage. |
 | 2026-12-19 | [Whole-string migration costs](2026-12-19-whole-string/README.md) | Native and Wasm timings, allocation, payload copies and host calls for append, splits and UTF-8 scans. |
+| 2026-12-19 | [Text lowering and bulk copies](2026-12-19-text-lowering/README.md) | Direct byte and scalar operations, checked range copies and their individual costs. |
 
 Two earlier studies, the 2026-10-21 cleanup audit and the 2026-10-25 size analysis, were retired on 2026-11-05.
 The resulting six-phase architecture refactor has since landed
