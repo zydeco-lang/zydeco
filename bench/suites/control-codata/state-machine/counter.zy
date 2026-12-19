@@ -1,0 +1,55 @@
+let (/numeric) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+begin
+  param val direct : Int that
+  def Counter : CType =
+    codata
+    | .advance : Ret Int
+    | .retreat : Ret Int
+    end
+  that
+  def ! advance (state : Int) (states : Int) : Ret Int =
+    do next <- ! int/add state 1;
+    ! int/lt (Ret Int) next states { ret next } { ret -1 }
+  that
+  def ! retreat (state : Int) : Ret Int = ! int/sub state 1 that
+  def ! machine (state : Int) (states : Int) : Counter =
+    comatch
+    | .advance => ! advance state states
+    | .retreat => ! retreat state
+    end
+  that
+  def fix step
+    (n : Int)
+    (states : Int)
+    (skew : Int)
+    (i : Int)
+    (state : Int)
+    (acc : Int)
+    (first : Int)
+  : Ret (Int * Int * Int) =
+      ! int/eq (Ret (Int * Int * Int)) i n { ret (state, acc, first) } {
+        do seed <- ! int/mul i 37;
+        do bucket <- ! int/mod seed 100;
+        do proposed <- ! int/lt (Ret Int) bucket skew {
+          ! int/eq (Ret Int) direct 1 { ! advance state states } { ! machine state states .advance }
+        } {
+          ! int/eq (Ret Int) direct 1 { ! retreat state } { ! machine state states .retreat }
+        };
+        do next <- ! int/add i 1;
+        do current <- ! int/lt (Ret Int) proposed 0 { ret state } { ret proposed };
+        do rejected <- ! int/lt (Ret Int) proposed 0 {
+          ! int/eq (Ret Int) first 0 { ret next } { ret first }
+        } { ret first };
+        do shifted <- ! int/mul acc 257;
+        do sum <- ! int/add shifted current;
+        do digest <- ! int/mod sum 1000000007;
+        ! step n states skew next current digest rejected
+      }
+  that
+  {
+    fn (n : Int) (states : Int) (skew : Int) =>
+      do limit <- ! int/eq (Ret Int) states 0 { ret 1 } { ret states };
+      ! step n limit skew 0 0 0 0
+  }
+end

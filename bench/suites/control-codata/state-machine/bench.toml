@@ -1,0 +1,36 @@
+[workload]
+id = "control-codata/state-machine"
+tier = "control-codata"
+summary = "Dispatch a deterministic message stream to bounded counter states using codata or direct calls"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["37", "4", "45"]
+expected_stdout = "1\n787347800\n9\n"
+
+[scales.standard]
+args = ["100000", "64", "55"]
+expected_stdout = "62\n507243224\n624\n"
+
+[scales.large]
+args = ["1000000", "256", "83"]
+expected_stdout = "255\n342734882\n388\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "zydeco-direct"
+language = "zydeco"
+source = "direct.zy"
+role = "variant"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "The reference precomputes a state transition table with rejection on either boundary."

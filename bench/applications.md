@@ -71,3 +71,19 @@ Append `--reads` to either Zydeco executable’s arguments to replace the checks
 including the second pass of path compression.
 This chain deliberately favors compression on repeated queries.
 Trees balanced by rank would give a different comparison.
+
+## State machine dispatch
+
+[control-codata/state-machine](suites/control-codata/state-machine/bench.toml) takes message count,
+state count (at least one) and percentage of advance events.
+The bounded counter starts at zero.
+Event `i` advances if `(37 * i) % 100` is below the percentage and retreats otherwise.
+An out-of-bounds event preserves the state. Both variants return final state,
+checksum of all states after processing each event and the first rejection (one-based, zero for none).
+Rust interprets a transition table.
+Compare codata and direct calls with the default plan and `--sps-passes none`.
+The probe’s `TAIL_CALLS` pair counts direct and indirect Wasm tail transfers emitted inside cases,
+excluding local branches, startup and host calls.
+Subtract the zero-message totals and divide by messages for each build.
+The diagnostic copy reserves the two largest unsigned word counts as signals.
+These events do not enter the allocation count.

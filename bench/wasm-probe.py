@@ -28,6 +28,25 @@ def instrument(host):
                  'std::eprintln!("RETURNS {:?}", state().returns);\n    ' + exit_call)
 
 
+def count_tail_calls(emitter, host):
+    # Reserve two impossible wasm32 allocation sizes as counter events in this copy.
+    sites = ("self.function\n                                .return_call(self.plan.case_function",
+             "self.function.return_call_indirect(CASE_TYPE, TableSymbol);")
+    for tag, site in enumerate(sites, start=1):
+        instructions = (f"self.function.instruction(&WasmInstruction::I32Const(-{tag}));\n"
+                        "self.function.call(HostSections::ALLOC_FUNCTION);\n"
+                        "self.function.instruction(&WasmInstruction::Drop);\n")
+        replace_once(emitter, site, instructions + site)
+    replace_once(host, "allocations: u64,", "allocations: u64, calls: [u64; 2],")
+    replace_once(host, "allocations: 0,", "allocations: 0, calls: [0; 2],")
+    count = "state().allocations += 1;"
+    replace_once(host, count, "if words >= u32::MAX - 1 {\n"
+                 "    state().calls[(u32::MAX - words) as usize] += 1;\n"
+                 "    return 0;\n}\n" + count)
+    exit_call = "std::process::exit(decode_signed(code) as i32);"
+    replace_once(host, exit_call, 'std::eprintln!("TAIL_CALLS {:?}", state().calls);\n    ' + exit_call)
+
+
 def captures(root):
     # Reuse the archived allocator tag and stack probe with the current shared host ABI.
     patch = (root / "docs/evaluations/2026-12-18-call-layout/captures.patch").read_text()
@@ -45,6 +64,7 @@ def main():
         subprocess.run(["tar", "-xf", "-"], cwd=root, stdin=archive, check=True)
     captures(root)
     instrument(root / "lang/host/src/wasm.rs")
+    count_tail_calls(root / "lang/wasm-sps/src/emit.rs", root / "lang/host/src/wasm.rs")
     subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "zydeco",
                     "--target-dir", root / "target"], cwd=root, check=True, stdout=sys.stderr)
     print(root / "target/release/zydeco")
