@@ -1,8 +1,15 @@
 fn main() {
-    let mut args = std::env::args().skip(1).map(|s| s.parse::<usize>().unwrap());
+    let mut args = std::env::args()
+        .skip(1)
+        .map(|s| s.parse::<usize>().unwrap_or_else(|_| std::process::exit(2)));
     let len = args.next().unwrap();
     let percent = args.next().unwrap();
     let fault = args.next().unwrap();
+    // Validate the shared input contract, but decode the entire stream independently.
+    let width = args.next().unwrap_or(8);
+    if !(8..=800).contains(&width) || !width.is_multiple_of(8) {
+        std::process::exit(2);
+    }
     let mut input = Vec::with_capacity(len + 8);
     for i in 0..len.div_ceil(8) {
         let block = if 37 * i % 100 < percent { "éλ🙂" } else { "abcdefgh" };

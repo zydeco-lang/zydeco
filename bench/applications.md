@@ -49,8 +49,14 @@ Wall time divided by total iterations includes startup and grid traversal.
 
 [memory-functors/utf8-scanner](suites/memory-functors/utf8-scanner/bench.toml) takes byte length,
 percent of multibyte blocks and one-based fault offset (zero disables injection).
+An optional fourth argument sets the window size in bytes.
+It defaults to eight. Each window groups whole blocks, so the size must be a multiple of eight from 8 through 800.
+An invalid size exits with status 2 and empty stdout.
+
 Blocks alternate deterministically between `abcdefgh` and `éλ🙂` according to `(37 * block) % 100 < percent`.
-Each block holds eight bytes. A partial final block can truncate a scalar.
+Each block holds eight bytes. Zydeco prepares two copies of the 800-byte period before scanning.
+A window starts at the current byte offset modulo 800 and can cross the period boundary.
+Only the end of the input can shorten a window. A partial final block can truncate a scalar.
 An injected `0xff` can invalidate an earlier lead byte.
 Both variants return the valid prefix’s scalar count, code point checksum
 and first invalid sequence position (one-based, zero on success).
@@ -58,6 +64,12 @@ Rust validates a contiguous byte vector independently.
 Zydeco decodes retained slices or copies each window with `bytes/aligned` first.
 On a valid input the latter copies exactly the input length in payload bytes.
 Managed allocation telemetry excludes the retained payload.
+
+Run `python3 bench/utf8.py "$probe"` with the [diagnostic compiler](README.md#controlled-comparisons).
+The [driver](utf8.py) checks every width against the same Rust answer for a given input.
+It records valid runs and matching zero-length controls.
+Subtract the control for the same implementation, percentage and width to exclude setup.
+Fault recovery retries shorter prefixes and is checked separately.
 
 ## Union and find
 

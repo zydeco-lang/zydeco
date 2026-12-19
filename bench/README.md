@@ -76,7 +76,10 @@ Use `python3 bench/streams.py --pull-push` for the same comparison on pull codat
 To count Wasm calls to `zydeco_wasm_alloc`, build the [diagnostic compiler](wasm-probe.py) in an isolated copy
 of `HEAD` with `probe=$(python3 bench/wasm-probe.py)`, then add `--wasm-probe "$probe"` to either command.
 This requires Wasmtime and Rust’s `wasm32-wasip1` target.
-The counts exclude host allocations such as strings.
+`ALLOCATIONS` and `GENERATED_BYTES` count calls from generated code and the aligned bytes they consume.
+`ARENA_BYTES` also includes host operations such as string allocation.
+It excludes unused arena capacity, the SPS stack and separately retained byte buffers.
+The [UTF-8 comparison](applications.md#utf-8-scanning) uses all three counters.
 Use the normal compiler for timing.
 
 Run `python3 bench/collatz.py "$probe"` for the [Collatz comparison](collatz.py) on both implementations,
