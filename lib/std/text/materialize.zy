@@ -5,6 +5,7 @@ let (/numeric) = @(import("../primitive/package.zy")) in
 let ascii = @(import("../data/byte-ascii.zy")) in
 let checked = @(import("../memory/dynamic-size.zy")) in
 let measure = @(import("concat-size.zy")) in
+let replace_ops = @(import("replace.zy")) in
 let int = numeric/int in
 begin
   param val (/Addr; /memory; builtin) : @(import("../builtin/memory.zy")) that
@@ -188,6 +189,46 @@ begin
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
     (yes : Thk (String -> R))
   : R = ! try_many R allocator +Some(separator) views no cleanup yes in
+  let ! substitute (R : CType) (allocator : Alloc) (view : Str) (pattern : Str) (replacement : Str)
+    (limit : Option Int) (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
+    (yes : Thk (String -> R))
+  : R =
+      do total <- ! replace_ops/walk (Ret (Option Int)) view pattern replacement limit
+        replace_ops/measure { fn n => ret +Some(n) };
+      match total
+      | +None() => ! no +Overflow()
+      | +Some(size) =>
+        ! build String R allocator text_output size {
+          fn base =>
+            ! replace_ops/walk (Ret Int) view pattern replacement limit {
+              fn index piece next =>
+                do written <- ! write base index piece unchanged;
+                ! next written
+            } { fn count => ret count }
+        } no cleanup yes
+      end
+  in
+  let ! try_replace (R : CType) (allocator : Alloc) (view : Str) (pattern : Str) (replacement : Str)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (String -> R))
+  : R =
+      ! substitute R allocator view pattern replacement +None() no cleanup yes
+  in
+  let ! try_replacen (R : CType) (allocator : Alloc) (view : Str) (pattern : Str) (
+      replacement : Str
+    )
+    (count : Int) (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
+    (yes : Thk (String -> R))
+  : R =
+      ! int/lt R count 0 { ! no +Bounds() } {
+        ! substitute R allocator view pattern replacement +Some(count) no cleanup yes
+      }
+  in
+  let ! replace (view : Str) (pattern : Str) (replacement : Str) : Ret String =
+    ! require String { ! try_replace (Result String) heap view pattern replacement }
+  in
+  let ! replacen (view : Str) (pattern : Str) (replacement : Str) (count : Int) : Ret String =
+    ! require String { ! try_replacen (Result String) heap view pattern replacement count }
+  in
   let ! to_string (view : Str) : Ret String = ! require String {
     ! try_to_string (Result String) heap view
   } in
@@ -198,7 +239,8 @@ begin
     ! require String { ! try_join (Result String) heap separator views }
   in
   (
-    #str = (texts, = to_string, = try_to_string, = concat, = try_concat, = join, = try_join),
+    #str = (texts, = to_string, = try_to_string, = concat, = try_concat, = join, = try_join,
+      = replace, = try_replace, = replacen, = try_replacen),
     #byte_slice = (arrays, = to_byte_array, = try_to_byte_array)
   )
 end

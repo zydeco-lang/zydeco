@@ -16,8 +16,8 @@ and the existing [UTF-8 construction plan](utf8-text.md).
 ## Scope and dependencies
 
 P0 establishes shared read operations. P1 serves common consumers.
-P2 depends on concrete usage. A through D are implemented.
-E and F can reuse their search and ASCII operations.
+P2 depends on concrete usage. A through E are implemented.
+F already shares repetition, byte snapshots and ASCII conversion with E. Window validation remains.
 Keep text construction and byte snapshots separate so each can preserve its own validation and failure rules.
 
 | Batch | Priority | State | Depends on | Scope |
@@ -26,8 +26,8 @@ Keep text construction and byte snapshots separate so each can preserve its own 
 | B | P0 | Implemented | Shared comparison helper and existing slices | Byte endpoints, splits, comparison and membership, text boundary rounding |
 | C | P1 | Implemented | A | Directional, limited, inclusive and terminator splits, matches, match indices and lines |
 | D | P1 | Implemented | Byte reads only | ASCII classification, case-insensitive comparison, trimming and ASCII whitespace splitting |
-| E | P1 | Proposed | Existing materialization, A for replacement, D for ASCII conversion | Repeat, replace, replacen and ASCII case conversion with checked construction |
-| F | P1 | Proposed | Byte windows, managed imports, D for ASCII conversion | Independent byte snapshots, validated shared text, binary repeat and ASCII case conversion |
+| E | P1 | Implemented | Existing materialization, A for replacement, D for ASCII conversion | Repeat, replace, replacen and ASCII case conversion with checked construction |
+| F | P1 | In progress | Byte windows, managed imports, D for ASCII conversion | Independent byte snapshots, validated shared text, binary repeat and ASCII case conversion |
 | G | P2 | Proposed | A and B, numeric parsing | Optional and repeated affix removal, circumfix removal and integer parsing on views |
 | H | P2 | Proposed | B | Windows, forward and reverse chunks, exact chunks, grouping and predicate splits |
 
@@ -52,6 +52,11 @@ and reconstruction with `str/join`.
 - D follows the
   [ASCII contract](../references/library/src/memory/views-and-buffers.md#ascii-operations-on-both-view-types).
   Run the [ASCII view tests](../../lib/tests/std/ascii-views.zy) over the entire byte domain, including VT and FF.
+- E follows the
+  [construction](../references/library/src/memory/views-and-buffers.md#repetition-ascii-conversion-and-byte-snapshots)
+  and [replacement](../references/library/src/memory/views-and-buffers.md#replacing-text) contracts.
+  Run [transformations](../../lib/tests/std/view-transform.zy), [replacement](../../lib/tests/std/str-replace.zy)
+  and [allocator failures](../../lib/tests/std/str-to-string.zy) together.
 
 For subsequent batches, test both pure package imports and the assembled library.
 Compare compatible behavior with Rust and test deliberate differences separately.
@@ -62,10 +67,6 @@ window and split regressions passing.
 
 These are candidate names. Settle the return types, invalid inputs and traversal order before implementing each group.
 
-- **E, text construction.** Build `repeat`, `replace`, `replacen`, `to_ascii_lowercase` and `to_ascii_uppercase` on the
-  [materialization protocol](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string).
-  Decide how empty replacement patterns behave.
-  Retain explicit failure and cleanup paths.
 - **F, byte construction.** Distinguish an independent `to_byte_array` snapshot from a shared `to_str`.
   Validate every visible byte before sharing text.
   Consider an independent `to_string`, binary `repeat` and the two ASCII case conversions.

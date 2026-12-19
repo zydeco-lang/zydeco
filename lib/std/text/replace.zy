@@ -1,0 +1,69 @@
+-- Replay the same sequence of visible ranges for size checking and writing.
+let (/ByteSlice; /byte_slice) = @(import("../data/package.zy")) in
+let (/Str; /str) = @(import("package.zy")) in
+let (/numeric) = @(import("../primitive/package.zy")) in
+let checked = @(import("../memory/dynamic-size.zy")) in
+let search = @(import("../data/byte-search.zy")) in
+let int = numeric/int in
+let ! measure (total : Int) (piece : ByteSlice) (next : Thk (Int -> Ret (Option Int))) : Ret (
+  Option Int
+) =
+  do width <- ! byte_slice/length piece;
+  do sum <- ! checked/add total width;
+  match sum
+  | +Left(_) => ret +None()
+  | +Right(size) => ! next size
+  end
+in
+let ! walk (R : CType) (view : Str) (pattern : Str) (replacement : Str) (limit : Option Int)
+  (emit : Thk (Int -> ByteSlice -> Thk (Int -> R) -> R)) (done : Thk (Int -> R))
+: R =
+    do source <- ! str/as_byte_slice view;
+    do needle <- ! str/as_byte_slice pattern;
+    do insert <- ! str/as_byte_slice replacement;
+    do size <- ! byte_slice/length source;
+    do width <- ! byte_slice/length needle;
+    let ! span (index : Int) (lo : Int) (hi : Int) (next : Thk (Int -> R)) : R =
+      do count <- ! int/sub hi lo;
+      @[partial]
+      do +Some(piece) <- ! byte_slice/slice source lo count;
+      ! emit index piece next
+    in
+    -- For empty patterns the next search moves forward but consumes no source bytes.
+    let fix scan (from : Int) (edge : Int) (remaining : Option Int) (index : Int) : R =
+      let finish = { ! span index from size done } in
+      let ! advance (rest : Option Int) : R =
+        do found <- ! search/locate source needle edge size +False();
+        match found
+        | +None() => ! finish
+        | +Some(at) =>
+          ! span index from at {
+            fn pos =>
+              ! emit pos insert {
+                fn next =>
+                  ! int/eq R width 0 {
+                    ! int/eq R at size { ! done next } {
+                      do adjacent <- ! int/add at 1;
+                      @[partial]
+                      do +Some(boundary) <- ! str/ceil_char_boundary view adjacent;
+                      ! scan at boundary rest next
+                    }
+                  } {
+                    do after <- ! int/add at width;
+                    ! scan after after rest next
+                  }
+              }
+          }
+        end
+      in
+      match remaining
+      | +None() => ! advance +None()
+      | +Some(0) => ! finish
+      | +Some(count) =>
+        do rest <- ! int/sub count 1;
+        ! advance +Some(rest)
+      end
+    in
+    ! scan 0 0 limit 0
+in
+(= walk, = measure)

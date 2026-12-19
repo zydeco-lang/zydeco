@@ -532,7 +532,10 @@ and [allocator tests](../tests/std/str-to-string.zy) show the continuation order
 In `std`, both `str` and `byte_slice` offer `repeat`, `to_ascii_lowercase` and `to_ascii_uppercase`. Use
 `byte_slice/to_byte_array` for an independent binary copy. See
 [view construction](../../docs/references/library/src/memory/views-and-buffers.md#repetition-ascii-conversion-and-byte-snapshots)
-for result types, limits and allocator-aware operations.
+for result types, limits and allocator-aware operations. `str/replace view pattern replacement` replaces all matches.
+`str/replacen` takes a final count. See the
+[replacement contract](../../docs/references/library/src/memory/views-and-buffers.md#replacing-text) for zero limits and
+empty patterns.
 
 A `Char` is one Unicode scalar value.
 `char/codepoint` returns its integer value, and `char/from_codepoint` rejects negative numbers,

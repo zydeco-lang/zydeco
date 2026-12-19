@@ -398,6 +398,30 @@ Convenience operations use the heap and stop on resource failure.
 The [transformation tests](../../../../../lib/tests/std/view-transform.zy) cover nested ranges, arbitrary bytes,
 allocation limits, negative counts and overflow.
 
+### Replacing Text
+
+`str/replace view pattern replacement` returns an independent `String` containing all replacements.
+`str/replacen view pattern replacement count` stops after at most `count` replacements
+and copies the unexamined suffix unchanged.
+Both operations inspect the original view from left to right.
+Matches never overlap and inserted bytes are never searched.
+Replacing `aa` by `b` in `aaaaa` gives `bba` or, with limit 1, `baaa`.
+A zero limit or an absent match still produces an independent copy.
+
+An empty pattern follows [match traversal](#traversing-matches).
+It inserts once per scalar boundary, including the start and end.
+Inserting `|` into `é中` produces `|é|中|`, or `|é|中` with limit 2.
+Empty input has one boundary. An empty replacement deletes the matched bytes.
+
+`str/try_replace` and `str/try_replacen` take `R` and an allocator first, followed by the arguments above
+and the [materialization continuations](#materializing-an-independent-string).
+A negative limit selects `no Bounds`.
+The [range traversal](../../../../../lib/std/text/replace.zy) checks each output addition
+before allocation and selects `no Overflow` if the result cannot fit in `Int`.
+The writer replays the same traversal into one exact-size allocation for a nonempty result,
+without collecting matches or intermediate strings.
+See the [replacement tests](../../../../../lib/tests/std/str-replace.zy) for limits, deletion and empty patterns.
+
 ## Immutable Owners and Source Bytes
 
 [Bytes](../../../../../lib/std/text/bytes.zy) is a source abstraction with a private address and byte count.

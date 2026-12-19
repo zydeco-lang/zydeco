@@ -158,9 +158,15 @@ let (/str = broken) = truncated |> (@(import("../../std/text/materialize.zy"))) 
       in
       ! denied
     in
+    let ! replace_all = ! exercise
+      { fn alloc => ! str/try_replace OS alloc empty empty view }
+      { fn alloc => ! broken/try_replace OS alloc empty empty view } finish in
+    let ! replace_one = ! exercise
+      { fn alloc => ! str/try_replacen OS alloc view nul nul 1 }
+      { fn alloc => ! broken/try_replacen OS alloc view nul nul 1 } replace_all in
     let ! repeated = ! exercise
       { fn alloc => ! str/try_repeat OS alloc view 1 }
-      { fn alloc => ! broken/try_repeat OS alloc view 1 } finish in
+      { fn alloc => ! broken/try_repeat OS alloc view 1 } replace_one in
     let ! lower = ! exercise
       { fn alloc => ! str/try_to_ascii_lowercase OS alloc view }
       { fn alloc => ! broken/try_to_ascii_lowercase OS alloc view } repeated in
