@@ -22,6 +22,14 @@ def instrument(host):
     replace_once(host, exit_call, 'std::eprintln!("ALLOCATIONS {}", state().allocations);\n    ' + exit_call)
 
 
+def captures(root):
+    # Reuse the archived allocator tag and stack probe with the current shared host ABI.
+    patch = (root / "docs/evaluations/2026-12-18-call-layout/captures.patch").read_text()
+    patch = patch.replace("*const WasmHostTransfer", "*const HostTransfer<u64>")
+    subprocess.run(["git", "apply", f"--directory={root.relative_to(Path.cwd())}"],
+                   input=patch, text=True, stdout=sys.stderr, check=True)
+
+
 def main():
     root = Path(tempfile.mkdtemp(prefix="wasm-probe.", dir="target")).resolve()
     print(f"Diagnostic build in {root}", file=sys.stderr)
@@ -29,6 +37,7 @@ def main():
         subprocess.run(["git", "archive", "HEAD"], stdout=archive, check=True)
         archive.seek(0)
         subprocess.run(["tar", "-xf", "-"], cwd=root, stdin=archive, check=True)
+    captures(root)
     instrument(root / "lang/host/src/wasm.rs")
     subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "zydeco",
                     "--target-dir", root / "target"], cwd=root, check=True, stdout=sys.stderr)
