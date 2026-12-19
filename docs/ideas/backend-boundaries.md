@@ -32,10 +32,10 @@ A useful extraction should let us delete the old decisions and name a test that 
 
 ## Order of investigation
 
-1. **Close the host boundary.** A parser can select a failure closure with no arguments
-   or a success closure carrying a number.
-   A split can deliver two values. Define the mode, record and argument order once.
-   Verify that both targets preserve the selected closure’s environment and the remaining caller stack.
+1. **Host boundary, implemented.** The
+   [shared transfer contract](../references/compiler/src/representation-and-scalar-regions.md#host-control-transfers)
+   now covers the selected closure, its environment and up to two arguments.
+   New host operations should preserve the remaining caller stack under both targets.
 2. **Measure the remaining stream allocations.** Follow the
    [Wasm memory study](../evaluations/2026-12-18-wasm-memory/README.md) on both stream workloads.
    Scale the input under `full`, `br` and `dup` with the pass plan fixed.

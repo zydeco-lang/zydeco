@@ -103,6 +103,41 @@ The [layout tests](../../../../lang/stackir/src/low/layout/tests.rs) check both 
 The [space measurements](../../../evaluations/2026-12-18-call-layout/README.md) separate eliminated tuple allocations
 from peak live stack depth.
 
+## Host Control Transfers
+
+The [builtin catalog](../../../../lang/abi/src/builtin.rs) supplies the input arity,
+any spare box and the [call mode](../../../../lang/abi/src/host.rs) for both declarations and calls.
+A returning operation produces one result word and resumes the continuation already on the SPS stack.
+A control operation can instead select a closure. For example, parsing an integer can select a failure closure
+with no arguments or a success closure with the parsed value.
+The number of arguments delivered to that closure is independent of the number of inputs to the host operation.
+
+When control returns this way,
+the host writes one reusable [`HostTransfer<W>`](../../../../lang/machine/src/transfer.rs) in the current invocation.
+The record uses `#[repr(C)]` and occupies 32 bytes.
+`TransferField` derives the byte offsets from the record and orders the arguments.
+The host clears unused slots each time it writes the record.
+
+| Field | Byte offset | Meaning |
+| --- | ---: | --- |
+| `arity` | 0 | Untagged number of arguments for the selected closure, from zero to two |
+| `closure` | 8 | Runtime pointer word for the closure containing its environment and code |
+| `first` | 16 | First argument if present |
+| `second` | 24 | Second argument if present |
+
+The emitter checks `arity` before reading the closure or pushing any arguments.
+Values above two trap.
+Both targets push the active arguments in reverse order, then the closure environment, and tail-call the code.
+For two arguments the callee sees `[environment, first, second] ++ S` in pop order,
+with the original caller suffix `S` intact.
+Stack growth must preserve the transfer until the emitter consumes it.
+The next host control call may reuse the record.
+
+[Cranelift](native-runtime.md#safepoint-roots-and-control-stack) reads the record from the VM context.
+[Wasm](webassembly.md#module-and-host-abi) receives its linear-memory address.
+The [execution test](../../../../cli/tests/runtime_errors.rs) combines splitting,
+successful parsing and failed parsing to exercise all three arities with captured values and a waiting caller.
+
 ## Policy Selection
 
 [`RepresentationPolicy`](../../../../lang/stackir/src/low/representation.rs) separates a preference

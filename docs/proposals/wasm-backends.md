@@ -51,23 +51,6 @@ peak and retained linear memory, unsupported-form diagnostics, and host-interfac
 Workloads must include computation, allocation, and control-heavy programs and long-running phases.
 A structural size advantage alone cannot choose the default.
 
-## Shared host transfer record
-
-A separate mechanical change can remove the duplicate [Wasm `HostCallKind`](../../lang/wasm-sps/src/host.rs)
-and its conversion in `ModulePlan::new`.
-Use the existing [ABI mode](../../lang/abi/src/host.rs) and [builtin metadata](../../lang/abi/src/builtin.rs)
-for both declarations and calls.
-Replace [ClifHostTransfer](../../lang/machine/src/clif.rs) and [WasmHostTransfer](../../lang/host/src/wasm.rs)
-with one `#[repr(C)] HostTransfer<W>` in `zydeco-machine`.
-Use `usize` on 64-bit native targets and `u64` on wasm32.
-Name the fields `arity`, `closure`, `first`, `second`.
-Derive offsets as for [closures](../../lang/machine/src/closure.rs).
-Retain the native VM context base and Wasm’s returned `i32` pointer.
-Test relative offsets `0, 8, 16, 24`, control arities zero through two
-and the pop order `[closure environment, first?, second?]`.
-The [native host call](../../lang/cranelift/src/externs.rs) and Wasm still implement their own loads and branches.
-This change preserves the physical call layout and the existing external ABI.
-
 ## Open questions
 
 - How should the remaining heap values be reclaimed?
@@ -75,8 +58,9 @@ This change preserves the physical call layout and the existing external ABI.
 - Which further product and closure decisions should extend the
   [shared layout](../references/compiler/src/representation-and-scalar-regions.md#shared-call-layout)?
 - Which word layouts and spare-box conventions should external hosts rely on, and how should that ABI be versioned?
-- Should the host transfer support more than two arguments?
-  The proposed [shared transfer record](#shared-host-transfer-record) keeps the existing limit.
+- Should
+  [host control transfers](../references/compiler/src/representation-and-scalar-regions.md#host-control-transfers)
+  support more than two arguments?
 - Should a WASI adapter own process startup and exit, and which layouts belong in shared Wasm support?
 
 Prioritize a reproducible current baseline and long-running reclamation measurements.

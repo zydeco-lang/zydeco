@@ -51,7 +51,7 @@ and host functions from `"env"`, linked statically with `zydeco-host::wasm`:
 | Import shape | Contract |
 | --- | --- |
 | Returning operation | Zydeco arguments as `i64`, one `i64` result |
-| Control operation | Zydeco arguments as `i64`; returns `i32` pointer to `#[repr(C)] WasmHostTransfer` (`count`, `closure`, `first`, `second`) |
+| Control operation | Zydeco arguments as `i64`, returns an `i32` pointer to the [shared `HostTransfer<u64>`](representation-and-scalar-regions.md#host-control-transfers) |
 | Potential full-width scalar result | One trailing `i32` spare-box address allocated with `zydeco_wasm_alloc(1)` |
 | `zydeco_wasm_alloc` | Requested 8-byte word count as `i32`, aligned linear-memory pointer as `i32` |
 | `zydeco_wasm_stack_push` | Head word and current depth as `i64`, returns the new depth as `i64` |
@@ -61,8 +61,9 @@ and host functions from `"env"`, linked statically with `zydeco-host::wasm`:
 Static string literals are packed at 8-byte-aligned offsets
 in `.rodata.strings` using the same `(byte_len: u64, utf8_bytes...)` header as heap-allocated Wasm strings
 and referenced via relocatable `i32.const` (`R_WASM_MEMORY_ADDR_SLEB`) extended with `i64.extend_i32_u`.
-Control arity is at most two; spare boxes belong to the module's allocation protocol
-so the host never invents closure layouts.
+The transfer pointer is 32 bits wide even though each record field occupies eight bytes.
+Stack pushes can grow the host vector while the transfer record stays in the same slot.
+Spare boxes belong to the module’s allocation protocol.
 
 [zydeco_host::wasm](../../../../lang/host/src/wasm.rs) reuses shared I/O handles (`HostIoRuntime`),
 `RetainedMemory`, string algorithms, `RuntimeFailure`, `HostIoErrorKind`,

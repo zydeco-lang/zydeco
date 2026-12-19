@@ -156,10 +156,11 @@ Every compiled `Case` maintains `sps_sp` in a virtual register and receives `vmc
 Before any slow-path collection (`zydeco_clif_alloc_slow`) or collection-capable host helper,
 generated code writes live `DefId` bindings and active temporary `Variable`s
 into the function's explicit `roots_slot` and flushes `sps_sp` to `vmctx.sps_sp`.
-Host control builtins write the target closure and up to two arguments
-into `vmctx.transfer` ([`ClifHostTransfer`](../../../../lang/machine/src/clif.rs)), then return to Cranelift glue
-in [`externs::emit_extern_call`](../../../../lang/cranelift/src/externs.rs), which grows `sps_storage` if needed,
-pushes the transfer words, and executes `return_call_indirect` to the closure code pointer.
+[Host control transfers](representation-and-scalar-regions.md#host-control-transfers) use `HostTransfer<usize>`
+at byte 40 of [`ClifVmCtxHeader`](../../../../lang/machine/src/clif.rs).
+The host writes this slot and returns to [Cranelift](../../../../lang/cranelift/src/externs.rs).
+Generated code reserves space for at most three words on `sps_storage`, pushes the active arguments and environment,
+then executes `return_call_indirect`.
 
 There is no separate Rust-managed activation frame stack (`frames::Environment` was retired
 with the ZASM/AMD64 backend).

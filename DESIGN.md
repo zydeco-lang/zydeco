@@ -772,18 +772,15 @@ the [`clif` VM-context and host-transfer layout](lang/machine/src/clif.rs),
 and manual memory primitives (`RetainedMemory`).
 Compiler-specific literal resolution stays in `zydeco-syntax`.
 
-Closure records and host-transfer records are parameterized by their word carrier.
-Code generation derives byte offsets from `ClifVmCtxHeader` and `ClifHostTransfer<Word>`,
-matching the 64-bit targets emitted by `zydeco-cranelift` (`aarch64` and `x86_64`).
-The native stub uses the same structs with `usize` words; compile-time assertions check their sizes,
-alignment, and offsets against the shared layout constants (`VMCTX_*`, `BLOCK_HEADER_*`).
+The [host control contract](docs/references/compiler/src/representation-and-scalar-regions.md#host-control-transfers)
+uses one `HostTransfer<W>` record on both targets.
+The [machine crate](lang/machine/src/transfer.rs) derives its field offsets and defines argument order.
+The [builtin catalog](lang/abi/src/builtin.rs) supplies the mode, input arity and spare-box requirement.
+A control transfer selects a closure independently of any pending source-language `Ret` continuation.
 
-The host-control protocol is represented by `HostCallMode` and a shared builtin role catalog in `zydeco-abi`.
-A control operation writes a closure pointer and up to two arguments into `ClifVmCtxHeader.transfer`;
-Cranelift wrapper code in `lang/cranelift/src/externs.rs` pushes those arguments onto `sps_storage`
-and tail-jumps (`return_call_indirect`) to the closure's `CallConv::Tail` entrypoint.
-The runtime instance holds one reusable transfer slot, consumed before another host call occurs.
-This record is separate from a source-language `Ret` continuation on the control stack.
+Native control builtins write `HostTransfer<usize>` in `ClifVmCtxHeader.transfer`.
+Cranelift loads the fields relative to `vmctx` and tail-calls the closure.
+Compile-time assertions check the record and header layouts for the 64-bit targets (`aarch64` and `x86_64`).
 
 The compiler embeds self-contained source bundles for `zydeco-machine`, `zydeco-abi`,
 and `zydeco-host` and supplies them to each native build.
@@ -907,10 +904,8 @@ odd words are immediate values and aligned even words are pointer-shaped.
 Block handles are encoded as tagged immediates.
 
 - A returning builtin accepts its Zydeco arguments as `i64` parameters and returns one `i64` runtime word.
-- A control builtin accepts its Zydeco arguments and returns an `i32` pointer
-  to a `#[repr(C)] WasmHostTransfer` struct containing an argument count (`0..=2`),
-  a closure pointer, and up to two arguments.
-  The backend supplies the arguments and closure environment before tail-calling the selected code block.
+- A control builtin returns an `i32` linear-memory pointer to the same `HostTransfer<u64>` record.
+  Wasm loads the arguments and closure environment before tail-calling the selected code block.
 - An operation that may produce a boxed full-width scalar receives a trailing `i32` address
   for a one-word spare box allocated via `zydeco_wasm_alloc(1)`.
 
