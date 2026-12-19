@@ -159,6 +159,8 @@ The compiled targets now perform checked loads and scalar construction directly.
 The [allocation census](../evaluations/2026-12-19-allocation-sites/README.md) traced repeated callback construction
 to byte access and scalar validation.
 Static records remove their heap allocations.
-The remaining scan allocations concentrate in `Some` payloads and accumulator pairs.
+[Matching continuations](../evaluations/2026-12-19-callback-returns/README.md) now receive the tag
+and payload of eligible callback results directly.
+Accumulator pairs dominate the remaining 128-byte window allocation.
 Compare source inlining and a fused decode before extending the public primitive interface.
 The model makes no assumption that a slice record or a continuation is allocation-free.
