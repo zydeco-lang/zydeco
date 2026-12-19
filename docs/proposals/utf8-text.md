@@ -144,7 +144,7 @@ by unchecked runtime readers.
 | --- | --- |
 | Existing initialized raw range or `Bytes` | Import the selected range directly while its owner is live. |
 | Existing `Buffer` | Inside the buffer module, import its initialized prefix. Keep ownership with the caller for a snapshot. |
-| Proper `Str` subrange | Copy `end - start` octets from the rooted source into temporary storage. |
+| `Str` | Use the [existing materializer](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string). |
 | `append` or `concat` | Sum the byte lengths once, then write the pieces in order without intermediate strings. |
 | `char/to_string` or `from_chars` | Compute UTF-8 widths and emit leading and continuation bytes into the common destination. |
 
@@ -191,10 +191,8 @@ Neither path transfers an allocation into the collector.
 Leave views, searching, decoding and equality there.
 Delegate `string/parse_int` to a numeric function over the primitive byte reader
 so the numeric module needs no dependency on the text library.
-Put materializing operations in a source module parameterized by the narrow `MemoryBuiltin`
-and instantiate it beside the byte library in [standard library assembly](../../lib/std/std.zy).
-A proposed `str/to_string : Thk (Str -> Ret String)` would materialize an independent string for a proper subrange.
-Use `str/as_byte_slice` to supply only the visible bytes to the constructor.
+Extend the [single-view materializer](../../lib/std/text/materialize.zy) for additional constructors.
+It already takes the narrow `MemoryBuiltin` supplied by [standard library assembly](../../lib/std/std.zy).
 `Str` itself stays independent of the allocator. A provider-free consumer such
 as the [search test helper](../../lib/tests/effects/nondet-test-basis.zy) can take an `append` function
 from its caller without acquiring raw memory access.
@@ -304,7 +302,8 @@ This policy adds no flag, reference count or write check to `String`.
    Preserve the scalar meaning of `string/length`, `string/get` and `string/split_at`.
    In particular `string/get s 1` yields the second scalar while `str/get v 1 2` requests a byte range.
    Use the byte length for `string/is_empty` as `str/is_empty` already does.
-2. Exercise temporary construction through the existing memory capability before replacing direct producers.
+2. Extend the [single-view tests](../../lib/tests/std/str-to-string.zy) to multiple input ranges
+   before replacing direct producers.
    Test exact capacity, empty output, rejected allocation, overflow before allocation,
    cleanup on error and snapshots with unused capacity.
    Compare copied bytes, retained bytes and managed allocations separately.

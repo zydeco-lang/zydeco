@@ -170,9 +170,22 @@ do 10 <- ! str/length limits;
 @[partial]
 do 26 <- ! str/byte_length limits;
 do _ <- ! contents limits edges;
+-- Keep the independent result of one nested view and the view of another across collection.
+let ! snapshot : Ret String =
+  do source <- ! string/append "[a中" "é🙂b]";
+  do full <- ! string/as_str source;
+  @[partial]
+  do +Some(inner) <- ! str/get full 1 12;
+  @[partial]
+  do +Some(piece) <- ! str/get inner 1 10;
+  ! str/to_string piece
+in
+do owned <- ! snapshot;
 do token <- ! saved;
 @[partial]
 do 524288 <- ! grow "0123456789abcdef" 15;
+@[partial]
+do +True() <- ! string/eq owned "中é🙂";
 @[partial]
 do 3 <- ! str/length token;
 do _ <- ! contents token "e\u{301}🙂";

@@ -182,6 +182,7 @@ text/bytes.zy              applicatively sealed immutable Bytes abstraction para
 text/bytes-ops.zy          byte collection and option conveniences over MemoryBuiltin
 text/package.zy            Char, String and Str operations
 text/str.zy                sealed UTF-8 views with checked byte ranges and scalar traversal
+text/materialize.zy        independent strings from Str through MemoryBuiltin
 
 memory/package.zy          manual-memory interface re-exporting sealed pointer, state, storage, and slice types
 memory/types.zy            applicatively sealed Ptr<L,S>, Uninit, Init, and Fields indexed by Addr
@@ -493,6 +494,11 @@ It returns `None` if either endpoint splits a scalar.
 `str/fold_char_indices` supplies each scalar and its relative byte offset.
 See the [view contract](../../docs/references/library/src/memory/views-and-buffers.md#utf-8-text-views)
 and [runnable examples](../tests/std/str.zy).
+
+In the assembled `std`, `str/to_string view` returns an independent `String` containing just the visible text. Use
+`str/try_to_string` with an explicit scratch allocator to handle allocation, import or release failures. The
+[materialization contract](../../docs/references/library/src/memory/views-and-buffers.md#materializing-an-independent-string)
+and [allocator tests](../tests/std/str-to-string.zy) show the continuation order.
 
 A `Char` is one Unicode scalar value.
 `char/codepoint` returns its integer value, and `char/from_codepoint` rejects negative numbers,

@@ -161,6 +161,55 @@ Traversal is linear in the byte length excluding callback work, with no copied t
 The [three-backend tests](../../../../../lib/tests/std/str.zy) cover nested windows, width transitions,
 embedded NUL, combining marks and storage lifetime.
 
+### Materializing an Independent String
+
+Use `str/to_string` to keep a token without retaining the input through that token.
+The [assembled standard library](../../../../../lib/std/std.zy) extends `str` with two operations
+from the [materializer](../../../../../lib/std/text/materialize.zy).
+It supplies the memory capability there, so `std/text` remains provider-independent.
+
+```text
+str/to_string : Thk (Str -> Ret String)
+str/try_to_string : Thk (forall (R : CType) .
+  Alloc -> Str -> Thk (Fault -> R) -> Thk (Option Fault -> Fault -> R) -> Thk (String -> R) -> R)
+```
+
+An empty view returns `""` without a scratch allocation. For any nonempty view, including a whole string,
+the [allocator](manual-memory.md#allocation-and-release) receives the visible byte count `n` and alignment 1.
+A private loop writes the bytes in order. Only a completed store advances the initialized prefix.
+Once all `n` bytes are ready, `memory/to_string` validates UTF-8 and copies those bytes into a managed string.
+The result preserves embedded NUL bytes and has no dependency on the source or the scratch address.
+The caller owns no manual allocation.
+Existing views still keep their own backing array live.
+
+`str/try_to_string R allocator view no cleanup yes` distinguishes these outcomes.
+
+| Outcome | Continuation |
+| --- | --- |
+| Empty input or successful import and release | `yes result` |
+| Reservation rejected | `no fault`, without a release |
+| Missing byte or rejected import, followed by successful release | `no fault` with `Bounds` or the import fault |
+| Release failed after successful import | `cleanup None release_fault` |
+| Release failed after an earlier error | `cleanup (Some fault) release_fault` |
+
+After allocation, every returning path attempts release exactly once before invoking a client continuation.
+Release uses the same allocator, base, size and alignment.
+A release failure suppresses delivery of the result.
+The allocator may already have freed the storage, so the library never retries.
+Custom allocators must supply exclusive writable storage and complete each operation exactly once.
+
+`str/to_string` uses `allocation/heap`.
+A reported failure stops evaluation through a failed partial pattern.
+Use `try_to_string` to handle faults explicitly. The allocator controls only scratch space.
+Exhaustion during managed allocation follows the target runtime policy and can terminate execution
+without running further cleanup.
+
+Materialization takes linear byte work. The `n` scratch bytes and the new `n` payload bytes coexist
+during import, in addition to the input and any runtime overhead.
+No retained `Bytes` allocation is involved.
+The [fault-injection tests](../../../../../lib/tests/std/str-to-string.zy) overwrite the scratch bytes
+before release and check allocation limits, callback order and simultaneous import and release failures.
+
 ## Immutable Owners and Source Bytes
 
 [Bytes](../../../../../lib/std/text/bytes.zy) is a source abstraction with a private address and byte count.

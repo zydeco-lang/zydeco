@@ -106,6 +106,12 @@ Zero-sized allocations require no backing bytes and cannot be dereferenced.
 Release receives the original base, exact requested size and alignment, and matching allocator.
 It must occur exactly once, after the caller has settled the initialized contents and all uses of aliases.
 
+`raw/unsafe/to_string R base size no yes` requires a nonnegative, representable byte count and a readable,
+initialized span that stays live and unchanged until import completes.
+It forwards `memory/to_string`, mapping the failure code to `Fault`.
+The caller retains responsibility for the original storage.
+The [text materializer](views-and-buffers.md#materializing-an-independent-string) manages this lifetime for `Str`.
+
 `null` and signed wrapping `offset` are pure address calculations returning through `Ret`.
 Dereference validity is a separate obligation; an offset calculation does not prove bounds.
 `load_addr` and `store_addr` access unmanaged pointer slots.

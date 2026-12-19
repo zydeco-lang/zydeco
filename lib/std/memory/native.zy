@@ -27,12 +27,17 @@ begin
         ! memory/retain R address size alignment { ! error R no } done
     }
   in
+  let ! to_string (R : CType) (base : Addr) (size : Int) (no : Thk (Fault -> R))
+    (yes : Thk (String -> R))
+  : R =
+      ! memory/to_string R base size { ! error R no } yes
+  in
   pack (= Fault as Fault)
   where
     (
       = allocate,
       #unsafe = (
-        #null = memory/null, #offset = memory/offset, = free, = retain,
+        #null = memory/null, #offset = memory/offset, = free, = retain, = to_string,
         #copy = memory/copy, #fill = memory/fill,
         #load_addr = memory/load_addr, #store_addr = memory/store_addr,
         #load_u8 = scalar/uint8/load_le, #store_u8 = scalar/uint8/store_le,

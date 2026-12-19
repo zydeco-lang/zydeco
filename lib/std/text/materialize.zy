@@ -1,0 +1,56 @@
+-- The scratch address stays private until the matching free. Only the managed result escapes.
+let (/byte_slice) = @(import("../data/package.zy")) in
+let (/Str; /str) = @(import("package.zy")) in
+let (/numeric) = @(import("../primitive/package.zy")) in
+let int = numeric/int in
+begin
+  param val (/Addr; builtin) : @(import("../builtin/memory.zy")) that
+  let (/Alloc; /heap) = builtin |> (@(import("../memory/allocation.zy"))) in
+  let (/Fault; /unsafe) = builtin |> (@(import("../memory/native.zy"))) in
+  let ! try_to_string (R : CType) (allocator : Alloc) (view : Str)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
+    (yes : Thk (String -> R))
+  : R =
+      do size <- ! str/byte_length view;
+      ! int/eq R size 0 { ! yes "" } {
+        do bytes <- ! str/as_byte_slice view;
+        ! allocator/allocate R size 1 no {
+          fn base =>
+            let ! release (prior : Option Fault) (done : Thk R) : R =
+              ! allocator/free R base size 1 { ! cleanup prior } done
+            in
+            let ! failed (fault : Fault) : R =
+              ! release +Some(fault) { ! no fault }
+            in
+            -- Only [0, index) is initialized. Publish once every store has completed.
+            let fix fill (index : Int) : R =
+              ! int/eq R index size {
+                ! unsafe/to_string R base size failed {
+                  fn result => ! release +None() { ! yes result }
+                }
+              } {
+                do item <- ! byte_slice/get bytes index;
+                match item
+                | +None(_) => ! failed +Bounds()
+                | +Some(byte) =>
+                  do target <- ! unsafe/offset base index;
+                  ! unsafe/store_u8 R target byte {
+                    do next <- ! int/add index 1;
+                    ! fill next
+                  }
+                end
+              }
+            in
+            ! fill 0
+        }
+      }
+  in
+  -- Resource failure is fatal for the convenience operation, never a substitute string.
+  let ! to_string (view : Str) : Ret String =
+    @[partial]
+    do +Some(result) <- ! try_to_string (Ret (Option String)) heap view
+      { fn _ => ret +None() } { fn _ _ => ret +None() } { fn text => ret +Some(text) };
+    ret result
+  in
+  (= to_string, = try_to_string)
+end
