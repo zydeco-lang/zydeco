@@ -18,6 +18,7 @@ use std::io::{self, Write};
 use zydeco_abi::{HostIoErrorKind, RuntimeFailure};
 use zydeco_machine::{
     memory::{Address, MemoryError, MemoryLayout, RetainedMemory},
+    transfer::HostTransfer,
     word::RuntimeWord,
 };
 
@@ -33,18 +34,6 @@ use crate::{
 const ARENA_ALIGNMENT: usize = 8;
 const ARENA_CHUNK_BYTES: usize = 64 * 1024;
 const WASM_STRING_LEN_BYTES: usize = core::mem::size_of::<u64>();
-
-/// Published control-transfer record returned by every `Control`-mode Wasm host call.
-///
-/// The Wasm caller reads fields at fixed offsets `0` (`count`), `8` (`closure`),
-/// `16` (`first`), and `24` (`second`) before any subsequent host call occurs.
-#[repr(C)]
-pub struct WasmHostTransfer {
-    pub count: u64,
-    pub closure: u64,
-    pub first: u64,
-    pub second: u64,
-}
 
 struct ArenaChunk {
     ptr: NonNull<u8>,
@@ -99,7 +88,7 @@ struct WasmHostState {
     io: HostIoRuntime,
     retained: RetainedMemory,
     arguments: Vec<u64>,
-    transfer: WasmHostTransfer,
+    transfer: HostTransfer<u64>,
 }
 
 impl WasmHostState {
@@ -110,7 +99,7 @@ impl WasmHostState {
             io: HostIoRuntime::new(),
             retained: RetainedMemory::default(),
             arguments: Vec::new(),
-            transfer: WasmHostTransfer { count: 0, closure: 0, first: 0, second: 0 },
+            transfer: HostTransfer::default(),
         }
     }
 
@@ -156,24 +145,24 @@ impl WasmHostState {
         payload as usize as u64
     }
 
-    fn transfer_none(&mut self, closure: u64) -> *const WasmHostTransfer {
-        self.transfer = WasmHostTransfer { count: 0, closure, first: 0, second: 0 };
+    fn transfer_none(&mut self, closure: u64) -> *const HostTransfer<u64> {
+        self.transfer = HostTransfer::none(closure);
         ptr::addr_of!(self.transfer)
     }
 
-    fn transfer_one(&mut self, closure: u64, first: u64) -> *const WasmHostTransfer {
-        self.transfer = WasmHostTransfer { count: 1, closure, first, second: 0 };
+    fn transfer_one(&mut self, closure: u64, first: u64) -> *const HostTransfer<u64> {
+        self.transfer = HostTransfer::one(closure, first);
         ptr::addr_of!(self.transfer)
     }
 
-    fn transfer_two(&mut self, closure: u64, first: u64, second: u64) -> *const WasmHostTransfer {
-        self.transfer = WasmHostTransfer { count: 2, closure, first, second };
+    fn transfer_two(&mut self, closure: u64, first: u64, second: u64) -> *const HostTransfer<u64> {
+        self.transfer = HostTransfer::two(closure, first, second);
         ptr::addr_of!(self.transfer)
     }
 
     fn transfer_io_error(
         &mut self, continuation: u64, error: io::Error,
-    ) -> *const WasmHostTransfer {
+    ) -> *const HostTransfer<u64> {
         let kind = HostIoErrorKind::from_io_error(&error) as i64;
         let message = self.alloc_string(error.to_string().as_bytes());
         self.transfer_two(continuation, encode_signed(kind), message)
@@ -181,7 +170,7 @@ impl WasmHostState {
 
     fn transfer_io_unit(
         &mut self, result: io::Result<()>, when_error: u64, when_success: u64,
-    ) -> *const WasmHostTransfer {
+    ) -> *const HostTransfer<u64> {
         match result {
             | Ok(()) => self.transfer_none(when_success),
             | Err(error) => self.transfer_io_error(when_error, error),
@@ -190,7 +179,7 @@ impl WasmHostState {
 
     fn transfer_io_value(
         &mut self, result: io::Result<u64>, when_error: u64, when_success: u64,
-    ) -> *const WasmHostTransfer {
+    ) -> *const HostTransfer<u64> {
         match result {
             | Ok(value) => self.transfer_one(when_success, value),
             | Err(error) => self.transfer_io_error(when_error, error),
@@ -199,7 +188,7 @@ impl WasmHostState {
 
     fn transfer_io_bytes(
         &mut self, result: io::Result<(u64, u64)>, when_error: u64, when_success: u64,
-    ) -> *const WasmHostTransfer {
+    ) -> *const HostTransfer<u64> {
         match result {
             | Ok((address, length)) => self.transfer_two(when_success, address, length),
             | Err(error) => self.transfer_io_error(when_error, error),
@@ -208,7 +197,7 @@ impl WasmHostState {
 
     fn transfer_memory_result(
         &mut self, result: Result<Option<u64>, MemoryError>, when_error: u64, when_success: u64,
-    ) -> *const WasmHostTransfer {
+    ) -> *const HostTransfer<u64> {
         match result {
             | Ok(Some(value)) => self.transfer_one(when_success, value),
             | Ok(None) => self.transfer_none(when_success),
@@ -338,7 +327,7 @@ pub extern "C" fn zydeco_runtime_error(code: i32) -> ! {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zydeco_exit(code: u64) -> *const WasmHostTransfer {
+pub extern "C" fn zydeco_exit(code: u64) -> *const HostTransfer<u64> {
     std::process::exit(decode_signed(code) as i32);
 }
 
@@ -364,7 +353,7 @@ pub extern "C" fn zydeco_str_append(first: u64, second: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_str_get_branch(
     string: u64, index: u64, when_none: u64, when_some: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     match scalar_at(unsafe { borrow_wasm_str(string) }, decode_signed(index)) {
         | None => host.transfer_none(when_none),
@@ -375,7 +364,7 @@ pub extern "C" fn zydeco_str_get_branch(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_str_split_once_branch(
     string: u64, separator: u64, when_none: u64, when_some: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let separator = char::from_u32(decode_unsigned(separator) as u32).expect("invalid separator");
     let text = unsafe { borrow_wasm_str(string) };
     let host = state();
@@ -392,7 +381,7 @@ pub extern "C" fn zydeco_str_split_once_branch(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_str_split_at_branch(
     string: u64, index: u64, when_none: u64, when_some: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let text = unsafe { borrow_wasm_str(string) };
     let host = state();
     let Some(split) = split_at_scalar_byte(text, decode_signed(index)) else {
@@ -407,7 +396,7 @@ pub extern "C" fn zydeco_str_split_at_branch(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_str_eq_branch(
     first: u64, second: u64, when_true: u64, when_false: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let equal = unsafe { borrow_wasm_str(first) == borrow_wasm_str(second) };
     state().transfer_none(if equal { when_true } else { when_false })
 }
@@ -415,7 +404,7 @@ pub extern "C" fn zydeco_str_eq_branch(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_str_parse_int_branch(
     string: u64, when_none: u64, when_some: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     match parse_signed_int(unsafe { borrow_wasm_str(string) }).and_then(RuntimeWord::signed) {
         | None => host.transfer_none(when_none),
@@ -439,7 +428,7 @@ pub extern "C" fn zydeco_char_codepoint(character: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_char_from_codepoint_branch(
     codepoint: u64, when_none: u64, when_some: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     match char_from_codepoint(decode_signed(codepoint)) {
         | None => host.transfer_none(when_none),
@@ -515,7 +504,7 @@ pub extern "C" fn zydeco_uint64_from_uint(value: u64, spare: u32) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_int64_to_int_branch(
     value: u64, when_none: u64, when_some: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     match RuntimeWord::signed(unsafe { load_opaque(value) } as i64) {
         | Some(encoded) => host.transfer_one(when_some, encoded),
@@ -526,7 +515,7 @@ pub extern "C" fn zydeco_int64_to_int_branch(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_uint64_to_uint_branch(
     value: u64, when_none: u64, when_some: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     match RuntimeWord::unsigned(unsafe { load_opaque(value) }) {
         | Some(encoded) => host.transfer_one(when_some, encoded),
@@ -544,7 +533,7 @@ pub extern "C" fn zydeco_memory_null() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_memory_allocate(
     size: u64, alignment: u64, error: u64, success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let result = MemoryLayout::for_request(decode_signed(size), decode_signed(alignment))
         .and_then(MemoryLayout::allocate)
         .map(|address| Some(address.expose() as u64));
@@ -554,7 +543,7 @@ pub extern "C" fn zydeco_memory_allocate(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_memory_free(
     address: u64, size: u64, alignment: u64, error: u64, success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let result =
         MemoryLayout::for_request(decode_signed(size), decode_signed(alignment)).map(|layout| {
             unsafe { layout.deallocate(address_from_word(address)) };
@@ -566,7 +555,7 @@ pub extern "C" fn zydeco_memory_free(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_memory_retain(
     address: u64, size: u64, alignment: u64, error: u64, success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     let result = MemoryLayout::for_request(decode_signed(size), decode_signed(alignment))
         .and_then(|layout| unsafe { host.retained.retain(address_from_word(address), layout) })
@@ -577,7 +566,7 @@ pub extern "C" fn zydeco_memory_retain(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_memory_copy(
     source: u64, destination: u64, count: u64, success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let count = decode_signed(count) as usize;
     if count != 0 {
         unsafe {
@@ -594,7 +583,7 @@ pub extern "C" fn zydeco_memory_copy(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_memory_fill(
     address: u64, count: u64, value: u64, success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let count = decode_signed(count) as usize;
     if count != 0 {
         unsafe {
@@ -607,7 +596,7 @@ pub extern "C" fn zydeco_memory_fill(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_memory_from_string(
     string: u64, error: u64, success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let bytes = unsafe { borrow_wasm_str(string) }.as_bytes();
     let host = state();
     match host.retained.import(bytes) {
@@ -621,7 +610,7 @@ pub extern "C" fn zydeco_memory_from_string(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_memory_to_string(
     address: u64, count: u64, error: u64, success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let bytes = unsafe { address_from_word(address).bytes(decode_signed(count) as usize) };
     let host = state();
     match str::from_utf8(bytes) {
@@ -653,7 +642,7 @@ pub extern "C" fn zydeco_stderr() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_io_read(
     reader: u64, count: u64, when_error: u64, when_success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let reader = ReaderHandle::from_raw(decode_unsigned(reader) as usize);
     let count = decode_signed(count);
     let host = state();
@@ -667,7 +656,7 @@ pub extern "C" fn zydeco_io_read(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_io_read_line(
     reader: u64, when_error: u64, when_eof: u64, when_line: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let reader = ReaderHandle::from_raw(decode_unsigned(reader) as usize);
     let host = state();
     match host.io.read_process(reader, LineInput::read_line_bytes) {
@@ -683,7 +672,7 @@ pub extern "C" fn zydeco_io_read_line(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_io_read_all(
     reader: u64, when_error: u64, when_success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let reader = ReaderHandle::from_raw(decode_unsigned(reader) as usize);
     let host = state();
     let result = host
@@ -696,7 +685,7 @@ pub extern "C" fn zydeco_io_read_all(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_io_write_all(
     writer: u64, address: u64, length: u64, when_error: u64, when_success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let writer = WriterHandle::from_raw(decode_unsigned(writer) as usize);
     let bytes = unsafe { address_from_word(address).bytes(decode_signed(length) as usize) };
     let host = state();
@@ -707,7 +696,7 @@ pub extern "C" fn zydeco_io_write_all(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_io_flush(
     writer: u64, when_error: u64, when_success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let writer = WriterHandle::from_raw(decode_unsigned(writer) as usize);
     let host = state();
     let result = host.io.write_process(writer, |handle| handle.flush());
@@ -717,7 +706,7 @@ pub extern "C" fn zydeco_io_flush(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_io_close_reader(
     reader: u64, when_error: u64, when_success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let reader = ReaderHandle::from_raw(decode_unsigned(reader) as usize);
     let host = state();
     let result = host.io.close_reader(reader);
@@ -727,7 +716,7 @@ pub extern "C" fn zydeco_io_close_reader(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_io_close_writer(
     writer: u64, when_error: u64, when_success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let writer = WriterHandle::from_raw(decode_unsigned(writer) as usize);
     let host = state();
     let result = host.io.close_writer_process(writer);
@@ -737,7 +726,7 @@ pub extern "C" fn zydeco_io_close_writer(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_fs_open_reader(
     path: u64, when_error: u64, when_success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     let result = host
         .io
@@ -749,7 +738,7 @@ pub extern "C" fn zydeco_fs_open_reader(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_fs_create_writer(
     path: u64, when_error: u64, when_success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     let result = host
         .io
@@ -761,7 +750,7 @@ pub extern "C" fn zydeco_fs_create_writer(
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_fs_append_writer(
     path: u64, when_error: u64, when_success: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     let result = host
         .io
@@ -773,7 +762,7 @@ pub extern "C" fn zydeco_fs_append_writer(
 /* ------------------------------- Legacy OS -------------------------------- */
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zydeco_read_line(continuation: u64) -> *const WasmHostTransfer {
+pub extern "C" fn zydeco_read_line(continuation: u64) -> *const HostTransfer<u64> {
     let host = state();
     let line = host
         .io
@@ -786,7 +775,7 @@ pub extern "C" fn zydeco_read_line(continuation: u64) -> *const WasmHostTransfer
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_read_line_as_int_branch(
     when_invalid: u64, when_valid: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     let line = host
         .io
@@ -799,7 +788,7 @@ pub extern "C" fn zydeco_read_line_as_int_branch(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zydeco_read_till_eof(continuation: u64) -> *const WasmHostTransfer {
+pub extern "C" fn zydeco_read_till_eof(continuation: u64) -> *const HostTransfer<u64> {
     let host = state();
     let remaining = host
         .io
@@ -810,7 +799,7 @@ pub extern "C" fn zydeco_read_till_eof(continuation: u64) -> *const WasmHostTran
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zydeco_write_str(string: u64, continuation: u64) -> *const WasmHostTransfer {
+pub extern "C" fn zydeco_write_str(string: u64, continuation: u64) -> *const HostTransfer<u64> {
     let bytes = unsafe { borrow_wasm_str(string) }.as_bytes();
     let host = state();
     host.io
@@ -823,7 +812,7 @@ pub extern "C" fn zydeco_write_str(string: u64, continuation: u64) -> *const Was
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zydeco_write_int(integer: u64, continuation: u64) -> *const WasmHostTransfer {
+pub extern "C" fn zydeco_write_int(integer: u64, continuation: u64) -> *const HostTransfer<u64> {
     let value = decode_signed(integer);
     let host = state();
     host.io
@@ -836,7 +825,7 @@ pub extern "C" fn zydeco_write_int(integer: u64, continuation: u64) -> *const Wa
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zydeco_write_line(line: u64, continuation: u64) -> *const WasmHostTransfer {
+pub extern "C" fn zydeco_write_line(line: u64, continuation: u64) -> *const HostTransfer<u64> {
     let text = unsafe { borrow_wasm_str(line) };
     let host = state();
     host.io
@@ -851,7 +840,7 @@ pub extern "C" fn zydeco_write_line(line: u64, continuation: u64) -> *const Wasm
 #[unsafe(no_mangle)]
 pub extern "C" fn zydeco_arg_at(
     index: u64, when_none: u64, when_some: u64,
-) -> *const WasmHostTransfer {
+) -> *const HostTransfer<u64> {
     let host = state();
     let argument = usize::try_from(decode_signed(index))
         .ok()
@@ -863,7 +852,7 @@ pub extern "C" fn zydeco_arg_at(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zydeco_random_int(continuation: u64) -> *const WasmHostTransfer {
+pub extern "C" fn zydeco_random_int(continuation: u64) -> *const HostTransfer<u64> {
     let Ok(integer) = random_signed_int() else {
         let _ = writeln!(io::stderr().lock(), "Zydeco runtime: cannot read random source");
         std::process::exit(1);

@@ -1,21 +1,7 @@
 //! Portable 64-bit native runtime ABI contract shared by `zydeco-cranelift` and `runtime`.
 
 use crate::native::{AllocationKind, WORD_BYTES, Word};
-
-/// A host control-call continuation transfer written by control builtins and consumed
-/// immediately by generated Cranelift code.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(C)]
-pub struct ClifHostTransfer<W> {
-    /// Number of arguments delivered to the target closure (`0`, `1`, or `2`).
-    pub arity: W,
-    /// Pointer to the target `Closure` record `[environment, code]`.
-    pub closure: W,
-    /// First continuation argument when `arity >= 1`.
-    pub first: W,
-    /// Second continuation argument when `arity == 2`.
-    pub second: W,
-}
+use crate::transfer::{HostTransfer, TransferField};
 
 /// Fixed-offset VM context header shared between `zydeco-cranelift` generated code and
 /// `runtime/clif.rs`.
@@ -30,7 +16,7 @@ pub struct ClifVmCtxHeader {
     pub sps_sp: *mut Word,
     pub sps_base: *mut Word,
     pub sps_limit: *mut Word,
-    pub transfer: ClifHostTransfer<Word>,
+    pub transfer: HostTransfer<Word>,
 }
 
 pub const VMCTX_ALLOC_PTR: i32 = 0;
@@ -38,10 +24,11 @@ pub const VMCTX_ALLOC_LIMIT: i32 = 8;
 pub const VMCTX_SPS_SP: i32 = 16;
 pub const VMCTX_SPS_BASE: i32 = 24;
 pub const VMCTX_SPS_LIMIT: i32 = 32;
-pub const VMCTX_TRANSFER_ARITY: i32 = 40;
-pub const VMCTX_TRANSFER_CLOSURE: i32 = 48;
-pub const VMCTX_TRANSFER_FIRST: i32 = 56;
-pub const VMCTX_TRANSFER_SECOND: i32 = 64;
+
+/// Five 64-bit slots precede the record, even if the compiler runs on a narrower host.
+pub const fn vmctx_transfer_offset(field: TransferField) -> i32 {
+    (5 * WORD_BYTES + field.offset()) as i32
+}
 
 pub const BLOCK_HEADER_BYTES: usize = 8;
 pub const BLOCK_HEADER_SIZE_SHIFT: u32 = 8;
@@ -74,21 +61,9 @@ const _: () = {
     assert!(offset_of!(ClifVmCtxHeader, sps_base) as i32 == VMCTX_SPS_BASE);
     assert!(offset_of!(ClifVmCtxHeader, sps_limit) as i32 == VMCTX_SPS_LIMIT);
     assert!(
-        offset_of!(ClifVmCtxHeader, transfer) + offset_of!(ClifHostTransfer<Word>, arity)
-            == VMCTX_TRANSFER_ARITY as usize
+        offset_of!(ClifVmCtxHeader, transfer) as i32 == vmctx_transfer_offset(TransferField::Arity)
     );
-    assert!(
-        offset_of!(ClifVmCtxHeader, transfer) + offset_of!(ClifHostTransfer<Word>, closure)
-            == VMCTX_TRANSFER_CLOSURE as usize
-    );
-    assert!(
-        offset_of!(ClifVmCtxHeader, transfer) + offset_of!(ClifHostTransfer<Word>, first)
-            == VMCTX_TRANSFER_FIRST as usize
-    );
-    assert!(
-        offset_of!(ClifVmCtxHeader, transfer) + offset_of!(ClifHostTransfer<Word>, second)
-            == VMCTX_TRANSFER_SECOND as usize
-    );
+    assert!(size_of::<ClifVmCtxHeader>() == 72);
 };
 
 include!(concat!(env!("OUT_DIR"), "/clif_contract.rs"));

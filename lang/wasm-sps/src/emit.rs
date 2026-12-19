@@ -1,14 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    DataSymbol, ENTRY_SYMBOL, EncodedScalar, FuncRef, HostCallKind, HostImport, HostSections,
-    Limits, PointerLocal, ProductFields, RelocFunction, RuntimeFailure, RuntimeWord, StaticString,
+    DataSymbol, ENTRY_SYMBOL, EncodedScalar, FuncRef, HostImport, HostSections, Limits,
+    PointerLocal, ProductFields, RelocFunction, RuntimeFailure, RuntimeWord, StaticString,
     StringTable, TableSymbol, WORD_MEMORY, WasmEmitError, WasmModule, WasmObjectBuilder,
     WasmRuntimeFailure, WordEmitter, WordError,
 };
 use thiserror::Error;
 use wasm_encoder::{BlockType, Instruction as WasmInstruction, MemArg, ValType};
 use zydeco_abi::HostCallMode;
+use zydeco_machine::{closure::ClosureField, transfer::TransferField};
 use zydeco_stackir::SpsLowProgram;
 use zydeco_stackir::low::{
     LocalUnboxing,
@@ -146,7 +147,7 @@ impl LocalPlan {
             Self::take(&mut next, "SPS scalar local count")?;
         }
         let local_count = next - 1;
-        // One trailing i32 local follows the i64 locals to hold `*const WasmHostTransfer`.
+        // One trailing i32 local follows the i64 locals to hold `*const HostTransfer<u64>`.
         let transfer_ptr = next;
 
         Ok(Self {
@@ -522,16 +523,7 @@ impl<'p> ModulePlan<'p> {
             .enumerate()
             .map(|(offset, role)| {
                 let offset = Limits::u32(offset, "host import count")?;
-                Ok(HostImport {
-                    function: FuncRef(first_host_function + offset),
-                    name: format!("zydeco_{}", role.host_name()),
-                    arity: role.arity(),
-                    mode: match role.call_mode() {
-                        | HostCallMode::Returning => HostCallKind::Returning,
-                        | HostCallMode::Control => HostCallKind::Control,
-                    },
-                    spare: role.spare_box(),
-                })
+                Ok(HostImport { function: FuncRef(first_host_function + offset), role })
             })
             .collect::<Result<Vec<_>, EmitError>>()?;
         let import_count = first_host_function
@@ -574,10 +566,10 @@ impl<'p> ModulePlan<'p> {
         self.strings.get(&value).copied().ok_or(EmitError::MissingString(value))
     }
 
-    fn host(&self, role: HostOp) -> Result<&HostImport, EmitError> {
+    fn host(&self, role: HostOp) -> Result<HostImport, EmitError> {
         self.host_functions
             .get(&role)
-            .map(|index| &self.host_imports[*index])
+            .map(|index| self.host_imports[*index])
             .ok_or(EmitError::MissingHostImport(role))
     }
 
@@ -888,9 +880,9 @@ impl<'a> CaseEncoder<'a> {
                         self.emit_value(package)?;
                         self.function
                             .instruction(&WasmInstruction::LocalSet(self.locals.scratch_word));
-                        self.load_local_word(self.locals.scratch_word, 0);
+                        self.load_closure_field(ClosureField::Environment);
                         self.emit_pattern(environment)?;
-                        self.load_local_word(self.locals.scratch_word, 1);
+                        self.load_closure_field(ClosureField::Code);
                         self.emit_pattern(code)?;
                         id = body;
                     }
@@ -1181,18 +1173,19 @@ impl<'a> CaseEncoder<'a> {
     }
 
     fn emit_extern(&mut self, role: HostOp, stack: StackId) -> Result<(), EmitError> {
-        let import = self.plan.host(role)?.clone();
+        let import = self.plan.host(role)?;
         self.emit_stack(stack)?;
         self.function.instruction(&WasmInstruction::LocalSet(0));
-        for _ in 0..import.arity {
+        for _ in 0..import.role.arity() {
             self.function.instruction(&WasmInstruction::LocalGet(0));
             self.pop_frame();
         }
-        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION).spare_box(import.spare);
+        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
+            .spare_box(import.role.spare_box());
         self.function.call(import.function);
-        match import.mode {
-            | HostCallKind::Returning => self.resume_returning_call(),
-            | HostCallKind::Control => self.resume_control_call(),
+        match import.role.call_mode() {
+            | HostCallMode::Returning => self.resume_returning_call(),
+            | HostCallMode::Control => self.resume_control_call(),
         }
         Ok(())
     }
@@ -1213,39 +1206,34 @@ impl<'a> CaseEncoder<'a> {
     fn resume_control_call(&mut self) {
         self.function.instruction(&WasmInstruction::LocalSet(self.locals.transfer_ptr));
 
-        self.load_transfer_word(0);
-        self.function.instruction(&WasmInstruction::I64Const(2));
+        let arguments = TransferField::ARGUMENTS;
+        self.load_transfer_word(TransferField::Arity);
+        self.function.instruction(&WasmInstruction::LocalTee(self.locals.result));
+        self.function.instruction(&WasmInstruction::I64Const(arguments.len() as i64));
         self.function.instruction(&WasmInstruction::I64GtU);
         self.function.instruction(&WasmInstruction::If(BlockType::Empty));
         self.function.instruction(&WasmInstruction::Unreachable);
         self.function.instruction(&WasmInstruction::End);
 
-        self.load_transfer_word(0);
-        self.function.instruction(&WasmInstruction::I64Const(2));
-        self.function.instruction(&WasmInstruction::I64Eq);
-        self.function.instruction(&WasmInstruction::If(BlockType::Empty));
-        self.load_transfer_word(24);
-        self.function.instruction(&WasmInstruction::LocalGet(0));
-        self.function.call(HostSections::PUSH_FUNCTION);
-        self.function.instruction(&WasmInstruction::LocalSet(0));
-        self.function.instruction(&WasmInstruction::End);
+        // The stack helper changes depth only. The host record remains valid across pushes.
+        for (index, field) in arguments.into_iter().enumerate().rev() {
+            self.function.instruction(&WasmInstruction::LocalGet(self.locals.result));
+            self.function.instruction(&WasmInstruction::I64Const(index as i64));
+            self.function.instruction(&WasmInstruction::I64GtU);
+            self.function.instruction(&WasmInstruction::If(BlockType::Empty));
+            self.load_transfer_word(field);
+            self.function.instruction(&WasmInstruction::LocalGet(0));
+            self.function.call(HostSections::PUSH_FUNCTION);
+            self.function.instruction(&WasmInstruction::LocalSet(0));
+            self.function.instruction(&WasmInstruction::End);
+        }
 
-        self.load_transfer_word(0);
-        self.function.instruction(&WasmInstruction::I64Eqz);
-        self.function.instruction(&WasmInstruction::I32Eqz);
-        self.function.instruction(&WasmInstruction::If(BlockType::Empty));
-        self.load_transfer_word(16);
-        self.function.instruction(&WasmInstruction::LocalGet(0));
-        self.function.call(HostSections::PUSH_FUNCTION);
-        self.function.instruction(&WasmInstruction::LocalSet(0));
-        self.function.instruction(&WasmInstruction::End);
-
-        self.load_transfer_word(8);
+        self.load_transfer_word(TransferField::Closure);
         self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_word));
-        self.load_local_word(self.locals.scratch_word, 0);
+        self.load_closure_field(ClosureField::Environment);
         self.function.instruction(&WasmInstruction::LocalGet(0));
         self.function.call(HostSections::PUSH_FUNCTION);
-        self.load_local_word(self.locals.scratch_word, 1);
+        self.load_closure_field(ClosureField::Code);
         self.emit_indirect_tail_call();
     }
 
@@ -1317,7 +1305,17 @@ impl<'a> CaseEncoder<'a> {
             .instruction(&WasmInstruction::I64Load(ProductFields::word_at_const(index as u32)));
     }
 
-    fn load_transfer_word(&mut self, offset: u64) {
+    fn load_closure_field(&mut self, field: ClosureField) {
+        self.function.instruction(&WasmInstruction::LocalGet(self.locals.scratch_word));
+        self.function.instruction(&WasmInstruction::I32WrapI64);
+        self.function.instruction(&WasmInstruction::I64Load(MemArg {
+            offset: field.offset() as u64,
+            ..WORD_MEMORY
+        }));
+    }
+
+    fn load_transfer_word(&mut self, field: TransferField) {
+        let offset = field.offset() as u64;
         self.function.instruction(&WasmInstruction::LocalGet(self.locals.transfer_ptr));
         self.function.instruction(&WasmInstruction::I64Load(MemArg { offset, ..WORD_MEMORY }));
     }

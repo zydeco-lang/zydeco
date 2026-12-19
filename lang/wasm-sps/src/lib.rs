@@ -26,8 +26,8 @@ pub use emit::{EmitError, Emitter};
 pub use module::WasmModule;
 
 pub(crate) use host::{
-    ENTRY_SYMBOL, HostCallKind, HostImport, HostSections, RuntimeFailure, StaticString,
-    StringTable, WasmRuntimeFailure,
+    ENTRY_SYMBOL, HostImport, HostSections, RuntimeFailure, StaticString, StringTable,
+    WasmRuntimeFailure,
 };
 pub(crate) use object::{DataSymbol, FuncRef, RelocFunction, TableSymbol, WasmObjectBuilder};
 pub(crate) use word::{

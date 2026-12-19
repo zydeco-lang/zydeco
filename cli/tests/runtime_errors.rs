@@ -72,6 +72,38 @@ impl RuntimeFixture {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn host_transfers_preserve_the_environment_arguments_and_caller() {
+    let fixture = RuntimeFixture::new();
+    // Split delivers two distinct words, parsing delivers one on success and none on failure.
+    // Each selected closure needs a captured value, and the caller still needs its own bias.
+    let program = r#"
+do bias <- ! string/length "abc";
+do input <- ! string/append "12:" "34";
+do pair <- ! string/split_once (Ret Int) input ':' { ret -1 } {
+  fn left right =>
+    do first <- ! string/parse_int (Ret Int) left { ret -2 } {
+      fn x => ! numeric/int/add x bias
+    };
+    ! string/parse_int (Ret Int) right { ret -3 } {
+      fn y => ! string/parse_int (Ret Int) input {
+        do high <- ! numeric/int/mul first 100;
+        ! numeric/int/add high y
+      } { fn _ => ret -4 }
+    }
+};
+do answer <- ! numeric/int/sub pair bias;
+! system/stdio/write_int answer { ! process/exit 0 }
+"#;
+    for backend in ["interpreter", "exe", "wasm-sps"] {
+        let output = fixture.run(program, backend);
+        assert!(output.status.success(), "{backend}: {output:?}");
+        assert_eq!(output.stdout, b"1531", "{backend}");
+        assert!(output.stderr.is_empty(), "{backend}: {output:?}");
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn inline_arithmetic_executes_at_every_numeric_width() {
     let fixture = RuntimeFixture::new();
     let mut cases = Vec::new();

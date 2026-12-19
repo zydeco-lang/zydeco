@@ -2,7 +2,8 @@
 //!
 //! [`word`] owns the common scalar representation. [`native`] defines tagged native machine
 //! words, [`clif`] defines the portable Cranelift VM-context contract, [`closure`] defines the
-//! runtime closure layout, and [`memory`] defines unmanaged native memory allocations.
+//! runtime closure layout, [`transfer`] defines host control transfers and [`memory`] defines
+//! unmanaged native memory allocations.
 //! The `runtime` feature enables target-side bindings. The `bundle` feature embeds
 //! these sources so a compiler can supply its exact model to a standalone stub build.
 
@@ -14,6 +15,7 @@ pub mod clif;
 pub mod closure;
 pub mod memory;
 pub mod native;
+pub mod transfer;
 pub mod word;
 
 #[cfg(feature = "bundle")]

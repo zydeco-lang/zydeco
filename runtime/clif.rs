@@ -18,9 +18,10 @@ use zydeco_host::{
     },
 };
 use zydeco_machine::{
-    clif::{ClifHostTransfer, ClifVmCtxHeader},
+    clif::ClifVmCtxHeader,
     memory::RetainedMemory,
     native::{AllocationKind, IMMEDIATE_TAG, Immediate, Word},
+    transfer::HostTransfer,
 };
 
 const INITIAL_SPS_WORDS: usize = 1024;
@@ -76,7 +77,7 @@ impl ClifRuntimeInstance {
                 sps_sp: sps_base,
                 sps_base,
                 sps_limit,
-                transfer: ClifHostTransfer::default(),
+                transfer: HostTransfer::default(),
             },
             heap,
             sps_storage,
@@ -117,7 +118,7 @@ impl ClifRuntimeInstance {
         if self.sps_storage.len() > SHRINK_SPS_WORDS {
             self.sps_storage = vec![0_usize; INITIAL_SPS_WORDS].into_boxed_slice();
         }
-        self.header.transfer = ClifHostTransfer::default();
+        self.header.transfer = HostTransfer::default();
         self.refresh_bump_bounds();
         self.refresh_sps_bounds(0);
     }
@@ -164,15 +165,15 @@ impl ClifRuntimeInstance {
     }
 
     pub(super) fn set_transfer_none(&mut self, closure: Word) {
-        self.header.transfer = ClifHostTransfer { arity: 0, closure, first: 0, second: 0 };
+        self.header.transfer = HostTransfer::none(closure);
     }
 
     pub(super) fn set_transfer_one(&mut self, closure: Word, first: Word) {
-        self.header.transfer = ClifHostTransfer { arity: 1, closure, first, second: 0 };
+        self.header.transfer = HostTransfer::one(closure, first);
     }
 
     pub(super) fn set_transfer_two(&mut self, closure: Word, first: Word, second: Word) {
-        self.header.transfer = ClifHostTransfer { arity: 2, closure, first, second };
+        self.header.transfer = HostTransfer::two(closure, first, second);
     }
 }
 

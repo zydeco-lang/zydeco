@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use wasm_encoder::{Instruction, ValType};
-use zydeco_syntax::{SpareBox, Utf8String};
+use zydeco_abi::{HostCallMode, HostOp};
+use zydeco_syntax::Utf8String;
 
 pub use zydeco_abi::RuntimeFailure;
 
@@ -30,23 +31,11 @@ impl WasmRuntimeFailure {
     }
 }
 
-/// Whether a host call returns its result or transfers control.
+/// Keep the declaration and every use tied to the same builtin metadata.
 #[derive(Clone, Copy)]
-pub enum HostCallKind {
-    /// The call returns one word that replaces an argument of the continuation.
-    Returning,
-    /// The call returns a pointer (`i32`) to a `WasmHostTransfer` record.
-    Control,
-}
-
-/// One planned host import.
-#[derive(Clone)]
 pub struct HostImport {
     pub function: FuncRef,
-    pub name: String,
-    pub arity: usize,
-    pub mode: HostCallKind,
-    pub spare: Option<SpareBox>,
+    pub role: HostOp,
 }
 
 /// The static-data placement of one string inside `.rodata.strings`.
@@ -129,16 +118,17 @@ impl HostSections {
         next_type += 1;
 
         for import in host_imports {
-            let mut parameters = vec![ValType::I64; import.arity];
-            if import.spare.is_some() {
+            let mut parameters = vec![ValType::I64; import.role.arity()];
+            if import.role.spare_box().is_some() {
                 parameters.push(ValType::I32);
             }
-            let results = match import.mode {
-                | HostCallKind::Returning => ValType::I64,
-                | HostCallKind::Control => ValType::I32,
+            let results = match import.role.call_mode() {
+                | HostCallMode::Returning => ValType::I64,
+                | HostCallMode::Control => ValType::I32,
             };
             builder.types_mut().ty().function(parameters, [results]);
-            let assigned = builder.import_function(&import.name, next_type);
+            let assigned =
+                builder.import_function(format!("zydeco_{}", import.role.host_name()), next_type);
             debug_assert_eq!(assigned, import.function);
             next_type += 1;
         }

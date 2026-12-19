@@ -12,12 +12,13 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::Module;
 use cranelift_object::ObjectModule;
 use zydeco_abi::{HostCallMode, RuntimeFailure, SpareBox};
-use zydeco_machine::clif::{
-    ALLOC_KIND_OPAQUE, VMCTX_SPS_LIMIT, VMCTX_SPS_SP, VMCTX_TRANSFER_ARITY, VMCTX_TRANSFER_CLOSURE,
-    VMCTX_TRANSFER_FIRST, VMCTX_TRANSFER_SECOND,
-};
-use zydeco_machine::closure::ClosureField;
 use zydeco_machine::word::ScalarRepresentation;
+use zydeco_machine::{
+    clif::{ALLOC_KIND_OPAQUE, VMCTX_SPS_LIMIT, VMCTX_SPS_SP, vmctx_transfer_offset},
+    closure::ClosureField,
+    native::WORD_BYTES,
+    transfer::TransferField,
+};
 use zydeco_stackir::low::syntax::{ExternalFunction, StackId};
 use zydeco_syntax::{
     ForeignImport, ForeignParameter, ForeignResult, ForeignSignature, HostOp, IntegerType,
@@ -127,85 +128,50 @@ fn emit_host_call(
             let host_ref = em.func_ref(host_id);
             em.builder.ins().call(host_ref, &call_args);
 
-            let arity = em.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                em.vmctx,
-                VMCTX_TRANSFER_ARITY,
+            let load = |em: &mut CaseEmitter<'_, '_>, field| {
+                em.builder.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    em.vmctx,
+                    vmctx_transfer_offset(field),
+                )
+            };
+            let arity = load(em, TransferField::Arity);
+            let arguments = TransferField::ARGUMENTS;
+            let invalid = em.builder.ins().icmp_imm_s(
+                IntCC::UnsignedGreaterThan,
+                arity,
+                arguments.len() as i64,
             );
-            let closure = em.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                em.vmctx,
-                VMCTX_TRANSFER_CLOSURE,
-            );
-            let first = em.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                em.vmctx,
-                VMCTX_TRANSFER_FIRST,
-            );
-            let second = em.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                em.vmctx,
-                VMCTX_TRANSFER_SECOND,
-            );
+            em.builder.ins().trapnz(invalid, TrapCode::user(1).expect("user trap code 1"));
 
-            em.ensure_sps_space(3);
-            let sp = em.current_sp();
-            let b0 = em.builder.create_block();
-            let b1_or_2 = em.builder.create_block();
-            let b1 = em.builder.create_block();
-            let b2 = em.builder.create_block();
-            let dispatch = em.builder.create_block();
-            em.builder.append_block_param(dispatch, types::I64);
-
-            let is_zero = em.builder.ins().icmp_imm_s(IntCC::Equal, arity, 0);
-            em.builder.ins().brif(is_zero, b0, &[], b1_or_2, &[]);
-
-            em.builder.switch_to_block(b1_or_2);
-            let is_one = em.builder.ins().icmp_imm_s(IntCC::Equal, arity, 1);
-            em.builder.ins().brif(is_one, b1, &[], b2, &[]);
-
-            em.builder.switch_to_block(b0);
-            let env0 = em.builder.ins().load(
+            // Stack growth preserves the transfer record. Reserve the whole prefix once.
+            em.ensure_sps_space(1 + arguments.len());
+            let mut sp = em.current_sp();
+            for (index, field) in arguments.into_iter().enumerate().rev() {
+                let push = em.builder.create_block();
+                let next = em.builder.create_block();
+                em.builder.append_block_param(next, types::I64);
+                let present =
+                    em.builder.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, arity, index as i64);
+                em.builder.ins().brif(present, push, &[], next, &[BlockArg::Value(sp)]);
+                em.builder.switch_to_block(push);
+                let value = load(em, field);
+                em.builder.ins().store(MemFlagsData::trusted(), value, sp, 0);
+                let advanced = em.builder.ins().iadd_imm_s(sp, WORD_BYTES as i64);
+                em.builder.ins().jump(next, &[BlockArg::Value(advanced)]);
+                em.builder.switch_to_block(next);
+                sp = em.builder.block_params(next)[0];
+            }
+            let closure = load(em, TransferField::Closure);
+            let env = em.builder.ins().load(
                 types::I64,
                 MemFlagsData::trusted(),
                 closure,
                 ClosureField::Environment.offset() as i32,
             );
-            em.builder.ins().store(MemFlagsData::trusted(), env0, sp, 0);
-            let sp0 = em.builder.ins().iadd_imm_s(sp, 8);
-            em.builder.ins().jump(dispatch, &[BlockArg::Value(sp0)]);
-
-            em.builder.switch_to_block(b1);
-            em.builder.ins().store(MemFlagsData::trusted(), first, sp, 0);
-            let env1 = em.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                closure,
-                ClosureField::Environment.offset() as i32,
-            );
-            em.builder.ins().store(MemFlagsData::trusted(), env1, sp, 8);
-            let sp1 = em.builder.ins().iadd_imm_s(sp, 16);
-            em.builder.ins().jump(dispatch, &[BlockArg::Value(sp1)]);
-
-            em.builder.switch_to_block(b2);
-            em.builder.ins().store(MemFlagsData::trusted(), second, sp, 0);
-            em.builder.ins().store(MemFlagsData::trusted(), first, sp, 8);
-            let env2 = em.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                closure,
-                ClosureField::Environment.offset() as i32,
-            );
-            em.builder.ins().store(MemFlagsData::trusted(), env2, sp, 16);
-            let sp2 = em.builder.ins().iadd_imm_s(sp, 24);
-            em.builder.ins().jump(dispatch, &[BlockArg::Value(sp2)]);
-
-            em.builder.switch_to_block(dispatch);
-            let final_sp = em.builder.block_params(dispatch)[0];
+            em.builder.ins().store(MemFlagsData::trusted(), env, sp, 0);
+            let final_sp = em.builder.ins().iadd_imm_s(sp, WORD_BYTES as i64);
             em.set_sp(final_sp);
             let code = em.builder.ins().load(
                 types::I64,
