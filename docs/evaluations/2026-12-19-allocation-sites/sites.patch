@@ -1,0 +1,156 @@
+diff --git a/lang/cranelift/src/lower.rs b/lang/cranelift/src/lower.rs
+index 3fc1602a..be4279da 100644
+--- a/lang/cranelift/src/lower.rs
++++ b/lang/cranelift/src/lower.rs
+@@ -1230,6 +1230,28 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
+     }
+
++    fn mark(&mut self, id: ValueId, words: usize) {
++        use std::sync::atomic::{AtomicI64, Ordering};
++        static NEXT: AtomicI64 = AtomicI64::new(1);
++        let n = NEXT.fetch_add(1, Ordering::Relaxed); assert!(n < 16000);
++        eprintln!("HIT {n} {id:?} {words}");
++        let role = zydeco_syntax::HostOp::Builtin(zydeco_syntax::BuiltinValueRole::WriteInt);
++        let f = self.func_ref(self.symbols.hosts[&role]);
++        let index = self.builder.ins().iconst(types::I64, n);
++        let flag = self.builder.ins().iconst(types::I64, 0);
++        self.builder.ins().call(f, &[self.vmctx, index, flag]);
++    }
+     fn emit_value_inner(&mut self, id: ValueId) -> Result<EvalValue, EmitError> {
+         let unboxed = self.plan.layout.unboxing().values.contains(id);
++        match &self.arena.inner.values[id] {
++            Value::Ext(ValueExt::Block(sps::Block { entry: sps::EntryParameters::Continuation { .. }, .. })) => self.mark(id, 0),
++            Value::Ext(ValueExt::ClosurePackage(_)) if !unboxed => self.mark(id, 2),
++            Value::VCons(v) if !unboxed => self.mark(id, v.items.len()),
++            Value::Ctor(sps::Ctor(_, body)) if self.arena.inner.nullary_ctor_tag(id).is_none() => {
++                let words = if self.plan.layout.unboxing().inline_ctor_payloads.contains(*body)
++                    && let Value::VCons(v) = &self.arena.inner.values[body] { 1 + v.items.len() } else { 2 };
++                self.mark(id, words);
++            }
++            _ => {}
++        }
+         match self.arena.inner.values[&id].clone() {
+             | Value::Hole(_) | Value::Triv(_) => {
+diff --git a/lang/host/src/wasm.rs b/lang/host/src/wasm.rs
+index ab530d8d..e82e8cbe 100644
+--- a/lang/host/src/wasm.rs
++++ b/lang/host/src/wasm.rs
+@@ -286,4 +286,5 @@ pub extern "C" fn zydeco_runtime_error(code: i32) -> ! {
+ #[unsafe(no_mangle)]
+ pub extern "C" fn zydeco_exit(code: u64) -> *const HostTransfer<u64> {
++    sites();
+     std::process::exit(decode_signed(code) as i32);
+ }
+@@ -701,6 +702,17 @@ pub extern "C" fn zydeco_write_str(string: u64, continuation: u64) -> *const Hos
+ }
+
++static HITS: [core::sync::atomic::AtomicU64; 16384] = [const { core::sync::atomic::AtomicU64::new(0) }; 16384];
++fn sites() {
++    for (n, slot) in HITS.iter().enumerate() {
++        let count = slot.load(core::sync::atomic::Ordering::Relaxed);
++        if count != 0 { std::eprintln!("COUNT {n} {count}"); }
++    }
++}
+ #[unsafe(no_mangle)]
+ pub extern "C" fn zydeco_write_int(integer: u64, continuation: u64) -> *const HostTransfer<u64> {
++    if continuation == 0 {
++        HITS[integer as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
++        return core::ptr::null();
++    }
+     let value = decode_signed(integer);
+     let host = state();
+diff --git a/lang/stackir/src/low/layout.rs b/lang/stackir/src/low/layout.rs
+index d308116d..e3bd6c35 100644
+--- a/lang/stackir/src/low/layout.rs
++++ b/lang/stackir/src/low/layout.rs
+@@ -153,4 +153,23 @@ impl<'p> CallLayout<'p> {
+         let arena = &program.arena().inner;
+         let unboxing = LocalUnboxing::with_policy(program, policy);
++        for (id, value) in arena.values.iter() {
++            let src = program.arena().admin.term_site(id);
++            let names = if let Value::VCons(v) = value {
++                v.items.iter().map(|i| match &arena.values[i] {
++                    Value::Var(d) => format!("{}", program.arena().admin.defs[d]),
++                    _ => "_".into(),
++                }).collect::<Vec<_>>().join(",")
++            } else { String::new() };
++            eprintln!("SITE {id:?}\t{src:?}\t{names}\t{value:?}");
++            if let Value::Ext(ValueExt::ClosurePackage(p)) = value {
++                eprintln!("ENV {id:?} {:?} {:?}", p.environment, p.code);
++            }
++        }
++        for (_, stack) in arena.stacks.iter() {
++            if let Stack::Ext(StackExt::ContinuationPackage(p)) = stack
++                && let Stack::Arg(Cons(v, _)) = arena.stacks[p.residual] {
++                eprintln!("KONT {:?} {v:?} {}", p.code, unboxing.captures.expands(v));
++            }
++        }
+         unboxing.captures.check(arena)?;
+         Ok(Self { arena, unboxing })
+diff --git a/lang/wasm-sps/src/emit.rs b/lang/wasm-sps/src/emit.rs
+index 3b7cef49..0b92d694 100644
+--- a/lang/wasm-sps/src/emit.rs
++++ b/lang/wasm-sps/src/emit.rs
+@@ -976,7 +976,25 @@ impl<'a> CaseEncoder<'a> {
+     }
+
++    fn mark(&mut self, id: ValueId, words: usize) {
++        use std::sync::atomic::{AtomicI64, Ordering};
++        static NEXT: AtomicI64 = AtomicI64::new(1);
++        let n = NEXT.fetch_add(1, Ordering::Relaxed); assert!(n < 16000);
++        eprintln!("HIT {n} {id:?} {words}");
++        let role = zydeco_syntax::HostOp::Builtin(zydeco_syntax::BuiltinValueRole::WriteInt);
++        self.function.instruction(&WasmInstruction::I64Const(n));
++        self.function.instruction(&WasmInstruction::I64Const(0));
++        self.function.call(self.plan.host(role).unwrap().function);
++        self.function.instruction(&WasmInstruction::Drop);
++    }
+     fn emit_value(&mut self, id: ValueId) -> Result<(), EmitError> {
+         zydeco_foundation::stack::maybe_grow(|| {
+             let target = self.locals.value(id)?;
++            match &self.plan.arena.values[id] {
++                sps::Value::Ext(sps::ValueExt::Block(Block { entry: sps::EntryParameters::Continuation { .. }, .. })) => self.mark(id, 0),
++                sps::Value::Ext(sps::ValueExt::ClosurePackage(_)) => self.mark(id, 2),
++                sps::Value::VCons(v) => self.mark(id, v.items.len()),
++                sps::Value::Ctor(_) if self.plan.arena.nullary_ctor_tag(id).is_none() => self.mark(id, 2),
++                _ => {}
++            }
+             match self.plan.arena.values[&id].clone() {
+                 | sps::Value::Hole(_) => {
+diff --git a/runtime/clif.rs b/runtime/clif.rs
+index 4d22f202..e8ca504a 100644
+--- a/runtime/clif.rs
++++ b/runtime/clif.rs
+@@ -299,4 +299,6 @@
+     debug_assert!(total_words >= 2, "inline constructor block must carry tag plus payload fields");
+     let arity = total_words - 1;
++    assert!(arity < 384);
++    HITS[16000 + arity].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+     let mut ctor_root = ctor_ptr;
+     let stack = RootRange { start: instance.header.sps_base, end: instance.header.sps_sp };
+@@ -362,4 +364,5 @@ fn store_opaque(spare: *mut Word, bits: Word) -> Word {
+ #[unsafe(no_mangle)]
+ unsafe extern "C" fn zydeco_clif_exit(vmctx: *mut ClifVmCtxHeader, code: Word) -> ! {
++    sites();
+     if !vmctx.is_null() {
+         unsafe { ClifRuntimeInstance::from_vmctx(vmctx).flush_bench_metrics() };
+@@ -740,8 +743,19 @@ unsafe extern "C" fn zydeco_clif_write_str(
+ }
+
++static HITS: [core::sync::atomic::AtomicU64; 16384] = [const { core::sync::atomic::AtomicU64::new(0) }; 16384];
++fn sites() {
++    for (n, slot) in HITS.iter().enumerate() {
++        let count = slot.load(core::sync::atomic::Ordering::Relaxed);
++        if count != 0 { std::eprintln!("COUNT {n} {count}"); }
++    }
++}
+ #[unsafe(no_mangle)]
+ unsafe extern "C" fn zydeco_clif_write_int(
+     vmctx: *mut ClifVmCtxHeader, integer: Word, continuation: Word,
+ ) {
++    if continuation == 0 {
++        HITS[integer as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
++        return;
++    }
+     let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
+     let value = Immediate::decode_signed(integer);

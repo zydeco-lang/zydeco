@@ -156,6 +156,9 @@ The target for a single traversal is linear byte work and no copied suffix paylo
 Benchmark elapsed time, host transfers and allocated bytes independently
 against the [previous scanner study](../evaluations/2026-12-18-utf8-scanner/README.md).
 The compiled targets now perform checked loads and scalar construction directly.
-Measure the allocation sites that remain in the decode loop.
+The [allocation census](../evaluations/2026-12-19-allocation-sites/README.md) traced repeated callback construction
+to byte access and scalar validation.
+Static records remove their heap allocations.
+The remaining scan allocations concentrate in `Some` payloads and accumulator pairs.
 Compare source inlining and a fused decode before extending the public primitive interface.
 The model makes no assumption that a slice record or a continuation is allocation-free.
