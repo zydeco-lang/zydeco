@@ -1,0 +1,34 @@
+-- Closed and capturing callbacks escape through the same list and remain callable after GC.
+param (/OS; /process; builtin) : @(import("../../std/builtin.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let int = numeric/int in
+begin
+  def Chain : VType =
+    data
+    | +End : Unit
+    | +Link : Thk (Ret Int) * Thk (Ret Int) * Chain
+    end
+  that
+  def fix build (n : Int) (tail : Chain) : Ret Chain =
+    ! int/eq (Ret Chain) n 0 { ret tail } {
+      do next <- ! int/sub n 1;
+      ! build next +Link({ ret 7 }, { ret n }, tail)
+    }
+  that
+  def fix verify (chain : Chain) (index : Int) : OS =
+    match chain
+    | +End() => ! int/eq OS index 12001 { ! process/exit 0 } { ! process/exit 1 }
+    | +Link(f, g, tail) =>
+      do x <- ! f;
+      do y <- ! g;
+      ! int/eq OS x 7 {
+        ! int/eq OS y index {
+          do next <- ! int/add index 1;
+          ! verify tail next
+        } { ! process/exit 2 }
+      } { ! process/exit 3 }
+    end
+  that
+  do callbacks <- ! build 12000 +End();
+  ! verify callbacks 1
+end

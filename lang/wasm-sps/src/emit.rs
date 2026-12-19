@@ -9,7 +9,10 @@ use crate::{
 use thiserror::Error;
 use wasm_encoder::{BlockType, Instruction as WasmInstruction, MemArg, ValType};
 use zydeco_abi::{DirectTextOp, HostCallMode};
-use zydeco_machine::{closure::ClosureField, transfer::TransferField};
+use zydeco_machine::{
+    closure::{Closure, ClosureField},
+    transfer::TransferField,
+};
 use zydeco_stackir::SpsLowProgram;
 use zydeco_stackir::low::{
     LocalUnboxing,
@@ -27,7 +30,6 @@ const PAIR_TYPE: u32 = 1;
 const ENTRY_TYPE: u32 = 2;
 const FIRST_IMPORT_TYPE: u32 = 3;
 
-const CASES_SYMBOL: DataSymbol = DataSymbol(0);
 const CASES_ALIGNMENT: MemArg = MemArg { offset: 0, align: 2, memory_index: 0 };
 
 /// Direct structured `SPS_l`-to-WebAssembly emitter.
@@ -350,8 +352,10 @@ impl CaseNodeCollector<'_> {
                     environment,
                     code,
                 })) => {
-                    work.push(*environment);
-                    work.push(*code);
+                    if !self.plan.closures.contains_key(&id) {
+                        work.push(*environment);
+                        work.push(*code);
+                    }
                 }
                 | sps::Value::Ctor(sps::Ctor(_, body)) => {
                     if self.plan.arena.nullary_ctor_tag(id).is_none() {
@@ -417,12 +421,20 @@ struct ModulePlan<'p> {
     cases: Vec<Case>,
     labels: HashMap<DefId, u32>,
     strings: HashMap<ValueId, StaticString>,
-    static_data: Vec<u8>,
-    strings_symbol: Option<DataSymbol>,
+    string_data: Vec<u8>,
+    closures: HashMap<ValueId, u32>,
+    closure_data: Vec<u8>,
     host_imports: Vec<HostImport>,
     host_functions: HashMap<HostOp, usize>,
     import_count: u32,
     scalars: ScalarPlans,
+}
+
+#[derive(Clone, Copy)]
+struct DataSymbols {
+    cases: DataSymbol,
+    strings: Option<DataSymbol>,
+    closures: Option<DataSymbol>,
 }
 
 impl<'p> ModulePlan<'p> {
@@ -469,7 +481,7 @@ impl<'p> ModulePlan<'p> {
             })
             .collect::<Result<Vec<_>, EmitError>>()?;
         let cases = std::iter::once(root).chain(block_cases).collect::<Vec<_>>();
-        let labels =
+        let labels: HashMap<_, _> =
             cases.iter().filter_map(|case| case.label.map(|label| (label, case.index))).collect();
 
         let mut string_values = arena
@@ -486,8 +498,29 @@ impl<'p> ModulePlan<'p> {
             };
             (value, string.clone())
         });
-        let (static_data, strings) = StringTable::build(string_entries)?;
-        let strings_symbol = (!static_data.is_empty()).then_some(DataSymbol(1));
+        let (string_data, strings) = StringTable::build(string_entries)?;
+
+        let mut closures = HashMap::new();
+        let mut closure_data = Vec::new();
+        if strategy != RepresentationStrategy::Boxed {
+            let mut packages = arena
+                .values
+                .iter()
+                .filter_map(|(id, _)| arena.static_closure_label(id).map(|label| (id, label)))
+                .collect::<Vec<_>>();
+            packages.sort_unstable();
+            for (id, label) in packages {
+                let offset = Limits::u32(closure_data.len(), "static closure offset")?;
+                closures.insert(id, offset);
+                // Only .rodata.cases needs table relocations. Closure code is a tagged case index.
+                let index = *labels.get(&label).ok_or(EmitError::MissingBlock(label))?;
+                let closure =
+                    Closure { environment: RuntimeWord::index(0)?, code: RuntimeWord::code(index) };
+                for word in closure.into_words() {
+                    closure_data.extend_from_slice(&word.to_le_bytes());
+                }
+            }
+        }
 
         let first_host_function = HostSections::IMPORT_COUNT;
         let builtins = arena
@@ -537,8 +570,9 @@ impl<'p> ModulePlan<'p> {
             cases,
             labels,
             strings,
-            static_data,
-            strings_symbol,
+            string_data,
+            closures,
+            closure_data,
             host_imports,
             host_functions,
             import_count,
@@ -584,22 +618,36 @@ impl<'p> ModulePlan<'p> {
         debug_assert_eq!(pair_ref, self.pair_function());
 
         let case_count = Limits::u32(self.cases.len(), "SPS block count")?;
-        let cases_segment =
-            builder.add_data_segment(".rodata.cases", 2, vec![0_u8; 4 * case_count as usize]);
-        debug_assert_eq!(cases_segment, CASES_SYMBOL);
-        if let Some(strings_symbol) = self.strings_symbol {
-            let assigned = builder.add_data_segment(".rodata.strings", 3, self.static_data.clone());
-            debug_assert_eq!(assigned, strings_symbol);
-        }
+        let symbols = DataSymbols {
+            cases: builder.add_data_segment(
+                ".rodata.cases",
+                2,
+                vec![0_u8; 4 * case_count as usize],
+            ),
+            strings: (!self.string_data.is_empty()).then(|| {
+                builder.add_data_segment(
+                    ".rodata.strings",
+                    WORD_MEMORY.align,
+                    self.string_data.clone(),
+                )
+            }),
+            closures: (!self.closure_data.is_empty()).then(|| {
+                builder.add_data_segment(
+                    ".rodata.closures",
+                    WORD_MEMORY.align,
+                    self.closure_data.clone(),
+                )
+            }),
+        };
 
         for case in &self.cases {
-            let body = CaseEncoder::encode(self, *case)?;
+            let body = CaseEncoder::encode(self, *case, symbols)?;
             let name = case
                 .label
                 .map_or_else(|| "sps.root".to_owned(), |_| format!("sps.case.{}", case.index));
             let case_ref = builder.add_function(name, false, CASE_TYPE, body);
             debug_assert_eq!(case_ref, self.case_function(case.index));
-            builder.add_table_reloc(cases_segment, case.index * 4, case_ref);
+            builder.add_table_reloc(symbols.cases, case.index * 4, case_ref);
         }
 
         let entry_ref = builder.add_function(ENTRY_SYMBOL, true, ENTRY_TYPE, self.encode_entry());
@@ -635,6 +683,7 @@ impl<'p> ModulePlan<'p> {
 
 struct CaseEncoder<'a> {
     plan: &'a ModulePlan<'a>,
+    symbols: DataSymbols,
     locals: LocalPlan,
     function: RelocFunction,
     /// The number of structured control blocks around the current instruction.
@@ -644,10 +693,13 @@ struct CaseEncoder<'a> {
 }
 
 impl<'a> CaseEncoder<'a> {
-    fn encode(plan: &'a ModulePlan<'a>, case: Case) -> Result<RelocFunction, EmitError> {
+    fn encode(
+        plan: &'a ModulePlan<'a>, case: Case, symbols: DataSymbols,
+    ) -> Result<RelocFunction, EmitError> {
         let locals = LocalPlan::for_case(plan, case)?;
         let function = RelocFunction::new([(locals.local_count, ValType::I64), (1, ValType::I32)]);
-        let mut encoder = Self { plan, locals, function, depth: 0, local_labels: HashMap::new() };
+        let mut encoder =
+            Self { plan, symbols, locals, function, depth: 0, local_labels: HashMap::new() };
         if let Some(entry) = case.entry {
             for (_, pattern) in plan.layout.entry(entry) {
                 encoder.function.instruction(&WasmInstruction::LocalGet(0));
@@ -1003,9 +1055,16 @@ impl<'a> CaseEncoder<'a> {
                     environment,
                     code,
                 })) => {
-                    self.emit_value(environment)?;
-                    self.emit_value(code)?;
-                    self.function.call(self.plan.pair_function());
+                    if let Some(&offset) = self.plan.closures.get(&id) {
+                        let symbol =
+                            self.symbols.closures.expect("static closure has a data segment");
+                        self.function.i32_const_memory(symbol, offset as i32);
+                        self.function.instruction(&WasmInstruction::I64ExtendI32U);
+                    } else {
+                        self.emit_value(environment)?;
+                        self.emit_value(code)?;
+                        self.function.call(self.plan.pair_function());
+                    }
                 }
                 | sps::Value::Ctor(sps::Ctor(ctor, body)) => {
                     if let Some(tag) = self.plan.arena.nullary_ctor_tag(id) {
@@ -1079,7 +1138,7 @@ impl<'a> CaseEncoder<'a> {
             },
             | Literal::String(_) => {
                 let string = self.plan.string(id)?;
-                let strings = self.plan.strings_symbol.ok_or(EmitError::MissingString(id))?;
+                let strings = self.symbols.strings.ok_or(EmitError::MissingString(id))?;
                 self.function.i32_const_memory(strings, string.offset as i32);
                 self.function.instruction(&WasmInstruction::I64ExtendI32U);
             }
@@ -1415,7 +1474,7 @@ impl<'a> CaseEncoder<'a> {
         self.function.instruction(&WasmInstruction::I32WrapI64);
         self.function.instruction(&WasmInstruction::I32Const(2));
         self.function.instruction(&WasmInstruction::I32Shl);
-        self.function.i32_const_memory(CASES_SYMBOL, 0);
+        self.function.i32_const_memory(self.symbols.cases, 0);
         self.function.instruction(&WasmInstruction::I32Add);
         self.function.instruction(&WasmInstruction::I32Load(CASES_ALIGNMENT));
         self.function.return_call_indirect(CASE_TYPE, TableSymbol);
@@ -1425,7 +1484,9 @@ impl<'a> CaseEncoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmparser::{Operator, Parser, Payload, Validator};
+    use wasmparser::{
+        KnownCustom, Linking, Operator, Parser, Payload, RelocationType, SymbolInfo, Validator,
+    };
     use zydeco_abi::IntrinsicOp;
     use zydeco_stackir::{SpsFragment, arena::Construct as _, low::SpsLowArena};
 
@@ -1441,6 +1502,38 @@ mod tests {
         fn hole(&mut self) -> CompuId {
             let stack = sps::StackVar.build(&mut self.arena, None);
             sps::SHole(stack).build(&mut self.arena, None)
+        }
+
+        fn closure_stack(mut self, capture: Literal) -> SpsLowProgram {
+            let mut stack = sps::StackVar.build(&mut self.arena, None);
+            let first = sps::Triv.build(&mut self.arena, None);
+            let captured = capture.build(&mut self.arena, None);
+            let last = sps::Triv.build(&mut self.arena, None);
+            for environment in [first, captured, last] {
+                let label = self.arena.admin.fresh_def();
+                let entry = sps::EntryParameters::Closure {
+                    environment: sps::Hole.build(&mut self.arena, None),
+                };
+                let body = self.hole();
+                let code = sps::Block { label, entry, body }.build(&mut self.arena, None);
+                let package =
+                    sps::ClosurePackage { environment, code }.build(&mut self.arena, None);
+                stack = sps::Cons(package, stack).build(&mut self.arena, None);
+            }
+            let root = sps::SHole(stack).build(&mut self.arena, None);
+            SpsLowProgram::try_new(self.arena, root, SpsFragment::BranchJoin).unwrap()
+        }
+
+        fn custom<'a>(module: &'a WasmModule, name: &str) -> KnownCustom<'a> {
+            Parser::new(0)
+                .parse_all(module.as_bytes())
+                .find_map(|payload| match payload.unwrap() {
+                    | Payload::CustomSection(section) if section.name() == name => {
+                        Some(section.as_known())
+                    }
+                    | _ => None,
+                })
+                .unwrap()
         }
 
         fn continuation(
@@ -1601,6 +1694,98 @@ mod tests {
                 })
                 .collect();
             assert_eq!(fields, [ClosureField::Environment.offset(), ClosureField::Code.offset()]);
+        }
+    }
+
+    #[test]
+    fn only_unit_closures_avoid_pair_allocation_in_optimized_policies() {
+        let program = Fixture::new().closure_stack(Literal::Integer(sps::IntegerLiteral::Int(42)));
+        for &strategy in RepresentationStrategy::ALL {
+            let plan = ModulePlan::new(&program, strategy).unwrap();
+            let boxed = strategy == RepresentationStrategy::Boxed;
+            let module = plan.encode().unwrap();
+            Validator::new().validate_all(module.as_bytes()).unwrap();
+            assert_eq!(Fixture::calls(&module, 0, plan.pair_function()), if boxed { 3 } else { 1 });
+            let constants: Vec<_> = Fixture::case_ops(&module, 0)
+                .filter_map(|op| match op {
+                    | Operator::I64Const { value } => Some(value),
+                    | _ => None,
+                })
+                .collect();
+            // The stack emits cases 3, 2, 1 in that order. Only case 2 captures a value.
+            if boxed {
+                assert_eq!(constants, [1, 7, 85, 5, 1, 3]);
+            } else {
+                assert_eq!(constants, [85, 5]);
+            }
+            let segments = Parser::new(0)
+                .parse_all(module.as_bytes())
+                .find_map(|payload| match payload.unwrap() {
+                    | Payload::DataSection(data) => Some(data),
+                    | _ => None,
+                })
+                .unwrap();
+            assert_eq!(segments.count(), if boxed { 1 } else { 2 });
+            if !boxed {
+                let records = segments.into_iter().nth(1).unwrap().unwrap();
+                assert_eq!(records.data, [1_u64, 3, 1, 7].map(u64::to_le_bytes).as_flattened());
+            }
+        }
+    }
+
+    #[test]
+    fn closure_addresses_relocate_with_and_without_static_strings() {
+        for capture in [Literal::Char('a'), Literal::String("abc".into())] {
+            let with_string = matches!(capture, Literal::String(_));
+            let program = Fixture::new().closure_stack(capture);
+            let module = Emitter::new(&program).run().unwrap();
+            Validator::new().validate_all(module.as_bytes()).unwrap();
+            let KnownCustom::Linking(linking) = Fixture::custom(&module, "linking") else {
+                panic!()
+            };
+            let mut sections = linking.into_iter().map(Result::unwrap);
+            let Linking::SegmentInfo(segments) = sections.next().unwrap() else { panic!() };
+            let Linking::SymbolTable(symbols) = sections.next().unwrap() else { panic!() };
+            let segments: Vec<_> = segments.into_iter().map(Result::unwrap).collect();
+            let symbols: Vec<_> = symbols.into_iter().map(Result::unwrap).collect();
+            let KnownCustom::Reloc(code) = Fixture::custom(&module, "reloc.CODE") else { panic!() };
+            let addresses: Vec<_> = code
+                .entries()
+                .into_iter()
+                .map(Result::unwrap)
+                .filter(|entry| entry.ty == RelocationType::MemoryAddrSleb)
+                .map(|entry| {
+                    let SymbolInfo::Data { name, symbol: Some(data), .. } =
+                        &symbols[entry.index as usize]
+                    else {
+                        panic!()
+                    };
+                    let segment = &segments[data.index as usize];
+                    assert_eq!(segment.name, *name);
+                    assert_eq!(segment.alignment, 3);
+                    assert_eq!(data.offset, 0);
+                    (*name, entry.addend, data.size)
+                })
+                .collect();
+            let mut expected = vec![(".rodata.closures", 16, 32)];
+            if with_string {
+                expected.push((".rodata.strings", 0, 11));
+            }
+            expected.push((".rodata.closures", 0, 32));
+            assert_eq!(addresses, expected);
+
+            // Only the four case slots need table relocations, including the root.
+            let KnownCustom::Reloc(data) = Fixture::custom(&module, "reloc.DATA") else { panic!() };
+            let cases: Vec<_> = data
+                .entries()
+                .into_iter()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    assert_eq!(entry.ty, RelocationType::TableIndexI32);
+                    entry.index
+                })
+                .collect();
+            assert_eq!(cases, [1, 2, 3, 4].map(|i| HostSections::IMPORT_COUNT + i));
         }
     }
 

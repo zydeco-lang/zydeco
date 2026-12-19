@@ -82,3 +82,11 @@ fn managed_strings_reclaim_garbage_and_preserve_live_roots() {
         SourceProgram::setup("tests/core/gc-string-churn.zy").test(backend);
     }
 }
+
+#[test]
+fn static_and_capturing_closures_survive_in_the_same_heap_chain() {
+    use zydeco_tests::utils::{ExecutionTarget, SourceProgram};
+    for backend in [ExecutionTarget::Interpreter, ExecutionTarget::Exe, ExecutionTarget::WasmSps] {
+        SourceProgram::setup("tests/core/static-closure.zy").test(backend);
+    }
+}

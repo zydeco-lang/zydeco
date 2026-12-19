@@ -1,7 +1,7 @@
 use crate::EmitError;
 use crate::externs;
 use crate::liveness::CaseLiveness;
-use crate::module::DeclaredSymbols;
+use crate::module::{DeclaredSymbols, UNIT_WORD};
 use crate::plan::{Case, ModulePlan};
 use crate::raw_scalars::{
     RawScalarPlan, peel_leading_let_args, peel_local_cocase_arms, raw_clif_type,
@@ -13,7 +13,7 @@ use cranelift_codegen::ir::{
     SigRef, StackSlot, StackSlotData, StackSlotKind, TrapCode, Value as ClifValue, types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
-use cranelift_module::{FuncId, Module};
+use cranelift_module::{DataId, FuncId, Module};
 use cranelift_object::ObjectModule;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -24,6 +24,7 @@ use zydeco_machine::clif::{
 };
 use zydeco_machine::closure::ClosureField;
 use zydeco_machine::word::RuntimeWord;
+use zydeco_stackir::low::RepresentationStrategy;
 use zydeco_stackir::low::layout::StackWord;
 use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, SpsLowArena, Stack, StackId, VPatId, Value, ValueExt,
@@ -64,7 +65,7 @@ struct CoCaseArmSpec {
 pub(crate) struct CaseEmitter<'a, 'b> {
     pub(crate) arena: &'a SpsLowArena,
     pub(crate) plan: &'a ModulePlan<'a>,
-    pub(crate) symbols: &'a DeclaredSymbols,
+    pub(crate) symbols: &'a mut DeclaredSymbols,
     pub(crate) module: &'a mut ObjectModule,
     pub(crate) builder: FunctionBuilder<'b>,
     liveness: CaseLiveness,
@@ -78,12 +79,12 @@ pub(crate) struct CaseEmitter<'a, 'b> {
     local_labels: HashMap<DefId, LocalLabelTarget>,
     roots_slot: Option<StackSlot>,
     func_refs: HashMap<FuncId, FuncRef>,
-    string_gvs: HashMap<usize, GlobalValue>,
+    data_gvs: HashMap<DataId, GlobalValue>,
     tail_sig_ref: Option<SigRef>,
 }
 
 pub(crate) fn emit_case(
-    plan: &ModulePlan<'_>, symbols: &DeclaredSymbols, module: &mut ObjectModule,
+    plan: &ModulePlan<'_>, symbols: &mut DeclaredSymbols, module: &mut ObjectModule,
     func: &mut Function, fb_ctx: &mut FunctionBuilderContext, case: Case,
 ) -> Result<(), EmitError> {
     let mut builder = FunctionBuilder::new(func, fb_ctx);
@@ -113,7 +114,7 @@ pub(crate) fn emit_case(
         local_labels: HashMap::new(),
         roots_slot: None,
         func_refs: HashMap::new(),
-        string_gvs: HashMap::new(),
+        data_gvs: HashMap::new(),
         tail_sig_ref: None,
     };
 
@@ -155,16 +156,12 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         fref
     }
 
-    pub(crate) fn string_addr(&mut self, index: usize) -> ClifValue {
-        let gv = if let Some(&gv) = self.string_gvs.get(&index) {
-            gv
-        } else {
-            let data_id = self.symbols.strings[index];
-            let gv = self.module.declare_data_in_func(data_id, self.builder.func);
-            self.string_gvs.insert(index, gv);
-            gv
-        };
-        self.builder.ins().symbol_value(types::I64, gv)
+    fn data_addr(&mut self, id: DataId) -> ClifValue {
+        let gv = self
+            .data_gvs
+            .entry(id)
+            .or_insert_with(|| self.module.declare_data_in_func(id, self.builder.func));
+        self.builder.ins().symbol_value(types::I64, *gv)
     }
 
     pub(crate) fn tail_sig_ref(&mut self) -> SigRef {
@@ -1233,7 +1230,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         let unboxed = self.plan.layout.unboxing().values.contains(id);
         match self.arena.inner.values[&id].clone() {
             | Value::Hole(_) | Value::Triv(_) => {
-                Ok(EvalValue::Word(self.builder.ins().iconst(types::I64, 1)))
+                Ok(EvalValue::Word(self.builder.ins().iconst(types::I64, UNIT_WORD as i64)))
             }
             | Value::Var(def) => {
                 if let Some(&case_index) = self.plan.case_labels.get(&def) {
@@ -1262,6 +1259,15 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 Ok(EvalValue::Word(self.builder.ins().func_addr(types::I64, fref)))
             }
             | Value::Ext(ValueExt::ClosurePackage(sps::ClosurePackage { environment, code })) => {
+                if !unboxed
+                    && self.plan.strategy != RepresentationStrategy::Boxed
+                    && let Some(label) = self.arena.inner.static_closure_label(id)
+                {
+                    let &case =
+                        self.plan.case_labels.get(&label).ok_or(EmitError::MissingLabel(label))?;
+                    let data = self.symbols.static_closure(self.module, case)?;
+                    return Ok(EvalValue::Word(self.data_addr(data)));
+                }
                 let temp_base = self.temp_vars.len();
                 let env_w = self.emit_word(environment)?;
                 let env_var = self.push_temp(env_w);
@@ -1397,7 +1403,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             },
             | Literal::String(_) => {
                 let &idx = self.plan.string_indices.get(&id).expect("string literal planned");
-                Ok(self.string_addr(idx))
+                Ok(self.data_addr(self.symbols.strings[idx]))
             }
             | Literal::Char(ch) => {
                 Ok(self.builder.ins().iconst(types::I64, RuntimeWord::index(ch as usize)? as i64))

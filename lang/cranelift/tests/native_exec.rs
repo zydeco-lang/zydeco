@@ -577,7 +577,7 @@ let (/numeric) = @(import({primitive:?})) in
 }
 
 #[test]
-fn native_unit_object_export_and_closure_call() {
+fn native_unit_static_and_captured_closures_survive_gc() {
     let builtin = builtin_path();
     let primitive = primitive_path();
     let unit_src = format!(
@@ -610,6 +610,14 @@ let init = (@(ffi(zydeco, library("example.producer"), symbol("zydeco_unit_examp
     )))
 in
 do api <- ! init;
+let fix churn (n : Int) : Ret Unit =
+  ! numeric/int/eq (Ret Unit) n 0 {{ ret () }} {{
+    do _ <- ! api/make_adder api/offset;
+    do next <- ! numeric/int/sub n 1;
+    ! churn next
+  }}
+in
+do () <- ! churn 20000;
 do adder <- ! api/make_adder api/offset;
 do res <- ! adder (2 : Int64);
 do s <- ! numeric/int64/to_string res;
@@ -618,10 +626,26 @@ do s <- ! numeric/int64/to_string res;
     );
 
     let unit_obj = compile_unit_program(&unit_src, "zydeco_unit_example_producer_init");
+    // The unit returns a static factory. Each call allocates a capturing closure, so the
+    // factory in the exported product must survive a nursery collection before its last use.
+    use cranelift_object::object::{File, Object, ObjectSymbol};
+    let unit = File::parse(&*unit_obj).unwrap();
+    assert!(unit.symbols().any(|s| s.name().unwrap().contains("zydeco_closure_")));
     let client_obj = compile_process_program(&client_src, RepresentationStrategy::default());
     let out = link_and_run_process(&[&unit_obj, &client_obj], &[]);
     assert_run_ok(&out);
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "42\n");
+
+    // Relocating a local code address in a shared library must not require text relocations.
+    let dir = tempfile::tempdir().unwrap();
+    let obj = dir.path().join("unit.o");
+    std::fs::write(&obj, unit_obj).unwrap();
+    let mut link = Command::new("cc");
+    #[cfg(target_os = "macos")]
+    link.args(["-dynamiclib", "-undefined", "dynamic_lookup"]);
+    #[cfg(target_os = "linux")]
+    link.args(["-shared", "-Wl,-z,text"]);
+    assert_run_ok(&link.arg(obj).arg("-o").arg(dir.path().join("libunit")).output().unwrap());
 }
 
 #[test]

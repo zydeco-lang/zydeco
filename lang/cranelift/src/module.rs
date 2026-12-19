@@ -15,9 +15,12 @@ use zydeco_machine::clif::{
     CLIF_FAIL_SYMBOL, CLIF_GROW_SPS_SYMBOL, CLIF_HOST_PREFIX, CLIF_REIFY_CTOR_PAYLOAD_SYMBOL,
     VMCTX_SPS_SP,
 };
+use zydeco_machine::closure::{Closure, ClosureField};
+use zydeco_machine::word::RuntimeWord;
 use zydeco_stackir::low::LocalUnboxing;
 use zydeco_syntax::{ForeignSymbolName, HostOp};
 
+pub(crate) const UNIT_WORD: u64 = RuntimeWord::TAG;
 const RETURN_CONT_SYMBOL: &str = "zydeco_clif_return_cont";
 
 /// Emit a standalone relocatable object defining the shared per-library `AtomicBool` guard word.
@@ -40,6 +43,7 @@ pub(crate) struct DeclaredSymbols {
     pub(crate) tail_sig: Signature,
     pub(crate) cases: Vec<FuncId>,
     pub(crate) strings: Vec<DataId>,
+    closures: HashMap<usize, DataId>,
     pub(crate) alloc_slow: FuncId,
     pub(crate) reify_ctor_payload: FuncId,
     pub(crate) grow_sps: FuncId,
@@ -52,6 +56,30 @@ pub(crate) struct DeclaredSymbols {
     pub(crate) hosts: HashMap<HostOp, FuncId>,
     pub(crate) foreigns: HashMap<String, FuncId>,
     pub(crate) units: HashMap<String, FuncId>,
+}
+
+impl DeclaredSymbols {
+    /// Only materialize a record when a boxed use survives local unboxing. The GC ignores
+    /// pointers outside the heap, so neither field may refer to a managed allocation.
+    pub(crate) fn static_closure(
+        &mut self, module: &mut cranelift_object::ObjectModule, case: usize,
+    ) -> Result<DataId, EmitError> {
+        if let Some(&id) = self.closures.get(&case) {
+            return Ok(id);
+        }
+        let id =
+            module.declare_data(&format!("zydeco_closure_{case}"), Linkage::Local, false, false)?;
+        let record = Closure { environment: UNIT_WORD, code: 0 };
+        let mut data = DataDescription::new();
+        data.define(record.into_words().map(u64::to_le_bytes).as_flattened().into());
+        data.set_align(8);
+        // A real function relocation selects loader-relocatable constant data on ELF and Mach-O.
+        let code = module.declare_func_in_data(self.cases[case], &mut data);
+        data.write_function_addr(ClosureField::Code.offset() as u32, code);
+        module.define_data(id, &data)?;
+        self.closures.insert(case, id);
+        Ok(id)
+    }
 }
 
 pub(crate) struct ModuleEmitter<'a> {
@@ -79,7 +107,7 @@ impl<'a> ModuleEmitter<'a> {
             ctx.func.signature = self.symbols.tail_sig.clone();
             lower::emit_case(
                 &self.plan,
-                &self.symbols,
+                &mut self.symbols,
                 &mut self.module,
                 &mut ctx.func,
                 &mut fb_ctx,
@@ -212,6 +240,7 @@ fn declare_symbols(
         tail_sig,
         cases,
         strings,
+        closures: HashMap::new(),
         alloc_slow,
         reify_ctor_payload,
         grow_sps,

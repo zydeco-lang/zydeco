@@ -35,8 +35,10 @@ Popping a word releases the slot for the next push. The depth remains valid acro
 and a returning host call reads the continuation code before reusing its slot.
 Stack capacity therefore follows the maximum live depth.
 
-Closure code handles are tagged case indices. Ordinary products, unexpanded capture tuples, closures, boxed scalars
-and dynamic strings still allocate 8-byte-aligned blocks in a non-collecting arena over WASI linear memory.
+Closure code handles are tagged case indices.
+[Static closure records](representation-and-scalar-regions.md#static-closure-records) live in `.rodata.closures`.
+Ordinary products, unexpanded capture tuples, dynamic closures, boxed scalars
+and dynamic strings allocate 8-byte-aligned blocks in a non-collecting arena over WASI linear memory.
 Manual `Addr` loads and stores use unaligned `i64.load*` and `i64.store*` instructions directly in linear memory.
 Products lay out their components contiguously and constructors use `[tag, payload]`.
 Emission sorts arena-derived IDs before assigning functions, imports, locals,

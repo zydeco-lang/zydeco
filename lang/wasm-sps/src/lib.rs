@@ -9,9 +9,10 @@
 //! Generated `.o` objects follow one runtime contract: an OCaml-style
 //! 64-bit tagged-word representation with one-word boxes, `zydeco_wasm_alloc`
 //! over WASI linear memory, host imports under `env`, and `.rodata.strings`
-//! static literals linked with `zydeco-host`. Block handles are encoded as
-//! immediate table indices. A reusable word stack holds arguments, tags and
-//! continuations. Products and closures live in a separate bump arena.
+//! static literals linked with `zydeco-host`. Block handles are tagged case
+//! indices. A reusable word stack holds arguments, tags and continuations.
+//! Optimized policies store literal unit-environment closures in `.rodata.closures`.
+//! Products and other boxed closures live in a separate bump arena.
 //!
 //! [`SpsLowProgram`]: zydeco_stackir::SpsLowProgram
 //! [`Block`]: zydeco_stackir::low::syntax::Block

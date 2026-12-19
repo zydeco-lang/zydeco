@@ -37,6 +37,23 @@ Alias uses and escaping or unknown consumers retain the ordinary boxed represent
 The explicit environment and result arguments of a jump remain escaping uses
 under the [word entry contract](closure-conversion/word-contracts-and-protocols.md#word-entry-contracts).
 
+### Static Closure Records
+
+For `Direct`, `Local` and `Shared`, Native and Wasm can give a remaining boxed closure static storage.
+The [SPSLow arena](../../../../lang/stackir/src/low/arena.rs) requires a literal unit environment
+and a literal block with a closure entry.
+A dynamic environment or indirect code value retains the usual path.
+The unit word and code reference contain no managed pointers.
+Moving collection can leave the record untouched, even when the value escapes through a heap object or a host callback.
+`Boxed` retains dynamic allocation.
+
+The record uses the normal environment and code fields.
+Native emits an aligned local constant with a function relocation after checking for an unboxed use.
+Wasm emits the tagged case index and unit word in a separate aligned data segment.
+Opening the closure, tracing roots and invoking the target use the existing conventions.
+This choice changes storage duration.
+It preserves both the word passed at a call and the two-field layout.
+
 ## Shared Call Layout
 
 A continuation can save its captured values directly on the control stack.
