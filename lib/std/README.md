@@ -489,7 +489,16 @@ Its indexed operations use zero-based Unicode scalar positions:
 
 Use `string/as_str` from `std/text` or `std` to scan shared UTF-8 text.
 `str/get view lo hi` takes a start byte offset and an exclusive end offset.
-It returns `None` if either endpoint splits a scalar. `str/split view separator` returns a `List Str`
+It returns `None` if either endpoint splits a scalar.
+Use `floor_char_boundary` and `ceil_char_boundary` to round offsets explicitly.
+
+`str/find` and `str/rfind` return relative byte offsets.
+Use `str/contains` for a yes/no query and `str/split_once` or `str/rsplit_once`
+for the shared views on either side of a nonempty separator.
+See the [search contract](../../docs/references/library/src/memory/views-and-buffers.md#searching-text-views)
+for equality, prefix and suffix removal, overlapping matches and empty patterns.
+
+`str/split view separator` returns a `List Str`
 of [shared fields](../../docs/references/library/src/memory/views-and-buffers.md#splitting-into-shared-views),
 preserving leading, trailing and consecutive empty fields.
 An empty separator returns `Nil`. With a nonempty separator, even an empty input produces one field.

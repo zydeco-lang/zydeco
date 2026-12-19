@@ -1,0 +1,183 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/Str; /str; /string; /int) = builtin |> (@(import(/std))) in
+let (/str = pure) = @(import(/std/text)) in
+let ! text (view : Str) (expected : String) : Ret Unit =
+  do copy <- ! str/to_string view;
+  @[partial]
+  do +True() <- ! string/eq copy expected;
+  ret ()
+in
+let ! rounded (view : Str) (index : Int) (floor : Int) (ceil : Int) : Ret Unit =
+  @[partial]
+  do +Some(lo) <- ! pure/floor_char_boundary view index;
+  @[partial]
+  do +Some(hi) <- ! str/ceil_char_boundary view index;
+  @[partial]
+  do +True() <- ! int/eq lo floor;
+  @[partial]
+  do +True() <- ! int/eq hi ceil;
+  ret ()
+in
+-- Rounding is relative to the current view and does not change strict slicing.
+do original <- ! string/as_str "[aé中🙂]";
+@[partial]
+do +Some(view) <- ! pure/get original 1 11;
+@[partial]
+do +None() <- ! str/floor_char_boundary view -1;
+@[partial]
+do +None() <- ! pure/ceil_char_boundary view -1;
+@[partial]
+do +None() <- ! str/split_at view 8;
+@[partial]
+do +None() <- ! pure/get view 8 8;
+@[partial]
+do +None() <- ! str/split_at view 11;
+do _ <- ! rounded view 0 0 0;
+do _ <- ! rounded view 1 1 1;
+do _ <- ! rounded view 2 1 3;
+do _ <- ! rounded view 3 3 3;
+do _ <- ! rounded view 4 3 6;
+do _ <- ! rounded view 5 3 6;
+do _ <- ! rounded view 6 6 6;
+do _ <- ! rounded view 7 6 10;
+do _ <- ! rounded view 8 6 10;
+do _ <- ! rounded view 9 6 10;
+do _ <- ! rounded view 10 10 10;
+do _ <- ! rounded view 11 10 10;
+do _ <- ! rounded view 4611686018427387903 10 10;
+do empty <- ! string/as_str "";
+do _ <- ! rounded empty 1 0 0;
+do same <- ! string/as_str "aé中🙂";
+do suffix <- ! string/as_str "中🙂";
+do prefix <- ! string/as_str "aé";
+do outside <- ! string/as_str "🙂]";
+@[partial]
+do +True() <- ! pure/eq same view;
+@[partial]
+do +False() <- ! str/eq view original;
+@[partial]
+do +True() <- ! str/starts_with view prefix;
+@[partial]
+do +True() <- ! pure/ends_with view suffix;
+@[partial]
+do +False() <- ! pure/starts_with view suffix;
+@[partial]
+do +False() <- ! str/ends_with view prefix;
+@[partial]
+do +Some(tail) <- ! pure/strip_prefix view prefix;
+@[partial]
+do +Some(head) <- ! str/strip_suffix view suffix;
+@[partial]
+do +True() <- ! str/eq tail suffix;
+@[partial]
+do +True() <- ! pure/eq head prefix;
+@[partial]
+do +None() <- ! pure/strip_prefix view suffix;
+@[partial]
+do +None() <- ! pure/strip_suffix view outside;
+@[partial]
+do +Some(3) <- ! pure/find view suffix;
+@[partial]
+do +Some(3) <- ! str/rfind view suffix;
+@[partial]
+do +None() <- ! str/find view outside;
+@[partial]
+do +None() <- ! pure/rfind view outside;
+@[partial]
+do +False() <- ! str/contains view outside;
+@[partial]
+do +None() <- ! pure/split_once view outside;
+@[partial]
+do +None() <- ! str/rsplit_once view original;
+@[partial]
+do +Some(a, b) <- ! str/split_once view same;
+@[partial]
+do +True() <- ! str/is_empty a;
+@[partial]
+do +True() <- ! str/is_empty b;
+
+-- Empty patterns are valid queries but invalid separators.
+@[partial]
+do +Some(0) <- ! str/find view empty;
+@[partial]
+do +Some(10) <- ! pure/rfind view empty;
+@[partial]
+do +Some(0) <- ! str/rfind empty empty;
+@[partial]
+do +True() <- ! pure/contains empty empty;
+@[partial]
+do +True() <- ! pure/starts_with view empty;
+@[partial]
+do +True() <- ! pure/ends_with view empty;
+@[partial]
+do +Some(rest) <- ! str/strip_prefix view empty;
+@[partial]
+do +True() <- ! pure/eq rest view;
+@[partial]
+do +Some(rest) <- ! pure/strip_suffix view empty;
+@[partial]
+do +True() <- ! str/eq rest view;
+@[partial]
+do +None() <- ! str/split_once view empty;
+@[partial]
+do +None() <- ! pure/rsplit_once view empty;
+@[partial]
+do +Nil() <- ! str/split view empty;
+
+-- With overlapping matches, reverse search must start at the last legal byte offset.
+do pattern <- ! string/as_str "aa";
+do triple <- ! string/as_str "aaa";
+@[partial]
+do +Some(0) <- ! str/find triple pattern;
+@[partial]
+do +Some(1) <- ! str/rfind triple pattern;
+@[partial]
+do +Some(a, b) <- ! pure/split_once triple pattern;
+@[partial]
+do +Some(c, d) <- ! str/rsplit_once triple pattern;
+do _ <- ! text a "";
+do _ <- ! text b "a";
+do _ <- ! text c "a";
+do _ <- ! text d "";
+
+-- Only returned views keep the dynamically built source alive across allocation.
+let ! saved : Ret (Str * Str) =
+  do dynamic <- ! string/append "[é\0🙂e" "\u{301}\0🙂中]";
+  do whole <- ! string/as_str dynamic;
+  do open_mark <- ! string/as_str "[";
+  do close_mark <- ! string/as_str "]";
+  do delimiter <- ! string/as_str "(\0🙂)";
+  @[partial]
+  do +Some(sep) <- ! str/get delimiter 1 6;
+  @[partial]
+  do +Some(inner) <- ! str/strip_prefix whole open_mark;
+  @[partial]
+  do +Some(input) <- ! str/strip_suffix inner close_mark;
+  @[partial]
+  do +True() <- ! str/contains input sep;
+  @[partial]
+  do +Some(2) <- ! str/find input sep;
+  @[partial]
+  do +Some(10) <- ! pure/rfind input sep;
+  @[partial]
+  do +Some(left, right) <- ! pure/rsplit_once input sep;
+  ret (left, right)
+in
+do (left, right) <- ! saved;
+let fix grow (s : String) (n : Int) : Ret Int =
+  match n
+  | 0 => ! string/byte_length s
+  | _ =>
+    do larger <- ! string/append s s;
+    do next <- ! int/sub n 1;
+    ! grow larger next
+  end
+in
+@[partial]
+do 524288 <- ! grow "0123456789abcdef" 15;
+do _ <- ! text left "é\0🙂e\u{301}";
+do _ <- ! text right "中";
+! process/exit 0

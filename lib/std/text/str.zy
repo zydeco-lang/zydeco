@@ -1,4 +1,4 @@
-let (/ByteSlice; /byte_slice; /bool; /List; /list) = @(import("../data/package.zy")) in
+let (/ByteSlice; /byte_slice; /bool; /option; /List; /list) = @(import("../data/package.zy")) in
 let search = @(import("../data/byte-search.zy")) in
 let (/uint8) = @(import("../numeric/package.zy")) in
 let (/numeric; /text) = @(import("../primitive/package.zy")) in
@@ -13,8 +13,20 @@ let StrSig =
           * (#length :: Thk (Str -> Ret Int))
           * (#is_empty :: Thk (Str -> Ret Bool))
           * (#is_char_boundary :: Thk (Str -> Int -> Ret Bool))
+          * (#floor_char_boundary :: Thk (Str -> Int -> Ret (Option Int)))
+          * (#ceil_char_boundary :: Thk (Str -> Int -> Ret (Option Int)))
           * (#get :: Thk (Str -> Int -> Int -> Ret (Option Str)))
           * (#split_at :: Thk (Str -> Int -> Ret (Option (Str * Str))))
+          * (#eq :: Thk (Str -> Str -> Ret Bool))
+          * (#starts_with :: Thk (Str -> Str -> Ret Bool))
+          * (#ends_with :: Thk (Str -> Str -> Ret Bool))
+          * (#strip_prefix :: Thk (Str -> Str -> Ret (Option Str)))
+          * (#strip_suffix :: Thk (Str -> Str -> Ret (Option Str)))
+          * (#find :: Thk (Str -> Str -> Ret (Option Int)))
+          * (#rfind :: Thk (Str -> Str -> Ret (Option Int)))
+          * (#contains :: Thk (Str -> Str -> Ret Bool))
+          * (#split_once :: Thk (Str -> Str -> Ret (Option (Str * Str))))
+          * (#rsplit_once :: Thk (Str -> Str -> Ret (Option (Str * Str))))
           * (#split :: Thk (Str -> Str -> Ret (List Str)))
           * (#uncons :: Thk (Str -> Ret (Option (Char * Str))))
           * (#fold_left :: Thk (forall (A : VType) . Str -> A -> Thk (A -> Char -> Ret A) -> Ret A))
@@ -34,10 +46,7 @@ let ! as_str (source : String) : Ret Str =
 in
 let ! as_byte_slice (view : Str) : Ret ByteSlice = ret view in
 let byte_length = byte_slice/length in
-let ! is_empty (view : Str) : Ret Bool =
-  do size <- ! byte_length view;
-  ! int/eq (Ret Bool) size 0 { ret bool/true } { ret bool/false }
-in
+let is_empty = byte_slice/is_empty in
 -- Valid UTF-8 has a leading byte exactly outside the continuation range 128..191.
 let ! leading (byte : UInt8) : Ret Bool =
   ! numeric/uint8/lt (Ret Bool) byte 128 { ret bool/true } {
@@ -60,6 +69,27 @@ let ! is_char_boundary (view : Str) (index : Int) : Ret Bool =
     | +Some(byte) => ! leading byte
     end
   }
+in
+-- Negative indices are invalid. Clamp before stepping, including at Int.MAX.
+let ! round_boundary (view : Str) (index : Int) (stride : Int) : Ret (Option Int) =
+  let R = Ret (Option Int) in
+  ! int/lt R index 0 { ret +None() } {
+    do size <- ! byte_length view;
+    let fix seek (at : Int) : R =
+      do valid <- ! is_char_boundary view at;
+      ! bool/if R valid { ret +Some(at) } {
+        do next <- ! int/add at stride;
+        ! seek next
+      }
+    in
+    ! int/gt R index size { ret +Some(size) } { ! seek index }
+  }
+in
+let ! floor_char_boundary (view : Str) (index : Int) : Ret (Option Int) =
+  ! round_boundary view index -1
+in
+let ! ceil_char_boundary (view : Str) (index : Int) : Ret (Option Int) =
+  ! round_boundary view index 1
 in
 -- Callers establish 0 <= lo <= hi <= byte_length and both scalar boundaries.
 let ! range (view : Str) (lo : Int) (hi : Int) : Ret Str =
@@ -85,11 +115,41 @@ in
 let ! split_at (view : Str) (index : Int) : Ret (Option (Str * Str)) =
   do valid <- ! is_char_boundary view index;
   ! bool/if (Ret (Option (Str * Str))) valid {
-    do size <- ! byte_length view;
-    do left <- ! range view 0 index;
-    do right <- ! range view index size;
-    ret +Some(left, right)
+    ! byte_slice/split_at view index
   } { ret +None() }
+in
+let ! locate (view : Str) (pattern : Str) (backward : Bool) : Ret (Option Int) =
+  do size <- ! byte_length view;
+  ! search/locate view pattern 0 size backward
+in
+let ! find (view : Str) (pattern : Str) : Ret (Option Int) = ! locate view pattern +False() in
+let ! rfind (view : Str) (pattern : Str) : Ret (Option Int) = ! locate view pattern +True() in
+let ! contains (view : Str) (pattern : Str) : Ret Bool =
+  do found <- ! find view pattern;
+  ! option/is_some Int found
+in
+-- Unlike empty queries, empty separators never produce a split.
+let ! divide (view : Str) (separator : Str) (backward : Bool) : Ret (Option (Str * Str)) =
+  let R = Ret (Option (Str * Str)) in
+  do width <- ! byte_length separator;
+  ! int/eq R width 0 { ret +None() } {
+    do found <- ! locate view separator backward;
+    match found
+    | +None() => ret +None()
+    | +Some(at) =>
+      do next <- ! int/add at width;
+      do size <- ! byte_length view;
+      do left <- ! range view 0 at;
+      do right <- ! range view next size;
+      ret +Some(left, right)
+    end
+  }
+in
+let ! split_once (view : Str) (separator : Str) : Ret (Option (Str * Str)) =
+  ! divide view separator +False()
+in
+let ! rsplit_once (view : Str) (separator : Str) : Ret (Option (Str * Str)) =
+  ! divide view separator +True()
 in
 -- Only an empty separator yields no fields. A valid split always emits the final field.
 let ! split (view : Str) (separator : Str) : Ret (List Str) =
@@ -193,7 +253,29 @@ seal (
   = Str,
   = as_str,
   #str = (
-    = as_byte_slice, = byte_length, = length, = is_empty, = is_char_boundary,
-    = get, = split_at, = split, = uncons, = fold_left, = fold_char_indices
+    = as_byte_slice,
+    = byte_length,
+    = length,
+    = is_empty,
+    = is_char_boundary,
+    = floor_char_boundary,
+    = ceil_char_boundary,
+    = get,
+    = split_at,
+    -- Removing a complete UTF-8 prefix or suffix leaves scalar boundaries intact.
+    #eq = byte_slice/eq,
+    #starts_with = byte_slice/starts_with,
+    #ends_with = byte_slice/ends_with,
+    #strip_prefix = byte_slice/strip_prefix,
+    #strip_suffix = byte_slice/strip_suffix,
+    = find,
+    = rfind,
+    = contains,
+    = split_once,
+    = rsplit_once,
+    = split,
+    = uncons,
+    = fold_left,
+    = fold_char_indices
   )
 ) : StrSig

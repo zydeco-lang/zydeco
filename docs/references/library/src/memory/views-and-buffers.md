@@ -162,6 +162,36 @@ Within that view `[2, 5)` gives `中`, while `[1, 1)` fails inside `é`.
 The second argument after the view in `str/get` is the exclusive end.
 `byte_slice/slice` takes a size in that position.
 
+`str/floor_char_boundary view index` and `str/ceil_char_boundary view index` return `Option Int`.
+Both return `None` for a negative index and `Some` of the byte length for an index past the end.
+A valid boundary stays unchanged.
+Inside a scalar the former rounds down and the latter rounds up, moving at most three bytes.
+For example, offset 8 in `aé中🙂` rounds to 6 or 10.
+Use these operations explicitly when rounding is acceptable.
+`get` and `split_at` remain strict.
+
+### Searching Text Views
+
+All patterns are `Str` views. `str/eq` compares the complete visible ranges.
+`str/starts_with` and `str/ends_with` compare a single prefix or suffix.
+`str/strip_prefix` and `str/strip_suffix` remove one matching occurrence and return `Some`
+of the shared remainder, or `None` on mismatch.
+An empty prefix or suffix always matches and leaves the text unchanged.
+
+`str/find view pattern` and `str/rfind view pattern` return `Some` of the first
+or last matching byte offset relative to `view`, or `None` if the pattern is absent.
+`str/contains` tests for any match.
+For an empty pattern, `find` returns `Some(0)` and `rfind` returns `Some` of the byte length.
+The [bounded search](../../../../../lib/std/data/byte-search.zy) checks exact UTF-8 bytes in either direction.
+For example, `aa` starts at both 0 and 1 in `aaa`.
+The two searches return 0 and 1 respectively.
+
+`str/split_once view separator` and `str/rsplit_once view separator` select the first or last match.
+They return `Some(left, right)` in source order, excluding the separator, with both views sharing the source.
+An empty or absent separator returns `None`.
+The [search tests](../../../../../lib/tests/std/str-search.zy) also exercise nested windows
+and results retained across allocation.
+
 ### Splitting into Shared Views
 
 `str/split : Thk (Str -> Str -> Ret (List Str))` takes the input view first and the separator second.
