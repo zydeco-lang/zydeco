@@ -179,7 +179,11 @@ fn native_arithmetic_lowers_to_primitives_without_runtime_arithmetic_calls() {
             if float { "3.0" } else { "3" },
             "! process/exit 0",
         );
-        let backend = CommandCompiler::default().lower(&fixture.source(&body)).unwrap();
+        // Exercise the primitive emitter before constant propagation folds the two literals.
+        let backend = CommandCompiler::default()
+            .with_sps_passes(zydeco_cli::SpsPlan::None)
+            .lower(&fixture.source(&body))
+            .unwrap();
         let low = backend.render_sps_low();
         let host_call = format!("<extern:{}_{operation}/2>", ty.to_lowercase());
         assert!(!low.contains(&host_call), "{low}");
