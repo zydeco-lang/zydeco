@@ -1,0 +1,123 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/Str; /str; /string; /int; /List) = builtin |> (@(import(/std))) in
+let (/str = pure) = @(import(/std/text)) in
+let fix fields (parts : List Str) (expected : List String) : Ret Unit =
+  match expected
+  | +Nil() =>
+    @[partial]
+    let +Nil() = parts in
+    ret ()
+  | +Cons(want, more) =>
+    @[partial]
+    let +Cons(piece, rest) = parts in
+    do actual <- ! str/to_string piece;
+    @[partial]
+    do +True() <- ! string/eq actual want;
+    ! fields rest more
+  end
+in
+do s <- ! string/as_str ",a,,b,";
+do comma <- ! string/as_str ",";
+do blank <- ! string/as_str "";
+do overlap <- ! string/as_str "ababa";
+do aba <- ! string/as_str "aba";
+do only <- ! string/as_str ",,";
+-- Direction chooses the match and the order of the fields.
+do actual <- ! pure/rsplit s comma;
+do _ <- ! fields actual +Cons("", +Cons("b", +Cons("", +Cons("a", +Cons("", +Nil())))));
+do actual <- ! str/rsplit overlap aba;
+do _ <- ! fields actual +Cons("", +Cons("ab", +Nil()));
+do actual <- ! pure/split_terminator overlap aba;
+do _ <- ! fields actual +Cons("", +Cons("ba", +Nil()));
+do actual <- ! pure/rsplit_terminator overlap aba;
+do _ <- ! fields actual +Cons("ab", +Nil());
+do actual <- ! str/rsplit_terminator s comma;
+do _ <- ! fields actual +Cons("b", +Cons("", +Cons("a", +Cons("", +Nil()))));
+do actual <- ! str/split_terminator s comma;
+do _ <- ! fields actual +Cons("", +Cons("a", +Cons("", +Cons("b", +Nil()))));
+do actual <- ! pure/rsplit_terminator only comma;
+do _ <- ! fields actual +Cons("", +Cons("", +Nil()));
+do actual <- ! str/split_terminator only comma;
+do _ <- ! fields actual +Cons("", +Cons("", +Nil()));
+do actual <- ! str/split_inclusive s comma;
+do _ <- ! fields actual +Cons(",", +Cons("a,", +Cons(",", +Cons("b,", +Nil()))));
+do actual <- ! pure/split_inclusive overlap aba;
+do _ <- ! fields actual +Cons("aba", +Cons("ba", +Nil()));
+do actual <- ! str/split_inclusive blank comma;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/split_terminator blank comma;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/rsplit_terminator blank comma;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/rsplit blank comma;
+do _ <- ! fields actual +Cons("", +Nil());
+-- Limits count fields. Preserve the unsplit remainder, including separators.
+do actual <- ! str/splitn s -1 comma;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/rsplitn s 0 comma;
+do _ <- ! fields actual +Nil();
+do actual <- ! pure/splitn s 1 comma;
+do _ <- ! fields actual +Cons(",a,,b,", +Nil());
+do actual <- ! pure/rsplitn s 1 comma;
+do _ <- ! fields actual +Cons(",a,,b,", +Nil());
+do actual <- ! str/splitn s 3 comma;
+do _ <- ! fields actual +Cons("", +Cons("a", +Cons(",b,", +Nil())));
+do actual <- ! str/rsplitn s 3 comma;
+do _ <- ! fields actual +Cons("", +Cons("b", +Cons(",a,", +Nil())));
+do actual <- ! pure/splitn s 4611686018427387903 comma;
+do _ <- ! fields actual +Cons("", +Cons("a", +Cons("", +Cons("b", +Cons("", +Nil())))));
+do actual <- ! pure/rsplitn blank 1 comma;
+do _ <- ! fields actual +Cons("", +Nil());
+-- Empty separators remain invalid for all variants.
+do actual <- ! str/rsplit s blank;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/splitn s 1 blank;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/rsplitn s 1 blank;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/split_inclusive s blank;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/split_terminator s blank;
+do _ <- ! fields actual +Nil();
+do actual <- ! str/rsplit_terminator s blank;
+do _ <- ! fields actual +Nil();
+do full <- ! string/as_str "[🙂é🙂中]";
+@[partial]
+do +Some(inner) <- ! str/get full 1 14;
+@[partial]
+do +Some(face) <- ! str/get inner 0 4;
+do actual <- ! pure/split_inclusive inner face;
+do _ <- ! fields actual +Cons("🙂", +Cons("é🙂", +Cons("中", +Nil())));
+do actual <- ! str/rsplitn inner 2 face;
+do _ <- ! fields actual +Cons("中", +Cons("🙂é", +Nil()));
+-- CR is removed only when the following LF belongs to the same view.
+do source <- ! string/as_str "";
+do actual <- ! str/lines source;
+do _ <- ! fields actual +Nil();
+do source <- ! string/as_str "\n";
+do actual <- ! pure/lines source;
+do _ <- ! fields actual +Cons("", +Nil());
+do source <- ! string/as_str "\r\n";
+do actual <- ! str/lines source;
+do _ <- ! fields actual +Cons("", +Nil());
+do source <- ! string/as_str "a\r\nb\n\n";
+do actual <- ! pure/lines source;
+do _ <- ! fields actual +Cons("a", +Cons("b", +Cons("", +Nil())));
+do source <- ! string/as_str "a\r\r\nb\r";
+do actual <- ! str/lines source;
+do _ <- ! fields actual +Cons("a\r", +Cons("b\r", +Nil()));
+do source <- ! string/as_str "中\r🙂\n\0";
+do actual <- ! pure/lines source;
+do _ <- ! fields actual +Cons("中\r🙂", +Cons("\0", +Nil()));
+do source <- ! string/as_str "\n\r\n\r";
+do actual <- ! str/lines source;
+do _ <- ! fields actual +Cons("", +Cons("", +Cons("\r", +Nil())));
+do full <- ! string/as_str "\r\nxy\r\n";
+@[partial]
+do +Some(inner) <- ! str/get full 1 5;
+do actual <- ! str/lines inner;
+do _ <- ! fields actual +Cons("", +Cons("xy\r", +Nil()));
+! process/exit 0

@@ -502,6 +502,10 @@ for equality, prefix and suffix removal, overlapping matches and empty patterns.
 of [shared fields](../../docs/references/library/src/memory/views-and-buffers.md#splitting-into-shared-views),
 preserving leading, trailing and consecutive empty fields.
 An empty separator returns `Nil`. With a nonempty separator, even an empty input produces one field.
+For directional traversal use `match_indices` or `rmatch_indices`.
+See [matches](../../docs/references/library/src/memory/views-and-buffers.md#traversing-matches) and
+[split variants and lines](../../docs/references/library/src/memory/views-and-buffers.md#directional-splits-and-lines)
+for empty patterns, field limits and line endings.
 `str/uncons` reads one scalar and returns the remaining view.
 `str/fold_char_indices` supplies each scalar and its relative byte offset.
 See the [view contract](../../docs/references/library/src/memory/views-and-buffers.md#utf-8-text-views)

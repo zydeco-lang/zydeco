@@ -32,6 +32,13 @@ let StrSig =
           * (#match_indices :: Thk (Str -> Str -> Ret (List (Int * Str))))
           * (#rmatch_indices :: Thk (Str -> Str -> Ret (List (Int * Str))))
           * (#split :: Thk (Str -> Str -> Ret (List Str)))
+          * (#rsplit :: Thk (Str -> Str -> Ret (List Str)))
+          * (#splitn :: Thk (Str -> Int -> Str -> Ret (List Str)))
+          * (#rsplitn :: Thk (Str -> Int -> Str -> Ret (List Str)))
+          * (#split_inclusive :: Thk (Str -> Str -> Ret (List Str)))
+          * (#split_terminator :: Thk (Str -> Str -> Ret (List Str)))
+          * (#rsplit_terminator :: Thk (Str -> Str -> Ret (List Str)))
+          * (#lines :: Thk (Str -> Ret (List Str)))
           * (#uncons :: Thk (Str -> Ret (Option (Char * Str))))
           * (#fold_left :: Thk (forall (A : VType) . Str -> A -> Thk (A -> Char -> Ret A) -> Ret A))
           * (
@@ -214,31 +221,114 @@ in
 let ! rmatch_indices (view : Str) (pattern : Str) : Ret (List (Int * Str)) =
   ! collect_matches (Int * Str) view pattern bool/true { fn at piece => ret (at, piece) }
 in
--- Only an empty separator yields no fields. A valid split always emits the final field.
-let ! split (view : Str) (separator : Str) : Ret (List Str) =
+let FieldMode =
+  data
+  | +Fields : Unit
+  | +Limited : Int
+  | +Inclusive : Unit
+  | +Terminated : Unit
+  | +Lines : Unit
+  end
+in
+-- Only CR immediately before LF belongs to a line ending. The final remainder is never trimmed.
+let ! field_end (view : Str) (mode : FieldMode) (start : Int) (at : Int) (after : Int) : Ret Int =
+  match mode
+  | +Inclusive() => ret after
+  | +Lines() =>
+    ! int/eq (Ret Int) start at { ret at } {
+      do previous <- ! int/sub at 1;
+      @[partial]
+      do +Some(byte) <- ! byte_slice/get view previous;
+      ! numeric/uint8/eq (Ret Int) byte 13 { ret previous } { ret at }
+    }
+  | _ => ret at
+  end
+in
+let ! split_fields (view : Str) (separator : Str) (backward : Bool) (mode : FieldMode) : Ret (
+  List Str
+) =
   let R = Ret (List Str) in
   do width <- ! byte_length separator;
-  ! int/eq R width 0 { ret +Nil() } {
-    do size <- ! byte_length view;
-    let fix scan (start : Int) (fields : List Str) : R =
-      do found <- ! next_match view separator bool/false start;
+  do size <- ! byte_length view;
+  -- Suppress only the empty field at the source end, even when encountered first in reverse.
+  let ! push (lo : Int) (hi : Int) (fields : List Str) : R =
+    let keep : Thk R = {
+      do piece <- ! range view lo hi;
+      ret +Cons(piece, fields)
+    } in
+    match mode
+    | +Fields() => ! keep
+    | +Limited(_) => ! keep
+    | _ => ! int/eq R lo size { ret fields } keep
+    end
+  in
+  let fix scan (edge : Int) (remaining : Option Int) (fields : List Str) : R =
+    let finish : Thk R = {
+      do result <-
+        match backward
+        | +True() => ! push 0 edge fields
+        | +False() => ! push edge size fields
+        end;
+      ! list/reverse Str result
+    } in
+    let ! advance (rest : Option Int) : R =
+      do found <- ! next_match view separator backward edge;
       match found
-      | +None() =>
-        match fields
-        | +Nil() => ret +Cons(view, +Nil())
-        | +Cons(_, _) =>
-          do tail <- ! range view start size;
-          ! list/reverse Str +Cons(tail, fields)
-        end
+      | +None() => ! finish
       | +Some(at) =>
-        -- A complete UTF-8 separator cannot start or end inside a scalar.
-        do field <- ! range view start at;
-        do next <- ! int/add at width;
-        ! scan next +Cons(field, fields)
+        do after <- ! int/add at width;
+        match backward
+        | +True() =>
+          do updated <- ! push after edge fields;
+          ! scan at rest updated
+        | +False() =>
+          do hi <- ! field_end view mode edge at after;
+          do updated <- ! push edge hi fields;
+          ! scan after rest updated
+        end
       end
     in
-    ! scan 0 +Nil()
+    match remaining
+    | +None() => ! advance +None()
+    | +Some(count) =>
+      ! int/eq R count 1 finish {
+        do next <- ! int/sub count 1;
+        ! advance +Some(next)
+      }
+    end
+  in
+  ! int/eq R width 0 { ret +Nil() } {
+    do start <- ! bool/if (Ret Int) backward { ret size } { ret 0 };
+    match mode
+    | +Limited(count) => ! int/lt R count 1 { ret +Nil() } { ! scan start +Some(count) +Nil() }
+    | _ => ! scan start +None() +Nil()
+    end
   }
+in
+let ! split (view : Str) (separator : Str) : Ret (List Str) =
+  ! split_fields view separator bool/false +Fields()
+in
+let ! rsplit (view : Str) (separator : Str) : Ret (List Str) =
+  ! split_fields view separator bool/true +Fields()
+in
+let ! splitn (view : Str) (count : Int) (separator : Str) : Ret (List Str) =
+  ! split_fields view separator bool/false +Limited(count)
+in
+let ! rsplitn (view : Str) (count : Int) (separator : Str) : Ret (List Str) =
+  ! split_fields view separator bool/true +Limited(count)
+in
+let ! split_inclusive (view : Str) (separator : Str) : Ret (List Str) =
+  ! split_fields view separator bool/false +Inclusive()
+in
+let ! split_terminator (view : Str) (separator : Str) : Ret (List Str) =
+  ! split_fields view separator bool/false +Terminated()
+in
+let ! rsplit_terminator (view : Str) (separator : Str) : Ret (List Str) =
+  ! split_fields view separator bool/true +Terminated()
+in
+let ! lines (view : Str) : Ret (List Str) =
+  do newline <- ! as_str "\n";
+  ! split_fields view newline bool/false +Lines()
 in
 -- A nonempty Str starts with a complete scalar. Failed reads or invalid code points
 -- here would violate the seal, so they must not be treated as ordinary exhaustion.
@@ -341,6 +431,13 @@ seal (
     = match_indices,
     = rmatch_indices,
     = split,
+    = rsplit,
+    = splitn,
+    = rsplitn,
+    = split_inclusive,
+    = split_terminator,
+    = rsplit_terminator,
+    = lines,
     = uncons,
     = fold_left,
     = fold_char_indices

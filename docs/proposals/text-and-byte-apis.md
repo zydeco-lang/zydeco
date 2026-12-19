@@ -17,14 +17,14 @@ and the existing [UTF-8 construction plan](utf8-text.md).
 
 P0 establishes shared read operations.
 P1 serves common consumers. P2 depends on concrete usage.
-A and B are implemented. C and D can proceed independently.
+A through C are implemented. D can proceed independently.
 For E and F, the ASCII conversions depend on D, while repeat and snapshots can proceed separately.
 
 | Batch | Priority | State | Depends on | Scope |
 | --- | --- | --- | --- | --- |
 | A | P0 | Implemented | Checked byte windows | Text comparison, prefix and suffix handling, forward and reverse search, one-shot splits |
 | B | P0 | Implemented | Shared comparison helper and existing slices | Byte endpoints, splits, comparison and membership, text boundary rounding |
-| C | P1 | Proposed | A | Directional, limited, inclusive and terminator splits, matches, match indices and lines |
+| C | P1 | Implemented | A | Directional, limited, inclusive and terminator splits, matches, match indices and lines |
 | D | P1 | Proposed | Byte reads only | ASCII classification, case-insensitive comparison, trimming and ASCII whitespace splitting |
 | E | P1 | Proposed | Existing materialization, A for replacement, D for ASCII conversion | Repeat, replace, replacen and ASCII case conversion with checked construction |
 | F | P1 | Proposed | Byte windows, managed imports, D for ASCII conversion | Independent byte snapshots, validated shared text, binary repeat and ASCII case conversion |
@@ -45,6 +45,10 @@ and reconstruction with `str/join`.
 - B follows the [byte window](../references/library/src/memory/views-and-buffers.md#managed-byte-slices)
   and [boundary rounding](../references/library/src/memory/views-and-buffers.md#checked-byte-ranges) contracts.
   Run the [binary examples](../../lib/tests/std/byte-slice-ops.zy) and the text search examples together.
+- C follows the [match traversal contract](../references/library/src/memory/views-and-buffers.md#traversing-matches).
+  Check [matches](../../lib/tests/std/str-matches.zy)
+  and [directional splits and lines](../../lib/tests/std/str-fields.zy), including reverse overlap,
+  bounded output and CRLF.
 
 For subsequent batches, test both pure package imports and the assembled library.
 Compare compatible behavior with Rust and test deliberate differences separately.
@@ -55,11 +59,6 @@ window and split regressions passing.
 
 These are candidate names. Settle the return types, invalid inputs and traversal order before implementing each group.
 
-- **C, text traversal.** Share a search cursor that can stop early across `rsplit`,
-  `splitn`, `rsplitn`, `split_inclusive`, `split_terminator`, `rsplit_terminator`,
-  `matches`, `rmatches`, `match_indices` and `rmatch_indices`.
-  Check limits 0 and 1, overlap in reverse searches and trailing empty fields.
-  For `lines`, distinguish LF, CRLF and isolated CR.
 - **D, ASCII.** Share byte classification across `is_ascii`, `eq_ignore_ascii_case`,
   `trim_ascii`, `trim_ascii_start` and `trim_ascii_end` on both view types.
   Add `str/split_ascii_whitespace`.

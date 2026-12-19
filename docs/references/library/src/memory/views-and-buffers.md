@@ -239,6 +239,30 @@ and view storage for `k` fields without copying the text payload.
 The [three-backend tests](../../../../../lib/tests/std/str-split.zy) check the fields individually and verify
 that `str/join separator fields` reproduces the input for every nonempty separator tested.
 
+### Directional Splits and Lines
+
+All separator-based variants return a `List Str` and reject an empty separator with `Nil`.
+`str/rsplit view separator` selects non-overlapping matches from the right and emits the rightmost field first.
+For `ababa` with `aba`, `split` gives `["", "ba"]` and `rsplit` gives `["", "ab"]`.
+
+`str/splitn view count separator` and `str/rsplitn view count separator` return at most `count` fields.
+A nonpositive count returns `Nil`. With one slot left, the scan stops immediately
+and returns the entire remaining interval as the last field, even if empty.
+For `a:b:c` with limit 2, the results are `["a", "b:c"]` and `["c", "a:b"]`.
+
+`str/split_inclusive` keeps each separator on the preceding field.
+`str/split_terminator` and `str/rsplit_terminator` discard the separators.
+All three omit only the empty field at the source end.
+That field comes first during reverse traversal.
+Empty input yields `Nil` for these three variants.
+For `,a,,`, the inclusive fields are `[",", "a,", ","]` and the forward terminated fields are `["", "a", ""]`.
+
+`str/lines view` splits at LF and removes a single CR immediately before each LF.
+An isolated CR stays in the text.
+Empty input returns `Nil`, a single LF gives `[""]` and a final LF adds no extra field.
+The [field tests](../../../../../lib/tests/std/str-fields.zy) cover both directions, count limits,
+nested UTF-8 windows and partial line endings.
+
 ### Scalar Traversal
 
 `str/uncons` returns `Some` with the first `Char` and the remaining `Str`, or `None` for an empty view.
