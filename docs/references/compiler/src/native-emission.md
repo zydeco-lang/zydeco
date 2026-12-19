@@ -8,7 +8,7 @@ without shelling out to external assemblers or maintaining handwritten instructi
 with the sorted foreign imports, foreign libraries, and unit imports collected from that program.
 
 ```text
-SpsLowProgram ─▶ ModulePlan (cases, strings, externs, LocalUnboxing, ScalarPlans)
+SpsLowProgram ─▶ ModulePlan (cases, strings, externs, CallLayout, ScalarPlans)
                    ├─▶ CaseLiveness (per-case DefId GC root maps)
                    ├─▶ RawScalarPlan (intra-case raw I64/F32/F64 SSA promotion)
                    ├─▶ CaseEmitter + scalar / externs (Cranelift IR per case)
@@ -23,7 +23,7 @@ before creating any Cranelift function:
   into aligned `.rodata` records (`[len: u64 LE, utf8_bytes..., 8-byte padding]`) shared globally across cases.
 - Gathers deduplicated host roles (`BuiltinValueRole`), C foreign imports (`ForeignImport`), foreign libraries,
   and separately compiled unit imports (`UnitImport`).
-- Runs [`LocalUnboxing`](../../../../lang/stackir/src/low/unbox.rs)
+- Builds the [shared call layout](representation-and-scalar-regions.md#shared-call-layout)
   and [`ScalarPlans`](../../../../lang/stackir/src/low/scalar.rs) for the selected `RepresentationStrategy`.
 
 [`target::build_isa`](../../../../lang/cranelift/src/target.rs) configures Cranelift
@@ -80,9 +80,15 @@ For other positive signed divisors greater than one, `signed_magic_64` supplies 
 and shift for an `smulhi` sequence.
 Unsigned non-power-of-two divisors use `udiv` or `urem`.
 
-Flattened continuation frames (`continuation_values` / `continuation_patterns`) push zero-capture
-and multi-capture environments directly onto `sps_storage` without allocating a heap capture tuple,
-while `inline_ctor_payloads` packs multi-field constructors into a single `Scanned` block flagged
+The native emitter evaluates the [physical prefix](representation-and-scalar-regions.md#shared-call-layout)
+into rooted temporaries.
+Later fields and the jump target may allocate.
+After ensuring stack capacity, it reloads the words and writes them in reverse order to `sps_storage`.
+Liveness and scalar analysis see the same physical words and entry bindings.
+Local branch emission and raw scalar selection peel the same ordinary arguments.
+A shortfall requires popping words from the remaining stack.
+
+`inline_ctor_payloads` packs multi-field constructors into a single `Scanned` block flagged
 with `RuntimeWord::HEAP_CTOR_INLINE_BIT` (tuple patterns load fields directly
 without escaping an interior pointer, while whole-payload captures lazily materialize a standalone tuple
 via `zydeco_clif_reify_ctor_payload` so every live `Word` remains a base pointer).

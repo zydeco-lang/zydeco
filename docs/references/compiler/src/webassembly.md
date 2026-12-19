@@ -11,10 +11,10 @@ The CLI links the emitted object against cached `wasm32-wasip1` `rlib` builds of
 and `rust-lld` (`-C target-feature=+tail-call -C link-arg=--no-check-features`),
 producing a standalone `.sps.wasm` WASI executable whose only import module is `wasi_snapshot_preview1`.
 
-Emission starts from first-order SPSLow and shares closure conversion
+Emission shares closure conversion, [call layout](representation-and-scalar-regions.md#shared-call-layout)
 and [scalar-region planning](representation-and-scalar-regions.md#policy-selection) with Cranelift.
-The [Wasm module plan](../../../../lang/wasm-sps/src/emit.rs) consumes the scalar boxing choice
-and retains boxed product and closure layouts.
+The [Wasm module plan](../../../../lang/wasm-sps/src/emit.rs) selects both plans from one representation strategy.
+Local collection and emission visit the same argument words, captured fields and entry bindings.
 SPSLow retains lexical blocks and closed labels,
 so each becomes one WebAssembly case function taking its ambient stack parameter (`(i64) -> ()`),
 with structured WebAssembly instructions and per-case locals (`LocalPlan::for_case`) carrying its lexical bindings.
@@ -27,13 +27,15 @@ from `.rodata.cases` (`R_WASM_TABLE_INDEX_I32`) and emit `return_call_indirect`.
 The [SPS stack discipline](sps.md#correspondence-with-sps) permits slot reuse.
 Each path consumes its ambient stack exactly once, and values cannot capture that stack.
 A case receives its depth in words. The host keeps one growable vector of `i64` words per invocation.
-Arguments, destructor tags, continuation code and the residual environment word each occupy one slot.
+Each argument, tag, continuation code or saved field takes one slot.
+A selected empty environment takes none. The emitter evaluates the explicit prefix on the Wasm operand stack,
+loads the depth once and issues one push per word in reverse order.
+This loop uses constant compiler stack space.
 Popping a word releases the slot for the next push. The depth remains valid across vector growth,
 and a returning host call reads the continuation code before reusing its slot.
 Stack capacity therefore follows the maximum live depth.
 
-Closure code handles are tagged case indices.
-Products (including multi-value capture environments), closures, boxed scalars
+Closure code handles are tagged case indices. Ordinary products, unexpanded capture tuples, closures, boxed scalars
 and dynamic strings still allocate 8-byte-aligned blocks in a non-collecting arena over WASI linear memory.
 Manual `Addr` loads and stores use unaligned `i64.load*` and `i64.store*` instructions directly in linear memory.
 Products lay out their components contiguously and constructors use `[tag, payload]`.

@@ -18,8 +18,8 @@ flowchart TD
     Entry --> Sps[FragmentProgram: SPS]
     Sps --> Normalize[Selected SPS passes: six-pass default plan]
     Normalize --> Low[SpsLowProgram: closure conversion]
-    Low --> Wasm[Scalar plans and structured WebAssembly]
-    Low --> Rep[Local unboxing and scalar plans]
+    Low --> Rep[Shared call layout and scalar plans]
+    Rep --> Wasm[Structured WebAssembly emission]
     Rep --> Cranelift[Cranelift object emission: aarch64 and x86_64]
     Cranelift --> Link[Native runtime bundling and linking]
 ```
@@ -34,7 +34,7 @@ The main boundaries are concrete program types:
 | `CoreProgram` | [Static elaborator](../../../../lang/statics/src/elaborate/static_values/mod.rs) via `StaticsArena::core` | Readiness validation, Builtin planning, interpretation, and SPS lowering |
 | `ExecutableProgram` | `CompilerSession::executable_program` | Reference interpreter (`Runtime::new`) or `RootLowerer` |
 | `FragmentProgram` | [`RootLowerer`](../../../../lang/stackir/src/high/lower.rs) | Selected SPS transformations, then closure conversion |
-| `SpsLowProgram` | [`SpsLowPipeline`](../../../../lang/stackir/src/pipeline.rs) | Scalar plans for both targets, plus local unboxing for Cranelift |
+| `SpsLowProgram` | [`SpsLowPipeline`](../../../../lang/stackir/src/pipeline.rs) | Shared call layouts and scalar plans for both targets |
 | `NativeArtifact` | [`Emitter::run`](../../../../lang/cranelift/src/lib.rs) | Relocatable ELF/Mach-O object linking (`aarch64` and `x86_64`) |
 
 Checked-root lowering and SPSLow conversion compose through typed compiler passes;
@@ -173,8 +173,10 @@ with the configured [`RepresentationStrategy`](representation-and-scalar-regions
 Selecting another SPS plan or fragment requires a new lowering result.
 `BackendProgram::with_representation` reuses the same immutable `SpsLowProgram`
 and leaves the [source queries](sessions-and-queries.md) untouched.
-Both [Cranelift](native-emission.md) and [WebAssembly](webassembly.md) plan scalar regions.
-[Local unboxing](representation-and-scalar-regions.md#policy-selection) applies only to Cranelift.
+Both [Cranelift](native-emission.md) and [WebAssembly](webassembly.md) consume the same
+[physical call layout](representation-and-scalar-regions.md#shared-call-layout)
+and scalar-region plan for a given policy.
+Cranelift also consumes ordinary product, closure and constructor unboxing decisions.
 
 ### Selecting and Inspecting Passes
 

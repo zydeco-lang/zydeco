@@ -18,7 +18,7 @@
 | Closed inference and stable normalized types | C5 | C6, linking, and all lowering |
 | Representable executable residual | C6 and executable selection | C7–C14 |
 | Lexical single occurrence and branch joins | SPS and SPSLow validators, C8–C9 | Normalization, capture analysis, local unboxing |
-| Local unboxing | C10 producer and use analysis | Cranelift emitter |
+| Local unboxing | C10 producer and use analysis | Both emitters for continuation captures, Cranelift for ordinary values |
 | Bounded scalar plans | C10 scalar and memory verification | Cranelift and WebAssembly emitters |
 | Cranelift liveness, tail ABI, and units | C11 lowering and linking | Native `.o` emission, FFI adapters, collector |
 | Tagged words, `ClifVmCtxHeader`, and shared ABI | C12 model and C13 Wasm | Host adapters, generated code, runtime |

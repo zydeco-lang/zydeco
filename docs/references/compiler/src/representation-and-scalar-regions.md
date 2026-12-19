@@ -2,8 +2,8 @@
 
 First-order closure-converted SPSLow ([`SpsLowProgram`](../../../../lang/stackir/src/lib.rs)) already makes allocation
 candidates, closure captures, and stack frames explicit while retaining lexical scopes and producer-consumer structure.
-Both backends plan scalar regions over `SpsLowProgram`.
-Cranelift also selects local representations for products, closures, continuations, and constructor payloads.
+Both backends share call layouts and scalar regions over `SpsLowProgram`.
+Cranelift also uses local representations for ordinary products, closures and constructor payloads.
 
 ## Product Layout and Local Unboxing
 
@@ -14,10 +14,9 @@ Changing packing must update pattern binding, closure opening, and Cranelift/Was
 
 [`LocalUnboxing`](../../../../lang/stackir/src/low/unbox.rs) runs in `zydeco-stackir`
 over `SpsLowProgram` while producer/consumer relationships remain explicit.
-It marks immediate product construction/elimination pairs, direct closure opening, variable-bound products
-whose uses are all compatible projections, local closure bindings whose uses all open the closure,
-flattened continuation capture products (`continuation_values` and `continuation_patterns`,
-omitting heap capture tuples for zero-capture and multi-capture `ContinuationPackage` frames),
+It marks immediate product construction/elimination pairs, direct closure opening,
+variable-bound products whose uses are all compatible projections, local closure bindings
+whose uses all open the closure, [paired continuation environments](#shared-call-layout),
 and direct multi-field constructor product payloads (`inline_ctor_payloads`,
 packing the tag and tuple fields into a single `Scanned` heap block when supported by the backend).
 Cranelift then omits the corresponding allocation or expands an unboxed variable into SSA field slots.
@@ -37,6 +36,72 @@ including dropping the arena and results cleanly.
 Alias uses and escaping or unknown consumers retain the ordinary boxed representation.
 The explicit environment and result arguments of a jump remain escaping uses
 under the [word entry contract](closure-conversion/word-contracts-and-protocols.md#word-entry-contracts).
+
+## Shared Call Layout
+
+A continuation can save its captured values directly on the control stack.
+If the caller sends two fields while the destination expects a single pointer,
+even the caller’s own suffix shifts by a word.
+Both module plans therefore use [`CallLayout`](../../../../lang/stackir/src/low/layout.rs)
+to choose the saved environment and the receiving patterns together.
+The plan borrows one frozen program and owns one analysis for the selected policy.
+Rebuild it when the policy changes.
+The [entry contract](closure-conversion/word-contracts-and-protocols.md#word-entry-contracts)
+and `zir` describe logical words before this choice.
+
+Write the stack top on the left.
+Let `k` be the continuation code, `r` the result, `E` the saved words and `S` an arbitrary caller suffix.
+Opening saves the code before its slot can be reused.
+
+```text
+install(k, E, S)     = [k] ++ E ++ S
+open([k] ++ E ++ S)  = (k, E ++ S)
+resume(k, r, E ++ S) = enter(k, [r] ++ E ++ S)
+```
+
+The entry consumes `1 + len(E)` words and leaves exactly `S`.
+In the ordinary case it matches a single environment word.
+In the expanded case field `i` meets the pattern that would have projected field `i`.
+An empty environment has no bindings.
+A result or a closure environment always travels in one word.
+
+| Saved environment | Words in `E` | Entry bindings after `r` |
+| --- | --- | --- |
+| Ordinary, including a single capture or any `Boxed` environment | One | Original environment pattern |
+| Selected matching `Triv` | Zero | None |
+| Selected matching outer `VCons` of width `n ≥ 2` | `v0 … v(n−1)` | The corresponding field patterns in order |
+
+Selection requires a literal continuation `Block` in a `ContinuationPackage`
+with a leading `Arg(environment, rest)` in its residual stack.
+Single occurrence makes the literal producer unique.
+The use traversal records references to active block labels separately from ordinary variable escapes.
+If the block names itself it can receive a different environment, so it keeps the ordinary word.
+Unknown shapes, mismatched shapes without a known contract violation and policy refusals also keep that word.
+Opening, aliasing or repackaging a continuation preserves the entire residual stack.
+Nested products remain ordinary field words.
+
+For each eligible pair the collector queries `DirectProduct` once.
+The outer value and pattern index the same ordered row of field pairs.
+Before emission, including release builds, both indexes, the package,
+code and field order must match the original syntax.
+A broken pair produces a `LayoutError` with the package and entry pattern.
+[Logical validation](closure-conversion/word-contracts-and-protocols.md#word-entry-contracts) still owns errors such
+as incompatible entry kinds, missing environments and crossed openings.
+
+| Query | Contract |
+| --- | --- |
+| `stack(id)` | Iterate values and destructor tags in pop order up to the opaque ambient suffix. Starting at a residual omits the already saved code. |
+| `entry(parameters)` | Iterate physical role and pattern pairs, with the result before the saved fields. |
+| `peel_args(id, limit)` | Return consecutive ordinary arguments and the remaining stack ID. Stop before a selected residual, tag, package or ambient stack. |
+
+The stack cursor walks the arena and one field slice iteratively in linear time and constant cursor space.
+For `Jump`, evaluate the explicit entry argument, the prefix in order and then the target.
+Reverse only the physical pushes. For example, installing `k` with two captures evaluates `k, x, y` once,
+pushes `y, x, k`, and on resumption binds `r, x, y`.
+A `JumpLabel` supplies no administrative word.
+The [layout tests](../../../../lang/stackir/src/low/layout/tests.rs) check both views and deliberately corrupt a row.
+The [space measurements](../../../evaluations/2026-12-18-call-layout/README.md) separate eliminated tuple allocations
+from peak live stack depth.
 
 ## Policy Selection
 
@@ -69,8 +134,8 @@ Both emitters select [`ScalarPlans`](../../../../lang/stackir/src/low/scalar.rs)
 through `RepresentationPolicy::scalar_boxing()`.
 `Boxed` selects `Keep`, which builds one plan per primitive.
 `Direct`, `Local`, and `Shared` select `Eliminate`, enabling region formation.
-This distinction is the entire policy input to the [Wasm emitter](webassembly.md).
-Wasm keeps product and closure records in linear memory.
+`Direct`, `Local` and `Shared` also expand eligible saved environments on both targets.
+[Wasm](webassembly.md) keeps ordinary products, closures and constructor payloads in linear memory.
 On [Cranelift](native-emission.md#activation-lifetime), `Boxed` still permits local label argument peeling
 and constant division rewrites.
 
@@ -79,12 +144,13 @@ Multi-way selection among unboxed fields, frame cells, and region-allocated prod
 as well as interprocedural escape propagation, remains in [escape and unboxing](../../../proposals/escape-unboxing.md).
 The [policy example](../../../../cli/examples/representations.rs)
 and [benchmark driver](../../../../bench/README.md#telemetry-and-reproducibility) use the
-same [cell counts](../../../../lang/stackir/src/low/unbox.rs) for native layouts.
+same [cell counts](../../../../lang/stackir/src/low/unbox.rs).
 Each product or closure site contributes once.
 Flattening a continuation tuple or inlining a constructor payload eliminates its separate product cell.
 A unit environment has no cell to eliminate.
 The example combines retained products and closures in its `product_cells` column and sums their payload words.
-The benchmark reports the two kinds separately and uses the plan returned by Cranelift.
+The benchmark reports the two kinds separately using the actual plan returned by each emitter.
+Wasm retains only the capture decisions when reporting savings.
 
 The [execution fixture](../../../../lib/tests/core/representation-policies.zy) exercises
 locally opened recursive closures with live captured values across collection;

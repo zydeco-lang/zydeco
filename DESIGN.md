@@ -551,7 +551,8 @@ SPSLow. SPSLow checks explicit environment/result entry roles and closure/contin
 It also preserves and checks
 [partial source protocols](docs/references/compiler/src/closure-conversion/word-contracts-and-protocols.md#partial-source-protocols)
 through normalization, including scoped type parameters, instantiated recursive codata, and returned thunks. Both
-emitters plan scalar regions over SPSLow. Cranelift additionally plans local unboxing.
+emitters share [call layouts](docs/references/compiler/src/representation-and-scalar-regions.md#shared-call-layout) and
+scalar regions over SPSLow. Cranelift also applies general product, closure and constructor unboxing.
 
 | Responsibility | Owning reference | Implementation |
 | --- | --- | --- |

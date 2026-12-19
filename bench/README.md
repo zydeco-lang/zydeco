@@ -62,14 +62,15 @@ Each benchmark workload lives under `bench/suites/<tier>/<name>/` with a `bench.
 [stream allocation experiment](../docs/evaluations/2026-12-16-native-performance/README.md#stream-allocation-by-sps-fragment)
 to vary individual passes independently of the fragment. The
 [representation strategies](../docs/references/compiler/src/representation-and-scalar-regions.md#policy-selection)
-select four native policies and two Wasm scalar boxing modes. For each SPS fragment, `--include-wasm` runs `keep` for
-`boxed` and runs `eliminate` once if the selection includes any of `direct`, `local`, or `shared`. Ablation IDs name the
-effective mode so equivalent Wasm runs compare under the same ID.
+select four native policies and two effective Wasm configurations. For each SPS fragment, `--include-wasm` runs `keep`
+for `boxed` and `eliminate` once for any selection of `direct`, `local` or `shared`. These three policies agree on both
+scalar boxing and saved environments. Ablation IDs retain their scalar mode names.
 
 The compile timer stops after linking, before binary inspection and static site counting.
 In schema version 2, `sps_low` reports retained product and closure sites separately.
-`eliminated_cells` and `unboxed_vars` come from the plan used for native emission.
-A measured zero is `0`. Wasm keeps these records in linear memory and reports `null` for both native-only fields.
+The driver measures `eliminated_cells` and `unboxed_vars` from the decisions each emitter actually applies.
+Wasm counts removed capture tuples, keeps ordinary products and closures, and expands zero variable bindings.
+Older version 2 Wasm records contain `null` in both fields and count all product cells.
 Only the native Zydeco runtime reports allocated bytes through exit telemetry.
 Version 1 artifacts remain readable. Their Wasm ablation IDs name the requested native policies
 and their local unboxing counts describe native opportunities, so rerun those baselines for Wasm comparisons.
