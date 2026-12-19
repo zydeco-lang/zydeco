@@ -144,7 +144,7 @@ by unchecked runtime readers.
 | --- | --- |
 | Existing initialized raw range or `Bytes` | Import the selected range directly while its owner is live. |
 | Existing `Buffer` | Inside the buffer module, import its initialized prefix. Keep ownership with the caller for a snapshot. |
-| `Str` or `List Str` | Use [str/to_string or str/concat](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string). |
+| `Str` or `List Str` | Use [str/to_string, str/concat or str/join](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string). |
 | `string/append` | Reuse the same write loop for two strings without building a list. |
 | `char/to_string` or `from_chars` | Compute UTF-8 widths and emit leading and continuation bytes into the common destination. |
 

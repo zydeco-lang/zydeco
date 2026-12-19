@@ -30,13 +30,33 @@ let parts : List Str = +Cons(
 ) in
 do _ <- ! check parts "🙂é中\0e\u{301}é中";
 
+-- Separators belong to gaps between positions, including adjacent empty views.
+let ! joined (sep : Str) (views : List Str) (expected : String) : Ret Unit =
+  do result <- ! str/join sep views;
+  @[partial]
+  do +True() <- ! string/eq result expected;
+  ret ()
+in
+do _ <- ! joined face +Nil() "";
+do _ <- ! joined face +Cons(empty, +Nil()) "";
+do _ <- ! joined face +Cons(piece, +Nil()) "é中";
+let blanks : List Str = +Cons(empty, +Cons(empty, +Cons(empty, +Nil()))) in
+do _ <- ! joined face blanks "🙂🙂";
+let gaps : List Str = +Cons(
+  empty,
+  +Cons(piece, +Cons(empty, +Cons(empty, +Cons(piece, +Cons(empty, +Nil())))))
+) in
+do _ <- ! joined face gaps "🙂é中🙂🙂🙂é中🙂";
+do _ <- ! joined separator +Cons(face, +Cons(piece, +Nil())) "🙂\0e\u{301}é中";
+do _ <- ! joined empty parts "🙂é中\0e\u{301}é中";
+
 -- Seed the actual preflight near Int.MAX without constructing an enormous first view.
 let limit : Int = 4611686018427387903 in
 let suffix : List Str = +Cons(piece, +Cons(face, +Cons(empty, +Nil()))) in
 do exact <- ! numeric/int/sub limit 9;
 do over <- ! numeric/int/sub limit 8;
-let ! fits (initial : Int) : Ret Bool =
-  ! measure (Ret Bool) initial suffix {
+let ! fits (initial : Int) (width : Int) (rest : List Str) : Ret Bool =
+  ! measure (Ret Bool) initial width rest {
     fn fault =>
       @[partial]
       let +Overflow() = fault in
@@ -49,18 +69,35 @@ let ! fits (initial : Int) : Ret Bool =
   }
 in
 @[partial]
-do +True() <- ! fits exact;
+do +True() <- ! fits exact 0 suffix;
 @[partial]
-do +False() <- ! fits over;
+do +False() <- ! fits over 0 suffix;
+-- Three more empty views cost three separators. Only the final separator overflows.
+do room <- ! numeric/int/sub limit 12;
+do short <- ! numeric/int/sub limit 11;
+@[partial]
+do +True() <- ! fits room 4 blanks;
+@[partial]
+do +False() <- ! fits short 4 blanks;
+-- Here the separator fits and the following five-byte view crosses the limit.
+@[partial]
+do +True() <- ! fits exact 4 +Cons(piece, +Nil());
+@[partial]
+do +False() <- ! fits over 4 +Cons(piece, +Nil());
 
 -- Reuse one nested view across both passes and check the entire result.
-let fix repeat (n : Int) (views : List Str) (expected : String) : Ret Unit =
-  ! numeric/int/eq (Ret Unit) n 0 { ! check views expected } {
+let fix repeat (n : Int) (views : List Str) (expected : String) (separated : String) : Ret Unit =
+  ! numeric/int/eq (Ret Unit) n 0 {
+    do _ <- ! check views expected;
+    ! joined face views separated
+  } {
     do next <- ! numeric/int/sub n 1;
     do doubled <- ! string/append expected expected;
+    do prefix <- ! string/append separated "🙂";
+    do combined <- ! string/append prefix separated;
     do copies <- ! list/append Str views views;
-    ! repeat next copies doubled
+    ! repeat next copies doubled combined
   }
 in
-do _ <- ! repeat 9 +Cons(piece, +Nil()) "é中";
+do _ <- ! repeat 9 +Cons(piece, +Nil()) "é中" "é中";
 ! process/exit 0

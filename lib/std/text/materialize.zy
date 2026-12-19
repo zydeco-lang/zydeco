@@ -1,5 +1,5 @@
 -- The scratch address stays private until the matching free. Only the managed result escapes.
-let (/List; /list; /byte_slice) = @(import("../data/package.zy")) in
+let (/List; /list; /option; /byte_slice) = @(import("../data/package.zy")) in
 let (/Str; /str) = @(import("package.zy")) in
 let (/numeric) = @(import("../primitive/package.zy")) in
 let measure = @(import("concat-size.zy")) in
@@ -8,7 +8,8 @@ begin
   param val (/Addr; builtin) : @(import("../builtin/memory.zy")) that
   let (/Alloc; /heap) = builtin |> (@(import("../memory/allocation.zy"))) in
   let (/Fault; /unsafe) = builtin |> (@(import("../memory/native.zy"))) in
-  let ! materialize (R : CType) (allocator : Alloc) (size : Int) (first : Str) (rest : List Str)
+  let ! materialize (R : CType) (allocator : Alloc) (size : Int) (separator : Option Str)
+    (first : Str) (rest : List Str)
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
     (yes : Thk (String -> R))
   : R =
@@ -31,7 +32,16 @@ begin
               }
             in
             do start <- ! write 0 first;
-            do written <- ! list/fold_left Str Int rest start write;
+            do written <-
+              match separator
+              | +None() => ! list/fold_left Str Int rest start write
+              | +Some(sep) =>
+                ! list/fold_left Str Int rest start {
+                  fn index view =>
+                    do after <- ! write index sep;
+                    ! write after view
+                }
+              end;
             ! int/eq R written size {
               ! unsafe/to_string R base size failed {
                 fn result => ! release +None() { ! yes result }
@@ -45,9 +55,9 @@ begin
     (yes : Thk (String -> R))
   : R =
       do size <- ! str/byte_length view;
-      ! materialize R allocator size view +Nil() no cleanup yes
+      ! materialize R allocator size +None() view +Nil() no cleanup yes
   in
-  let ! try_concat (R : CType) (allocator : Alloc) (views : List Str)
+  let ! try_many (R : CType) (allocator : Alloc) (separator : Option Str) (views : List Str)
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
     (yes : Thk (String -> R))
   : R =
@@ -55,11 +65,20 @@ begin
       | +Nil(_) => ! yes ""
       | +Cons(first, rest) =>
         do count <- ! str/byte_length first;
-        ! measure R count rest no {
-          fn size => ! materialize R allocator size first rest no cleanup yes
+        do width <- ! option/fold Str (Ret Int) separator { ret 0 } str/byte_length;
+        ! measure R count width rest no {
+          fn size => ! materialize R allocator size separator first rest no cleanup yes
         }
       end
   in
+  let ! try_concat (R : CType) (allocator : Alloc) (views : List Str)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
+    (yes : Thk (String -> R))
+  : R = ! try_many R allocator +None() views no cleanup yes in
+  let ! try_join (R : CType) (allocator : Alloc) (separator : Str) (views : List Str)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
+    (yes : Thk (String -> R))
+  : R = ! try_many R allocator +Some(separator) views no cleanup yes in
   -- Resource failure is fatal for the convenience operations, never a substitute string.
   let Result = Ret (Option String) in
   let ! require
@@ -77,5 +96,8 @@ begin
   in
   let ! to_string (view : Str) : Ret String = ! require { ! try_to_string Result heap view } in
   let ! concat (views : List Str) : Ret String = ! require { ! try_concat Result heap views } in
-  (= to_string, = try_to_string, = concat, = try_concat)
+  let ! join (separator : Str) (views : List Str) : Ret String =
+    ! require { ! try_join Result heap separator views }
+  in
+  (= to_string, = try_to_string, = concat, = try_concat, = join, = try_join)
 end

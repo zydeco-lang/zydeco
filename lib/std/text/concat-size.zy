@@ -3,18 +3,31 @@ let (/List) = @(import("../data/package.zy")) in
 let (/Str; /str) = @(import("package.zy")) in
 let (/Fault) = @(import("../memory/fault.zy")) in
 let size = @(import("../memory/dynamic-size.zy")) in
-let fix measure (R : CType) (total : Int) (rest : List Str)
+let ! extend (R : CType) (total : Int) (count : Int)
+  (no : Thk (Fault -> R)) (yes : Thk (Int -> R))
+: R =
+    match count
+    | 0 => ! yes total
+    | _ =>
+      do sum <- ! size/add total count;
+      match sum
+      | +Left(_) => ! no +Overflow()
+      | +Right(next) => ! yes next
+      end
+    end
+in
+let fix measure (R : CType) (total : Int) (width : Int) (rest : List Str)
   (no : Thk (Fault -> R)) (yes : Thk (Int -> R))
 : R =
     match rest
     | +Nil(_) => ! yes total
     | +Cons(view, tail) =>
-      do count <- ! str/byte_length view;
-      do sum <- ! size/add total count;
-      match sum
-      | +Left(_) => ! no +Overflow()
-      | +Right(next) => ! measure R next tail no yes
-      end
+      -- Every remaining view has a preceding separator, even when the view is empty.
+      ! extend R total width no {
+        fn prefix =>
+          do count <- ! str/byte_length view;
+          ! extend R prefix count no { fn next => ! measure R next width tail no yes }
+      }
     end
 in
 measure

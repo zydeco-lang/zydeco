@@ -165,6 +165,7 @@ embedded NUL, combining marks and storage lifetime.
 
 Use `str/to_string` to keep a token without retaining the input through that token.
 Use `str/concat` to combine a list of views into one independent string in list order, without a separator.
+Use `str/join separator views` to insert a `Str` separator between each pair of adjacent views.
 The [assembled standard library](../../../../../lib/std/std.zy) extends `str` with these operations
 from the [materializer](../../../../../lib/std/text/materialize.zy).
 It supplies the memory capability there, so `std/text` remains provider-independent.
@@ -176,23 +177,35 @@ str/try_to_string : Thk (forall (R : CType) .
 str/concat : Thk (List Str -> Ret String)
 str/try_concat : Thk (forall (R : CType) .
   Alloc -> List Str -> Thk (Fault -> R) -> Thk (Option Fault -> Fault -> R) -> Thk (String -> R) -> R)
+str/join : Thk (Str -> List Str -> Ret String)
+str/try_join : Thk (forall (R : CType) .
+  Alloc -> Str -> List Str -> Thk (Fault -> R) -> Thk (Option Fault -> Fault -> R) -> Thk (String -> R) -> R)
 ```
 
-Concatenation first [sums the visible byte lengths](../../../../../lib/std/text/concat-size.zy).
-Each addition checks that the next length fits in the remaining `Int` range before adding it.
-A total of zero returns `""` without scratch space, including for an empty list or a list of empty views.
+An empty list yields `""` and a singleton yields its visible text.
+Neither uses the separator. In a longer list, empty views retain their positions.
+For example, joining `""`, `"a"`, `""` and `""` with `"|"` yields `"|a||"`.
+Joining three empty views with the same separator yields `"||"`.
+An empty separator gives the same result as `str/concat`.
 
-For a positive total `n`, both operations request exactly `n` bytes at alignment 1
+Both list operations first [sum the visible byte lengths](../../../../../lib/std/text/concat-size.zy).
+For a nonempty list, `str/join` starts with the first view’s length and reads the separator’s byte length once.
+For each remaining view it adds the separator length and then the view length,
+checking each addition against the remaining `Int` range.
+A total of zero returns `""` without scratch space.
+
+For a positive total `n`, all three operations request exactly `n` bytes at alignment 1
 from the [allocator](manual-memory.md#allocation-and-release) once, even for a single whole-string view.
-The second pass writes each visible range into the same allocation without building intermediate strings.
+The second pass writes the views and any separators directly into that allocation in output order.
+It builds no intermediate strings or list of interleaved views.
 Only a completed store advances the initialized prefix.
 Once the prefix equals `n`, one call to `memory/to_string` validates UTF-8 and copies the bytes into a managed string.
 The result preserves embedded NUL bytes and has no dependency on the source or the scratch address.
 The caller owns no manual allocation.
 Existing views still keep their own backing array live.
 
-`str/try_to_string R allocator view no cleanup yes`
-and `str/try_concat R allocator views no cleanup yes` distinguish these outcomes.
+`str/try_to_string R allocator view no cleanup yes`, `str/try_concat R allocator views no cleanup yes`
+and `str/try_join R allocator separator views no cleanup yes` share the following outcomes.
 
 | Outcome | Continuation |
 | --- | --- |
@@ -209,19 +222,19 @@ A release failure suppresses delivery of the result.
 The allocator may already have freed the storage, so the library never retries.
 Custom allocators must supply exclusive writable storage and complete each operation exactly once.
 
-`str/to_string` and `str/concat` use `allocation/heap`.
+`str/to_string`, `str/concat` and `str/join` use `allocation/heap`.
 A reported failure stops evaluation through a failed partial pattern.
-Use `try_to_string` or `try_concat` to handle faults explicitly.
+Use `try_to_string`, `try_concat` or `try_join` to handle faults explicitly.
 The allocator controls only scratch space.
 Exhaustion during managed allocation follows the target runtime policy and can terminate execution
 without running further cleanup.
 
-Materializing `k` views with `n` visible bytes takes O(k + n) time.
+Materializing `k` views takes O(k + n) time, where `n` counts all output bytes including separators.
 The `n` scratch bytes and the new `n` payload bytes coexist during import,
 in addition to the input and any runtime overhead.
 No retained `Bytes` allocation is involved.
-The [concatenation tests](../../../../../lib/tests/std/str-concat.zy) exercise nested views,
-repeated inputs and length checks at the `Int` limit.
+The [concatenation tests](../../../../../lib/tests/std/str-concat.zy) exercise nested views, empty positions,
+repeated inputs and length checks at the `Int` limit for both views and separators.
 The [fault-injection tests](../../../../../lib/tests/std/str-to-string.zy) overwrite the scratch bytes
 before release and check allocation limits, callback order and simultaneous import and release failures.
 

@@ -158,23 +158,32 @@ let broken = truncated |> (@(import("../../std/text/materialize.zy"))) in
       in
       ! denied
     in
+    -- Joining two empty views must materialize the full seven-byte separator.
+    let blanks : List Str = +Cons(empty, +Cons(empty, +Nil())) in
+    let ! only_separator = ! exercise
+      { fn alloc => ! str/try_join OS alloc view blanks }
+      { fn alloc => ! broken/try_join OS alloc view blanks } finish in
+    let pair : List Str = +Cons(left, +Cons(right, +Nil())) in
+    let ! joined = ! exercise
+      { fn alloc => ! str/try_join OS alloc nul pair }
+      { fn alloc => ! broken/try_join OS alloc nul pair } only_separator in
     let ! many = ! exercise
       { fn alloc => ! str/try_concat OS alloc pieces }
-      { fn alloc => ! broken/try_concat OS alloc pieces } finish in
+      { fn alloc => ! broken/try_concat OS alloc pieces } joined in
     let ! single = ! exercise
       { fn alloc => ! str/try_to_string OS alloc view }
       { fn alloc => ! broken/try_to_string OS alloc view } many in
-    let ! check_empty (views : List Str) (done : Thk OS) : OS =
-      ! str/try_concat OS normal views no cleanup {
-        fn result => ! text/string/eq OS result "" { ! event OS 0 0 done } fail
-      }
+    let ! check_empty (done : Thk OS) (result : String) : OS =
+      ! text/string/eq OS result "" { ! event OS 0 0 done } fail
     in
+    let ! zero_width = ! str/try_join OS normal empty blanks no cleanup { ! check_empty single } in
+    let ! one_empty = ! str/try_join OS normal view +Cons(empty, +Nil()) no cleanup {
+      ! check_empty zero_width
+    } in
+    let ! no_views = ! str/try_join OS normal view +Nil() no cleanup { ! check_empty one_empty } in
+    let ! all_empty = ! str/try_concat OS normal blanks no cleanup { ! check_empty no_views } in
+    let ! no_parts = ! str/try_concat OS normal +Nil() no cleanup { ! check_empty all_empty } in
     ! scalar/uint8/store_le OS state 0 {
-      ! str/try_to_string OS normal empty no cleanup {
-        fn result =>
-          ! text/string/eq OS result "" {
-            ! check_empty +Nil() { ! check_empty +Cons(empty, +Cons(empty, +Nil())) single }
-          } fail
-      }
+      ! str/try_to_string OS normal empty no cleanup { ! check_empty no_parts }
     }
 }

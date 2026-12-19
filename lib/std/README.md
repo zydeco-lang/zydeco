@@ -495,10 +495,13 @@ It returns `None` if either endpoint splits a scalar.
 See the [view contract](../../docs/references/library/src/memory/views-and-buffers.md#utf-8-text-views)
 and [runnable examples](../tests/std/str.zy).
 
-In the assembled `std`, `str/to_string view` copies the visible text into an independent `String`. `str/concat views`
-combines a `List Str` in order, checking the total byte length before requesting a single scratch allocation. Empty
-results need no scratch space. Use `str/try_to_string` or `str/try_concat` with an explicit allocator to handle
-failures. The
+In the assembled `std`, `str/to_string view` copies the visible text into an independent `String`.
+`str/concat views` combines a `List Str` in order.
+`str/join separator views` inserts a `Str` separator between adjacent views, including empty ones.
+Both check the total byte length before requesting a single scratch allocation.
+Empty results need no scratch space.
+
+Use `str/try_to_string`, `str/try_concat` or `str/try_join` with an explicit allocator to handle failures. The
 [materialization contract](../../docs/references/library/src/memory/views-and-buffers.md#materializing-an-independent-string)
 and [allocator tests](../tests/std/str-to-string.zy) show the continuation order.
 
