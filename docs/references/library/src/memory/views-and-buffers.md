@@ -376,6 +376,28 @@ repeated inputs and length checks at the `Int` limit for both views and separato
 The [fault-injection tests](../../../../../lib/tests/std/str-to-string.zy) overwrite the scratch bytes
 before release and check allocation limits, callback order and simultaneous import and release failures.
 
+### Repetition, ASCII Conversion and Byte Snapshots
+
+The assembled `std` adds `repeat view count`, `to_ascii_lowercase view`
+and `to_ascii_uppercase view` to both `str` and `byte_slice`.
+The result is an independent `String` for `Str` and a managed `ByteArray` for `ByteSlice`.
+Only ASCII letters change case. All other bytes, including NUL and arbitrary binary data, remain unchanged.
+`byte_slice/to_byte_array view` copies exactly the visible bytes without decoding them.
+
+The corresponding `try_repeat`, `try_to_ascii_lowercase`, `try_to_ascii_uppercase`
+and `try_to_byte_array` take `R` and an `Alloc` before the ordinary arguments, then `no`,
+`cleanup` and `yes` as in [string materialization](#materializing-an-independent-string).
+Negative counts select `no Bounds` even on empty input.
+Multiplication beyond `Int.MAX` selects `no Overflow`.
+Both checks precede allocation. Zero repetitions and empty inputs produce empty results without scratch storage.
+
+Every positive result uses one exact-size scratch allocation at alignment 1 and a single managed import.
+Text uses `memory/to_string` and binary output uses `memory/to_byte_array`.
+Release precedes delivery, including on import failure.
+Convenience operations use the heap and stop on resource failure.
+The [transformation tests](../../../../../lib/tests/std/view-transform.zy) cover nested ranges, arbitrary bytes,
+allocation limits, negative counts and overflow.
+
 ## Immutable Owners and Source Bytes
 
 [Bytes](../../../../../lib/std/text/bytes.zy) is a source abstraction with a private address and byte count.

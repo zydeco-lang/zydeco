@@ -1,19 +1,35 @@
--- The scratch address stays private until the matching free. Only the managed result escapes.
-let (/List; /list; /option; /byte_slice) = @(import("../data/package.zy")) in
-let (/Str; /str) = @(import("package.zy")) in
+-- Only these private writers see the scratch address. Both result types share the release protocol.
+let (/List; /list; /option; /ByteSlice; /byte_slice) = @(import("../data/package.zy")) in
+let (/Str; /str; /string) = @(import("package.zy")) in
 let (/numeric) = @(import("../primitive/package.zy")) in
+let ascii = @(import("../data/byte-ascii.zy")) in
+let checked = @(import("../memory/dynamic-size.zy")) in
 let measure = @(import("concat-size.zy")) in
 let int = numeric/int in
 begin
-  param val (/Addr; builtin) : @(import("../builtin/memory.zy")) that
+  param val (/Addr; /memory; builtin) : @(import("../builtin/memory.zy")) that
   let (/Alloc; /heap) = builtin |> (@(import("../memory/allocation.zy"))) in
   let (/Fault; /unsafe) = builtin |> (@(import("../memory/native.zy"))) in
-  let ! materialize (R : CType) (allocator : Alloc) (size : Int) (separator : Option Str)
-    (first : Str) (rest : List Str)
-    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
-    (yes : Thk (String -> R))
+  let Output (A : VType) = Thk (Ret A) * Thk (
+    forall (R : CType) .
+      Addr -> Int -> Thk (Fault -> R) -> Thk (A -> R) -> R
+  ) in
+  let text_output : Output String = ({ ret "" }, unsafe/to_string) in
+  let array_output : Output ByteArray = (
+    { ! string/as_byte_array "" },
+    {
+      fn R base count no yes =>
+        ! memory/to_byte_array R base count { fn _ => ! no +InvalidLayout() } yes
+    }
+  ) in
+  let ! build (A : VType) (R : CType) (allocator : Alloc) ((empty, publish) : Output A)
+    (size : Int) (fill : Thk (Addr -> Ret Int))
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
   : R =
-      ! int/eq R size 0 { ! yes "" } {
+      ! int/eq R size 0 {
+        do value <- ! empty;
+        ! yes value
+      } {
         ! allocator/allocate R size 1 no {
           fn base =>
             let ! release (prior : Option Fault) (done : Thk R) : R =
@@ -22,40 +38,120 @@ begin
             let ! failed (fault : Fault) : R =
               ! release +Some(fault) { ! no fault }
             in
-            -- The same immutable views determined size. Only completed stores advance the prefix.
-            let ! write (start : Int) (view : Str) : Ret Int =
-              do bytes <- ! str/as_byte_slice view;
-              ! byte_slice/fold_left Int bytes start {
-                fn index byte =>
-                  do target <- ! unsafe/offset base index;
-                  ! unsafe/store_u8 (Ret Int) target byte { ! int/add index 1 }
-              }
-            in
-            do start <- ! write 0 first;
-            do written <-
-              match separator
-              | +None() => ! list/fold_left Str Int rest start write
-              | +Some(sep) =>
-                ! list/fold_left Str Int rest start {
-                  fn index view =>
-                    do after <- ! write index sep;
-                    ! write after view
-                }
-              end;
+            do written <- ! fill base;
             ! int/eq R written size {
-              ! unsafe/to_string R base size failed {
-                fn result => ! release +None() { ! yes result }
-              }
+              ! publish R base size failed { fn result => ! release +None() { ! yes result } }
             } { ! failed +Bounds() }
         }
       }
   in
-  let ! try_to_string (R : CType) (allocator : Alloc) (view : Str)
-    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
-    (yes : Thk (String -> R))
+  -- Convenience operations never substitute a value for a resource failure.
+  let Result (A : VType) = Ret (Option A) in
+  let ! require
+    (A : VType)
+    (
+      attempt : Thk (
+           Thk (Fault -> Result A)
+        -> Thk (Option Fault -> Fault -> Result A) -> Thk (A -> Result A) -> Result A
+      )
+    )
+  : Ret A =
+      @[partial]
+      do +Some(result) <- ! attempt { fn _ => ret +None() } { fn _ _ => ret +None() }
+        { fn value => ret +Some(value) };
+      ret result
+  in
+  let MapByte = Thk (UInt8 -> Ret UInt8) in
+  let unchanged : MapByte = { fn byte => ret byte } in
+  let ! write (base : Addr) (start : Int) (view : ByteSlice) (convert : MapByte) : Ret Int =
+    ! byte_slice/fold_left Int view start {
+      fn index byte =>
+        do value <- ! convert byte;
+        do target <- ! unsafe/offset base index;
+        ! unsafe/store_u8 (Ret Int) target value { ! int/add index 1 }
+    }
+  in
+  let ! copy (A : VType) (R : CType) (allocator : Alloc) (output : Output A)
+    (view : ByteSlice) (count : Int) (convert : MapByte)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
   : R =
-      do size <- ! str/byte_length view;
-      ! materialize R allocator size +None() view +Nil() no cleanup yes
+      do width <- ! byte_slice/length view;
+      do total <- ! checked/multiply width count;
+      match total
+      | +Left(+NegativeSize()) => ! no +Bounds()
+      | +Left(_) => ! no +Overflow()
+      | +Right(size) =>
+        ! build A R allocator output size {
+          fn base =>
+            let fix loop (index : Int) (remaining : Int) : Ret Int =
+              match remaining
+              | 0 => ret index
+              | _ =>
+                do next <- ! write base index view convert;
+                do rest <- ! int/sub remaining 1;
+                ! loop next rest
+              end
+            in
+            ! loop 0 count
+        } no cleanup yes
+      end
+  in
+  let val transforms (View : VType) (A : VType) (window : Thk (View -> Ret ByteSlice))
+    (output : Output A)
+  =
+    begin
+      let ! try_repeat (R : CType) (allocator : Alloc) (view : View) (count : Int)
+        (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
+      : R =
+          do bytes <- ! window view;
+          ! copy A R allocator output bytes count unchanged no cleanup yes
+      in
+      let ! repeat (view : View) (count : Int) : Ret A =
+        ! require A { ! try_repeat (Result A) heap view count }
+      in
+      let ! try_to_ascii_lowercase (R : CType) (allocator : Alloc) (view : View)
+        (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
+      : R =
+          do bytes <- ! window view;
+          ! copy A R allocator output bytes 1 ascii/lowercase no cleanup yes
+      in
+      let ! to_ascii_lowercase (view : View) : Ret A =
+        ! require A { ! try_to_ascii_lowercase (Result A) heap view }
+      in
+      let ! try_to_ascii_uppercase (R : CType) (allocator : Alloc) (view : View)
+        (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
+      : R =
+          do bytes <- ! window view;
+          ! copy A R allocator output bytes 1 ascii/uppercase no cleanup yes
+      in
+      let ! to_ascii_uppercase (view : View) : Ret A =
+        ! require A { ! try_to_ascii_uppercase (Result A) heap view }
+      in
+      (= repeat, = try_repeat, = to_ascii_lowercase, = try_to_ascii_lowercase,
+        = to_ascii_uppercase, = try_to_ascii_uppercase)
+    end
+  in
+  let texts = transforms Str String str/as_byte_slice text_output in
+  let arrays = transforms ByteSlice ByteArray { fn view => ret view } array_output in
+  let ! try_to_byte_array (R : CType) (allocator : Alloc) (view : ByteSlice)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (
+      yes : Thk (ByteArray -> R)
+    )
+  : R =
+      ! copy ByteArray R allocator array_output view 1 unchanged no cleanup yes
+  in
+  let ! to_byte_array (view : ByteSlice) : Ret ByteArray =
+    ! require ByteArray { ! try_to_byte_array (Result ByteArray) heap view }
+  in
+  let ! write_text (base : Addr) (start : Int) (view : Str) : Ret Int =
+    do bytes <- ! str/as_byte_slice view;
+    ! write base start bytes unchanged
+  in
+  let ! try_to_string (R : CType) (allocator : Alloc) (view : Str)
+    (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (String -> R))
+  : R =
+      do bytes <- ! str/as_byte_slice view;
+      ! copy String R allocator text_output bytes 1 unchanged no cleanup yes
   in
   let ! try_many (R : CType) (allocator : Alloc) (separator : Option Str) (views : List Str)
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
@@ -67,7 +163,20 @@ begin
         do count <- ! str/byte_length first;
         do width <- ! option/fold Str (Ret Int) separator { ret 0 } str/byte_length;
         ! measure R count width rest no {
-          fn size => ! materialize R allocator size separator first rest no cleanup yes
+          fn size =>
+            ! build String R allocator text_output size {
+              fn base =>
+                do start <- ! write_text base 0 first;
+                match separator
+                | +None() => ! list/fold_left Str Int rest start { ! write_text base }
+                | +Some(sep) =>
+                  ! list/fold_left Str Int rest start {
+                    fn index view =>
+                      do after <- ! write_text base index sep;
+                      ! write_text base after view
+                  }
+                end
+            } no cleanup yes
         }
       end
   in
@@ -79,25 +188,17 @@ begin
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
     (yes : Thk (String -> R))
   : R = ! try_many R allocator +Some(separator) views no cleanup yes in
-  -- Resource failure is fatal for the convenience operations, never a substitute string.
-  let Result = Ret (Option String) in
-  let ! require
-    (
-      attempt : Thk (
-           Thk (Fault -> Result) -> Thk (Option Fault -> Fault -> Result)
-        -> Thk (String -> Result) -> Result
-      )
-    )
-  : Ret String =
-      @[partial]
-      do +Some(result) <- ! attempt { fn _ => ret +None() } { fn _ _ => ret +None() }
-        { fn text => ret +Some(text) };
-      ret result
-  in
-  let ! to_string (view : Str) : Ret String = ! require { ! try_to_string Result heap view } in
-  let ! concat (views : List Str) : Ret String = ! require { ! try_concat Result heap views } in
+  let ! to_string (view : Str) : Ret String = ! require String {
+    ! try_to_string (Result String) heap view
+  } in
+  let ! concat (views : List Str) : Ret String = ! require String {
+    ! try_concat (Result String) heap views
+  } in
   let ! join (separator : Str) (views : List Str) : Ret String =
-    ! require { ! try_join Result heap separator views }
+    ! require String { ! try_join (Result String) heap separator views }
   in
-  (= to_string, = try_to_string, = concat, = try_concat, = join, = try_join)
+  (
+    #str = (texts, = to_string, = try_to_string, = concat, = try_concat, = join, = try_join),
+    #byte_slice = (arrays, = to_byte_array, = try_to_byte_array)
+  )
 end

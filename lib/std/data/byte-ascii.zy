@@ -23,6 +23,12 @@ let ! lowercase (b : UInt8) : Ret UInt8 =
     ! byte/gt (Ret UInt8) b 90 same { ! byte/add b 32 }
   }
 in
+let ! uppercase (b : UInt8) : Ret UInt8 =
+  let same = { ret b } in
+  ! byte/lt (Ret UInt8) b 97 same {
+    ! byte/gt (Ret UInt8) b 122 same { ! byte/sub b 32 }
+  }
+in
 let ! eq_ignore_ascii_case (left : ByteSlice) (right : ByteSlice) : Ret Bool =
   let R = Ret Bool in
   do size <- ! byte_slice/length left;
@@ -106,5 +112,7 @@ let ! trim_ascii (view : ByteSlice) : Ret ByteSlice =
 in
 (
   = skip,
+  = lowercase,
+  = uppercase,
   #ops = (= is_ascii, = eq_ignore_ascii_case, = trim_ascii, = trim_ascii_start, = trim_ascii_end)
 )

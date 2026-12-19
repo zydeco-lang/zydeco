@@ -66,7 +66,7 @@ let truncated : Memory = (
   = scalar,
   ()
 ) in
-let broken = truncated |> (@(import("../../std/text/materialize.zy"))) in
+let (/str = broken) = truncated |> (@(import("../../std/text/materialize.zy"))) in
 -- The event byte must move from 0 to 1 on allocation and from 1 to 2 on release.
 ! heap/allocate OS 1 1 no {
   fn state =>
@@ -158,11 +158,20 @@ let broken = truncated |> (@(import("../../std/text/materialize.zy"))) in
       in
       ! denied
     in
+    let ! repeated = ! exercise
+      { fn alloc => ! str/try_repeat OS alloc view 1 }
+      { fn alloc => ! broken/try_repeat OS alloc view 1 } finish in
+    let ! lower = ! exercise
+      { fn alloc => ! str/try_to_ascii_lowercase OS alloc view }
+      { fn alloc => ! broken/try_to_ascii_lowercase OS alloc view } repeated in
+    let ! upper = ! exercise
+      { fn alloc => ! str/try_to_ascii_uppercase OS alloc view }
+      { fn alloc => ! broken/try_to_ascii_uppercase OS alloc view } lower in
     -- Joining two empty views must materialize the full seven-byte separator.
     let blanks : List Str = +Cons(empty, +Cons(empty, +Nil())) in
     let ! only_separator = ! exercise
       { fn alloc => ! str/try_join OS alloc view blanks }
-      { fn alloc => ! broken/try_join OS alloc view blanks } finish in
+      { fn alloc => ! broken/try_join OS alloc view blanks } upper in
     let pair : List Str = +Cons(left, +Cons(right, +Nil())) in
     let ! joined = ! exercise
       { fn alloc => ! str/try_join OS alloc nul pair }

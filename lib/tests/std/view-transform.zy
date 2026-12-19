@@ -1,0 +1,126 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/Addr; /memory_ops; /process; builtin) : @(import(/std/builtin)) in
+let (/List; /Str; /str; /string; /bytes; /byte_array; /ByteSlice; /byte_slice) = builtin |> (
+  @(import(/std))
+) in
+let Memory = @(import(/std/builtin/memory)) in
+let provider : Memory = (= Addr, memory_ops) in
+let (/allocation; /raw) = provider |> (@(import(/std/memory))) in
+let (/Alloc; /heap; /limited) = allocation in
+let (/Fault) = raw in
+let fail = { ! process/exit 1 } in
+let no = { fn (_ : Fault) => ! fail } in
+let cleanup = { fn (_ : Option Fault) (_ : Fault) => ! fail } in
+let unexpected = { fn (_ : String) => ! fail } in
+let unexpected_array = { fn (_ : ByteArray) => ! fail } in
+let ! expect (actual : String) (expected : String) : Ret Unit =
+  @[partial]
+  do +True() <- ! string/eq actual expected;
+  ret ()
+in
+let ! check_bytes (actual : ByteArray) (expected : List UInt8) : Ret Unit =
+  do raw <- ! bytes/from_list expected;
+  @[partial]
+  do +Some(array) <- ! bytes/to_byte_array raw;
+  do a <- ! byte_slice/from_byte_array actual;
+  do b <- ! byte_slice/from_byte_array array;
+  @[partial]
+  do +True() <- ! byte_slice/eq a b;
+  ret ()
+in
+do source <- ! string/as_str "[aZé\0🙂]";
+@[partial]
+do +Some(view) <- ! str/get source 1 10;
+do blank <- ! string/as_str "";
+do value <- ! str/repeat view 0;
+do _ <- ! expect value "";
+do value <- ! str/repeat view 2;
+do _ <- ! expect value "aZé\0🙂aZé\0🙂";
+do value <- ! str/repeat blank 4611686018427387903;
+do _ <- ! expect value "";
+do value <- ! str/to_ascii_lowercase view;
+do _ <- ! expect value "azé\0🙂";
+do value <- ! str/to_ascii_uppercase view;
+do _ <- ! expect value "AZé\0🙂";
+do value <- ! str/to_ascii_lowercase blank;
+do _ <- ! expect value "";
+do raw <- ! bytes/from_list +Cons(
+  1,
+  +Cons(255, +Cons(0, +Cons(65, +Cons(122, +Cons(128, +Cons(2, +Nil()))))))
+);
+@[partial]
+do +Some(array) <- ! bytes/to_byte_array raw;
+do full <- ! byte_slice/from_byte_array array;
+@[partial]
+do +Some(inner) <- ! byte_slice/slice full 1 6;
+@[partial]
+do +Some(input) <- ! byte_slice/slice inner 0 5;
+@[partial]
+do +Some(empty) <- ! byte_slice/slice input 5 0;
+do result <- ! byte_slice/to_byte_array input;
+do _ <- ! check_bytes result +Cons(255, +Cons(0, +Cons(65, +Cons(122, +Cons(128, +Nil())))));
+do result <- ! byte_slice/repeat input 2;
+do _ <- ! check_bytes result +Cons(
+  255,
+  +Cons(
+    0,
+    +Cons(
+      65,
+      +Cons(122, +Cons(128, +Cons(255, +Cons(0, +Cons(65, +Cons(122, +Cons(128, +Nil())))))))
+    )
+  )
+);
+do result <- ! byte_slice/to_ascii_lowercase input;
+do _ <- ! check_bytes result +Cons(255, +Cons(0, +Cons(97, +Cons(122, +Cons(128, +Nil())))));
+do result <- ! byte_slice/to_ascii_uppercase input;
+do _ <- ! check_bytes result +Cons(255, +Cons(0, +Cons(65, +Cons(90, +Cons(128, +Nil())))));
+do result <- ! byte_slice/repeat input 0;
+do _ <- ! check_bytes result +Nil();
+do result <- ! byte_slice/repeat empty 4611686018427387903;
+do _ <- ! check_bytes result +Nil();
+do result <- ! byte_slice/to_byte_array empty;
+do _ <- ! check_bytes result +Nil();
+let none = limited 0 heap in
+let ! finish = ! byte_slice/try_repeat OS none empty 4611686018427387903 no cleanup {
+  fn array =>
+    @[partial]
+    do 0 <- ! byte_array/length array;
+    ! process/exit 0
+} in
+let ! denied = ! byte_slice/try_to_byte_array OS (limited 4 heap) input {
+  fn fault =>
+    @[partial]
+    let +AllocationFailed() = fault in
+    ! finish
+} cleanup unexpected_array in
+let ! too_large = ! byte_slice/try_repeat OS none input 4611686018427387903 {
+  fn fault =>
+    @[partial]
+    let +Overflow() = fault in
+    ! denied
+} cleanup unexpected_array in
+let ! negative = ! byte_slice/try_repeat OS none empty -1 {
+  fn fault =>
+    @[partial]
+    let +Bounds() = fault in
+    ! too_large
+} cleanup unexpected_array in
+let ! overflow = ! str/try_repeat OS none view 4611686018427387903 {
+  fn fault =>
+    @[partial]
+    let +Overflow() = fault in
+    ! negative
+} cleanup unexpected in
+let ! bad_count = ! str/try_repeat OS none blank -1 {
+  fn fault =>
+    @[partial]
+    let +Bounds() = fault in
+    ! overflow
+} cleanup unexpected in
+! str/try_repeat OS none view 0 no cleanup {
+  fn s =>
+    do _ <- ! expect s "";
+    ! bad_count
+}

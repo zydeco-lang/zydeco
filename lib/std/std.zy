@@ -53,7 +53,7 @@ begin
       = either,
       = list,
       = byte_array,
-      = byte_slice
+      #byte_slice = (byte_slice, materialize/byte_slice)
     ),
     (
       #int8 = (int8, codecs/int8),
@@ -75,7 +75,7 @@ begin
     (
       = char,
       = string,
-      #str = (str, materialize),
+      #str = (str, materialize/str),
       = bytes
     ),
     (
