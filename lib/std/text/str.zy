@@ -1,4 +1,5 @@
 let (/ByteSlice; /byte_slice; /bool; /List; /list) = @(import("../data/package.zy")) in
+let search = @(import("../data/byte-search.zy")) in
 let (/uint8) = @(import("../numeric/package.zy")) in
 let (/numeric; /text) = @(import("../primitive/package.zy")) in
 let int = numeric/int in
@@ -96,45 +97,24 @@ let ! split (view : Str) (separator : Str) : Ret (List Str) =
   do width <- ! byte_length separator;
   ! int/eq R width 0 { ret +Nil() } {
     do size <- ! byte_length view;
-    do last <- ! int/sub size width;
-    @[partial]
-    do +Some(first) <- ! byte_slice/get separator 0;
-    -- Only probe starts at or before last, so both byte reads are in range.
-    let fix matches (at : Int) (offset : Int) (expected : UInt8) : Ret Bool =
-      do index <- ! int/add at offset;
-      @[partial]
-      do +Some(actual) <- ! byte_slice/get view index;
-      ! numeric/uint8/eq (Ret Bool) actual expected {
-        do next <- ! int/add offset 1;
-        ! int/eq (Ret Bool) next width { ret bool/true } {
-          @[partial]
-          do +Some(byte) <- ! byte_slice/get separator next;
-          ! matches at next byte
-        }
-      } { ret bool/false }
-    in
-    let fix scan (start : Int) (at : Int) (fields : List Str) : R =
-      ! int/gt R at last {
+    let fix scan (start : Int) (fields : List Str) : R =
+      do found <- ! search/locate view separator start size +False();
+      match found
+      | +None() =>
         match fields
         | +Nil() => ret +Cons(view, +Nil())
         | +Cons(_, _) =>
           do tail <- ! range view start size;
           ! list/reverse Str +Cons(tail, fields)
         end
-      } {
-        do found <- ! matches at 0 first;
+      | +Some(at) =>
         -- A complete UTF-8 separator cannot start or end inside a scalar.
-        ! bool/if R found {
-          do field <- ! range view start at;
-          do next <- ! int/add at width;
-          ! scan next next +Cons(field, fields)
-        } {
-          do next <- ! int/add at 1;
-          ! scan start next fields
-        }
-      }
+        do field <- ! range view start at;
+        do next <- ! int/add at width;
+        ! scan next +Cons(field, fields)
+      end
     in
-    ! scan 0 0 +Nil()
+    ! scan 0 +Nil()
   }
 in
 -- A nonempty Str starts with a complete scalar. Failed reads or invalid code points

@@ -1,0 +1,65 @@
+-- Internal byte search. Candidate positions and results are relative to the current window.
+let (/ByteSlice; /byte_slice) = @(import("byte-slice.zy")) in
+let (/numeric) = @(import("../primitive/package.zy")) in
+let int = numeric/int in
+-- The caller has established 0 <= at <= length - width and width > 0.
+let ! matches (view : ByteSlice) (pattern : ByteSlice) (width : Int) (first : UInt8) (at : Int) :
+  Ret Bool =
+    let fix compare (offset : Int) (expected : UInt8) : Ret Bool =
+      do index <- ! int/add at offset;
+      @[partial]
+      do +Some(actual) <- ! byte_slice/get view index;
+      ! numeric/uint8/eq (Ret Bool) actual expected {
+        do next <- ! int/add offset 1;
+        ! int/eq (Ret Bool) next width { ret +True() } {
+          @[partial]
+          do +Some(byte) <- ! byte_slice/get pattern next;
+          ! compare next byte
+        }
+      } { ret +False() }
+    in
+    ! compare 0 first
+in
+let ! candidates (view : ByteSlice) (pattern : ByteSlice) (width : Int)
+  (start : Int) (stop : Int) (stride : Int)
+: Ret (Option Int) =
+    let R = Ret (Option Int) in
+    ! int/eq R width 0 { ret +Some(start) } {
+      @[partial]
+      do +Some(first) <- ! byte_slice/get pattern 0;
+      let fix scan (at : Int) : R =
+        do found <- ! matches view pattern width first at;
+        match found
+        | +True() => ret +Some(at)
+        | +False() =>
+          ! int/eq R at stop { ret +None() } {
+            do next <- ! int/add at stride;
+            ! scan next
+          }
+        end
+      in
+      ! scan start
+    }
+in
+-- Search [lo, hi) in either direction. Reject bad bounds before subtracting or adding.
+let ! locate (view : ByteSlice) (pattern : ByteSlice) (lo : Int) (hi : Int) (backward : Bool) :
+  Ret (Option Int) =
+    let R = Ret (Option Int) in
+    let missing : Thk R = { ret +None() } in
+    do size <- ! byte_slice/length view;
+    ! int/lt R lo 0 missing {
+      ! int/gt R lo hi missing {
+        ! int/gt R hi size missing {
+          do width <- ! byte_slice/length pattern;
+          do last <- ! int/sub hi width;
+          ! int/gt R lo last missing {
+            match backward
+            | +False() => ! candidates view pattern width lo last 1
+            | +True() => ! candidates view pattern width last lo -1
+            end
+          }
+        }
+      }
+    }
+in
+(= locate)

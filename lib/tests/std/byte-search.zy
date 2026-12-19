@@ -1,0 +1,37 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/string; /byte_slice) = builtin |> (@(import(/std))) in
+let search = @(import("../../std/data/byte-search.zy")) in
+do source <- ! string/as_byte_array "[aaaa]";
+do all <- ! byte_slice/from_byte_array source;
+@[partial]
+do +Some(view) <- ! byte_slice/slice all 1 4;
+@[partial]
+do +Some(pair) <- ! byte_slice/slice view 1 2;
+@[partial]
+do +Some(empty) <- ! byte_slice/slice view 4 0;
+@[partial]
+do +Some(0) <- ! search/locate view pair 0 4 +False();
+@[partial]
+do +Some(2) <- ! search/locate view pair 0 4 +True();
+@[partial]
+do +Some(1) <- ! search/locate view pair 1 3 +False();
+@[partial]
+do +Some(1) <- ! search/locate view pair 1 3 +True();
+@[partial]
+do +None() <- ! search/locate view pair 2 3 +True();
+@[partial]
+do +Some(1) <- ! search/locate view empty 1 3 +False();
+@[partial]
+do +Some(3) <- ! search/locate view empty 1 3 +True();
+@[partial]
+do +Some(4) <- ! search/locate view empty 4 4 +False();
+@[partial]
+do +None() <- ! search/locate view empty -1 4 +False();
+@[partial]
+do +None() <- ! search/locate view empty 3 2 +True();
+@[partial]
+do +None() <- ! search/locate view empty 0 4611686018427387903 +True();
+! process/exit 0
