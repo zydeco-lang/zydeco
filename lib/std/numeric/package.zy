@@ -15,6 +15,35 @@ begin
   let uint = numeric/uint in
   let float32 = numeric/float32 in
   let float64 = numeric/float64 in
+  -- Convert each base-16 digit independently. Both arguments to digit are in 0..15.
+  let ! uint8_to_int (value : UInt8) : Ret Int =
+    let ! digit (n : UInt8) : Ret Int =
+      match n
+      | 0 => ret 0
+      | 1 => ret 1
+      | 2 => ret 2
+      | 3 => ret 3
+      | 4 => ret 4
+      | 5 => ret 5
+      | 6 => ret 6
+      | 7 => ret 7
+      | 8 => ret 8
+      | 9 => ret 9
+      | 10 => ret 10
+      | 11 => ret 11
+      | 12 => ret 12
+      | 13 => ret 13
+      | 14 => ret 14
+      | _ => ret 15
+      end
+    in
+    do hi <- ! uint8/div value 16;
+    do lo <- ! uint8/mod value 16;
+    do high <- ! digit hi;
+    do low <- ! digit lo;
+    do upper <- ! int/mul high 16;
+    ! int/add upper low
+  in
   let (/operations = int8_module; /dictionary = int8_dictionary) =
     (
       (
@@ -223,7 +252,7 @@ begin
     #int32 = int32_module,
     #int64 = (int64_module, #from_int = int64/from_int, #to_int = int64/to_int),
     #int = int_module,
-    #uint8 = uint8_module,
+    #uint8 = (uint8_module, #to_int = uint8_to_int),
     #uint16 = uint16_module,
     #uint32 = uint32_module,
     #uint64 = (uint64_module, #from_uint = uint64/from_uint, #to_uint = uint64/to_uint),

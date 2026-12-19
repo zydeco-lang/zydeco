@@ -1,0 +1,17 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std/numeric)))]
+param (/process) : @(import(/std/builtin)) in
+let (/uint8) = @(import(/std/numeric)) in
+let (/numeric) = @(import(/std/primitive/ops)) in
+let fix check (byte : UInt8) (expected : Int) : OS =
+  do actual <- ! uint8/to_int byte;
+  ! numeric/int/eq OS actual expected {
+    ! numeric/int/eq OS expected 255 { ! process/exit 0 } {
+      do next <- ! numeric/uint8/add byte 1;
+      do successor <- ! numeric/int/add expected 1;
+      ! check next successor
+    }
+  } { ! process/exit 1 }
+in
+! check 0 0

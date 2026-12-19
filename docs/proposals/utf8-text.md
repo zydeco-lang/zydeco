@@ -100,8 +100,8 @@ The [native collector](../references/compiler/src/native-runtime.md#safepoint-ro
 relocates managed objects through payload bases.
 An interior address cannot serve as the root for a substring.
 A text view keeps the original `String` as an ordinary traced value and holds two integer offsets.
-For numeric decoding, supply exact widening `UInt8 -> Int` in the numeric layer.
-The current [integer operations](../../lib/std/primitive/package.zy) lack that direct conversion.
+For numeric decoding, [the numeric library](../../lib/std/numeric/package.zy) supplies exact widening
+through `uint8/to_int`.
 
 The existing [`Bytes`](../references/library/src/memory/views-and-buffers.md#immutable-owners-and-source-bytes)
 has a different storage contract.
@@ -382,7 +382,7 @@ This policy adds no flag, reference count or write check to `String`.
 
 ## Implementation and evaluation
 
-1. Use the checked byte load and introduce numeric conversions.
+1. Use the checked byte load and add checked narrowing for encoding.
    Implement `Str`, iteration and the four read-only source algorithms.
    Preserve the scalar meaning of `string/length`, `string/get` and `string/split_at`.
    In particular `string/get s 1` yields the second scalar while `str/get v 1 2` requests a byte range.

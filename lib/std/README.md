@@ -674,6 +674,8 @@ one module per width.
 Their comparisons select one of two computation continuations directly,
 avoiding a dependency on the library's `Bool` representation.
 The width-specific modules in the public packed value reify those branches as `Bool` and add derived helpers.
+`uint8/to_int : Thk (UInt8 -> Ret Int)` in `std/numeric` and `std` preserves the value of every octet.
+The [exhaustive test](../tests/std/uint8-to-int.zy) checks all 256 inputs.
 
 ## Numeric capabilities and explicit instances
 
