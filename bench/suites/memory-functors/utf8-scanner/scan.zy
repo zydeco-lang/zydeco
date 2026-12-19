@@ -1,0 +1,92 @@
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+begin
+  param val copied : Int that
+  param val (/OS; /Addr; /process; /memory_ops; builtin) : @(import(
+    "../../../../lib/std/builtin.zy"
+  )) that
+  let (/report) = builtin |> (@(import("../../../support/three.zy"))) in
+  let mem : @(import("../../../../lib/std/builtin/memory.zy")) = (= Addr, memory_ops) in
+  let (/Bytes; /bytes) = mem |> (@(import("../../../../lib/std/text/bytes.zy"))) in
+  let fail = { ! process/exit 41 } in
+  -- Hash Unicode scalar values in order, independently of their encoded lengths.
+  let fix digest (s : String) (i : Int) (len : Int) (acc : Int) : Ret Int =
+    ! int/eq (Ret Int) i len { ret acc } {
+      ! text/string/get (Ret Int) s i { ret -1 } {
+        fn c =>
+          do cp <- ! text/char/codepoint c;
+          do p <- ! int/mul acc 257;
+          do sum <- ! int/add p cp;
+          do h <- ! int/mod sum 1000000007;
+          do next <- ! int/add i 1;
+          ! digest s next len h
+      }
+    }
+  in
+  -- A bad continuation or truncated last block can invalidate an earlier lead byte.
+  let fix prefix (block : Bytes) (size : Int) (start : Int) (count : Int) (acc : Int) : OS =
+    ! bytes/slice OS block 0 size fail {
+      fn part =>
+        ! bytes/to_string OS part {
+          ! int/eq OS size 0 fail {
+            do less <- ! int/sub size 1;
+            ! prefix block less start count acc
+          }
+        } {
+          fn s =>
+            do n <- ! text/string/length s;
+            do total <- ! int/add count n;
+            do h <- ! digest s 0 n acc;
+            do offset <- ! int/add start size;
+            do first <- ! int/add offset 1;
+            ! report total h first
+        }
+    }
+  in
+  {
+    fn (length : Int) (percent : Int) (fault : Int) =>
+      do ascii <- ! bytes/from_string "abcdefgh";
+      do wide <- ! bytes/from_string "éλ🙂";
+      do invalid <- ! bytes/singleton (255 : UInt8);
+      let fix scan (pos : Int) (bucket : Int) (count : Int) (acc : Int) : OS =
+        ! int/eq OS pos length { ! report count acc 0 } {
+          do block <- ! int/lt (Ret Bytes) bucket percent { ret wide } { ret ascii };
+          do left <- ! int/sub length pos;
+          do size <- ! int/lt (Ret Int) left 8 { ret left } { ret 8 };
+          do next <- ! int/add pos size;
+          let ! decode (window : Bytes) : OS =
+            ! bytes/to_string OS window { ! prefix window size pos count acc } {
+              fn s =>
+                do n <- ! text/string/length s;
+                do total <- ! int/add count n;
+                do h <- ! digest s 0 n acc;
+                do seed <- ! int/add bucket 37;
+                do other <- ! int/mod seed 100;
+                ! scan next other total h
+            }
+          in
+          let ! use (part : Bytes) : OS =
+            ! int/eq OS copied 0 { ! decode part } { ! bytes/aligned OS part 1 fail decode }
+          in
+          do ahead <- ! int/sub fault pos;
+          do inject <- ! int/gt (Ret Int) ahead 0 {
+            ! int/gt (Ret Int) ahead size { ret 0 } { ret 1 }
+          } { ret 0 };
+          ! int/eq OS inject 0 { ! bytes/slice OS block 0 size fail use } {
+            do before <- ! int/sub ahead 1;
+            do after <- ! int/sub size ahead;
+            ! bytes/slice OS block 0 before fail {
+              fn a =>
+                ! bytes/slice OS block ahead after fail {
+                  fn b =>
+                    do first <- ! bytes/append a invalid;
+                    do bad <- ! bytes/append first b;
+                    ! use bad
+                }
+            }
+          }
+        }
+      in
+      ! scan 0 0 0 0
+  }
+end

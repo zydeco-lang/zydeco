@@ -1,0 +1,36 @@
+[workload]
+id = "memory-functors/utf8-scanner"
+tier = "memory-functors"
+summary = "Validate UTF-8 and fold Unicode scalars over retained byte views or aligned copies"
+numeric_contract = "mixed"
+
+[scales.smoke]
+args = ["48", "50", "31"]
+expected_stdout = "16\n407284176\n29\n"
+
+[scales.standard]
+args = ["65536", "50", "0"]
+expected_stdout = "45056\n247160772\n0\n"
+
+[scales.large]
+args = ["262144", "80", "0"]
+expected_stdout = "131074\n2898588\n0\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "zydeco-copy"
+language = "zydeco"
+source = "copy.zy"
+role = "variant"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "Rust validates one contiguous input. Zydeco consumes byte windows aligned at complete eight-byte records."

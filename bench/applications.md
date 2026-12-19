@@ -44,3 +44,17 @@ Both implementations use binary64 without fused arithmetic.
 Check pixel count, total iterations and a row-major checksum of each escape count. Compare `boxed` and `local`
 with `cargo bench-zydeco ablate --workload memory-functors/mandelbrot --representations boxed,local --include-wasm`.
 Wall time divided by total iterations includes startup and grid traversal.
+
+## UTF-8 scanning
+
+[memory-functors/utf8-scanner](suites/memory-functors/utf8-scanner/bench.toml) takes byte length,
+percent of multibyte blocks and one-based fault offset (zero disables injection).
+Blocks alternate deterministically between `abcdefgh` and `éλ🙂` according to `(37 * block) % 100 < percent`.
+Each block holds eight bytes. A partial final block can truncate a scalar.
+An injected `0xff` can invalidate an earlier lead byte.
+Both variants return the valid prefix’s scalar count, code point checksum
+and first invalid sequence position (one-based, zero on success).
+Rust validates a contiguous byte vector independently.
+Zydeco decodes retained slices or copies each window with `bytes/aligned` first.
+On a valid input the latter copies exactly the input length in payload bytes.
+Managed allocation telemetry excludes the retained payload.
