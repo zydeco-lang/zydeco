@@ -59,6 +59,16 @@ Each benchmark workload lives under `bench/suites/<tier>/<name>/` with a `bench.
 | `effects-monads` | `@[monadic]` relative-monad dispatch vs. hand-specialized CBPV | `effects-monads/state-exn` |
 | `memory-functors` | Static `val` functor elimination and raw `Int64` `ScalarKernel` regions | `memory-functors/functor-stencil` |
 
+## Controlled comparisons
+
+After `cargo build --locked --release --bin zydeco`, run `python3 bench/streams.py` with Python 3.11 or newer.
+The [stream experiment](streams.py) crosses the smoke and standard tree sizes and range lengths.
+It checks each output against Rust, holds `br` and `local` fixed,
+and inserts only `specialize` between two rounds of normalization and localization.
+Compare cumulative native allocation across range lengths at fixed tree size.
+The totals include tree construction.
+They do not measure the live heap.
+
 ## Telemetry and Reproducibility
 
 `ablate` keeps the default SPS pass sequence. Use the
