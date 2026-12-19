@@ -69,6 +69,13 @@ Compare cumulative native allocation across range lengths at fixed tree size.
 The totals include tree construction.
 They do not measure the live heap.
 
+Use `python3 bench/streams.py --pull-push` for the same comparison on pull codata and push CPS.
+To count Wasm calls to `zydeco_wasm_alloc`, build the [diagnostic compiler](wasm-probe.py) in an isolated copy
+of `HEAD` with `probe=$(python3 bench/wasm-probe.py)`, then add `--wasm-probe "$probe"` to either command.
+This requires Wasmtime and Rust’s `wasm32-wasip1` target.
+The counts exclude host allocations such as strings.
+Use the normal compiler for timing.
+
 ## Telemetry and Reproducibility
 
 `ablate` keeps the default SPS pass sequence. Use the
