@@ -551,7 +551,8 @@ fn wasm_sps_reuses_consumed_frames_under_a_linear_memory_limit() {
     Fixture::stdout(&output, 0);
 
     // Cap the linked module itself so the same test works on Wasmtime and Node.
-    // The live SPS stack is shallow even though the loop pushes millions of words.
+    // The live stack is shallow, but allocating a capture tuple on each iteration
+    // would exhaust the budget even with full reuse of consumed stack slots.
     let bytes = std::fs::read(build.join("codata.sps.wasm")).unwrap();
     let mut module = Module::new();
     let mut capped = false;
@@ -579,8 +580,8 @@ fn wasm_sps_reuses_consumed_frames_under_a_linear_memory_limit() {
     let path = build.join("capped.wasm");
     std::fs::write(&path, module.finish()).unwrap();
     let output =
-        zydeco_cli::execution::wasm_command(&path).unwrap().arg("200000").output().unwrap();
-    assert_eq!(Fixture::stdout(&output, 0), "22938602\n");
+        zydeco_cli::execution::wasm_command(&path).unwrap().arg("500000").output().unwrap();
+    assert_eq!(Fixture::stdout(&output, 0), "62134795\n");
 }
 
 #[test]

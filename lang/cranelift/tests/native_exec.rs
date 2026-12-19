@@ -855,3 +855,110 @@ end
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "770\n", "{strategy:?}");
     }
 }
+
+#[test]
+fn capture_temporaries_survive_collection_between_fields() {
+    use zydeco_stackir::low::{syntax::*, unbox::CellCounts};
+
+    fn resume(arena: &mut SpsLowArena, result: ValueId) -> CompuId {
+        let k = arena.admin.fresh_def();
+        let stack = StackVar.build(arena, None);
+        let target = k.build(arena, None);
+        let argument = EntryArgument::Continuation { result };
+        let body = Jump { target, argument, stack }.build(arena, None);
+        let package = StackVar.build(arena, None);
+        let code = k.build(arena, None);
+        OpenContinuation { package, code, body }.build(arena, None)
+    }
+
+    fn package(
+        arena: &mut SpsLowArena, result: DefId, environment: VPatId, value: ValueId, body: CompuId,
+    ) -> StackId {
+        let label = arena.admin.fresh_def();
+        let result = result.build(arena, None);
+        let entry = EntryParameters::Continuation { result, environment };
+        let code = Block { label, entry, body }.build(arena, None);
+        let stack = StackVar.build(arena, None);
+        let residual = Cons(value, stack).build(arena, None);
+        ContinuationPackage { code, residual }.build(arena, None)
+    }
+
+    // Build SPSLow directly so the fields allocate during installation, before any field is
+    // on the SPS stack. Three boxes per frame fill the 16,384-box nursery after x, then y.
+    let mut arena = SpsLowArena::default();
+    let [label, n, r, x, y, z, status] = std::array::from_fn(|_| arena.admin.fresh_def());
+    let result = r.build(&mut arena, None);
+    let mut body = resume(&mut arena, result);
+    for pair in [[y, z], [x, y]] {
+        let operands = pair.map(|def| def.build(&mut arena, None));
+        let stack = StackVar.build(&mut arena, None);
+        let when_false = SHole(stack).build(&mut arena, None);
+        body = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int64, ComparisonPredicate::Lt),
+            operands,
+            when_true: body,
+            when_false,
+        }
+        .build(&mut arena, None);
+    }
+    let pats: Vec<VPatId> = [x, y, z].map(|def| def.build(&mut arena, None)).into();
+    let fields =
+        [4, 5, 6].map(|v| Literal::Integer(IntegerLiteral::Int64(v)).build(&mut arena, None));
+    let env = VCons::new(pats).build(&mut arena, None);
+    let value = VCons::new(fields.into()).build(&mut arena, None);
+    let stack = package(&mut arena, r, env, value, body);
+
+    // Peel the counter into the local label and leave the complete continuation on its suffix.
+    let next = Primitive {
+        operation: PrimitiveOp::Integer(IntegerType::Int, IntegerArithmetic::Sub),
+        operands: [
+            n.build(&mut arena, None),
+            Literal::Integer(IntegerLiteral::Int(1)).build(&mut arena, None),
+        ],
+    }
+    .build(&mut arena, None);
+    let stack = Cons(next, stack).build(&mut arena, None);
+    let when_false = JumpLabel { label, stack }.build(&mut arena, None);
+    let zero = Literal::Integer(IntegerLiteral::Int(0)).build(&mut arena, None);
+    let when_true = resume(&mut arena, zero);
+    let tail = CompareBranch {
+        operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+        operands: [
+            n.build(&mut arena, None),
+            Literal::Integer(IntegerLiteral::Int(0)).build(&mut arena, None),
+        ],
+        when_true,
+        when_false,
+    }
+    .build(&mut arena, None);
+    let bindee = StackVar.build(&mut arena, None);
+    let binder = Cons(n.build(&mut arena, None), StackVar);
+    let body = LetArg { binder, bindee, tail }.build(&mut arena, None);
+
+    // The original caller receives the forwarded result after every capture has been checked.
+    let stack = StackVar.build(&mut arena, None);
+    let status_word: ValueId = status.build(&mut arena, None);
+    let stack = Cons(status_word, stack).build(&mut arena, None);
+    let function = ExternalFunction::Host(BuiltinValueRole::Exit.into());
+    let exit = ExternCall { function, stack }.build(&mut arena, None);
+    let env = Triv.build(&mut arena, None);
+    let value = Triv.build(&mut arena, None);
+    let stack = package(&mut arena, status, env, value, exit);
+    let count = Literal::Integer(IntegerLiteral::Int(16_384)).build(&mut arena, None);
+    let stack = Cons(count, stack).build(&mut arena, None);
+    let tail = JumpLabel { label, stack }.build(&mut arena, None);
+    let root = LetLabel { label, kind: LabelKind::Local, recursive: true, body, tail }
+        .build(&mut arena, None);
+    let program = SpsLowProgram::try_new(arena, root, SpsFragment::Duplicating).unwrap();
+    for &strategy in RepresentationStrategy::ALL {
+        let (artifact, plan) = Emitter::new(&program, NativeTarget::host().unwrap())
+            .with_representation(strategy)
+            .run_with_unboxing()
+            .unwrap();
+        let counts = CellCounts::collect(&program, Some(&plan));
+        let boxed = strategy == RepresentationStrategy::Boxed;
+        assert_eq!(counts.products, usize::from(boxed), "{strategy}");
+        assert_eq!(counts.eliminated, usize::from(!boxed), "{strategy}");
+        assert_run_ok(&link_and_run_process(&[&artifact.object], &[]));
+    }
+}

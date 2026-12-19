@@ -122,12 +122,10 @@ impl ZydecoToolchain {
         Ok(())
     }
 
-    /// Measure sites after linking. Only native emission supplies a local unboxing plan.
-    pub fn count_sps_low(
-        program: &SpsLowProgram, unboxing: Option<&LocalUnboxing>,
-    ) -> ZydecoStaticCounts {
+    /// Measure static sites after linking using only the decisions consumed by this backend.
+    pub fn count_sps_low(program: &SpsLowProgram, unboxing: &LocalUnboxing) -> ZydecoStaticCounts {
         let arena = &program.arena().inner;
-        let cells = CellCounts::collect(program, unboxing);
+        let cells = CellCounts::collect(program, Some(unboxing));
         let continuation_packages = arena
             .stacks
             .iter()
@@ -139,8 +137,8 @@ impl ZydecoToolchain {
             product_cells: cells.products,
             closure_packages: cells.closures,
             continuation_packages,
-            eliminated_cells: unboxing.map(|_| cells.eliminated),
-            unboxed_vars: unboxing.map(|plan| plan.unboxed_vars.len()),
+            eliminated_cells: Some(cells.eliminated),
+            unboxed_vars: Some(unboxing.unboxed_vars.len()),
         }
     }
 }
@@ -249,8 +247,7 @@ impl Toolchain for ZydecoToolchain {
                     })?;
                 let compile_seconds = started.elapsed().as_secs_f64();
                 let mut static_metrics = BinaryInspector::inspect_native(exe.path());
-                static_metrics.sps_low =
-                    Some(Self::count_sps_low(&backend.sps_low, Some(&unboxing)));
+                static_metrics.sps_low = Some(Self::count_sps_low(&backend.sps_low, &unboxing));
                 let invocation = PreparedInvocation {
                     program: exe.path().to_owned(),
                     prefix_args: Vec::new(),
@@ -264,12 +261,14 @@ impl Toolchain for ZydecoToolchain {
                 Ok(PreparedBuild { invocation, compile_seconds, static_metrics })
             }
             | ZydecoTargetKind::WasmSps => {
-                let wasm_obj =
-                    backend.emit_wasm_sps().map_err(|err| ToolchainError::CompileFailed {
-                        toolchain: self.id.to_string(),
-                        workload: workload.id.to_string(),
-                        implementation: implementation.name.clone(),
-                        message: err.to_string(),
+                let (wasm_obj, unboxing) =
+                    backend.emit_wasm_sps_with_unboxing().map_err(|err| {
+                        ToolchainError::CompileFailed {
+                            toolchain: self.id.to_string(),
+                            workload: workload.id.to_string(),
+                            implementation: implementation.name.clone(),
+                            message: err.to_string(),
+                        }
                     })?;
                 let wasm = build_options.link_wasm(&artifact_stem, &wasm_obj).map_err(|err| {
                     ToolchainError::CompileFailed {
@@ -281,7 +280,7 @@ impl Toolchain for ZydecoToolchain {
                 })?;
                 let compile_seconds = started.elapsed().as_secs_f64();
                 let mut static_metrics = BinaryInspector::inspect_wasm(wasm.path());
-                static_metrics.sps_low = Some(Self::count_sps_low(&backend.sps_low, None));
+                static_metrics.sps_low = Some(Self::count_sps_low(&backend.sps_low, &unboxing));
                 let wasmtime = Self::detect_wasmtime().map_err(|message| {
                     ToolchainError::SetupFailed { toolchain: self.id.to_string(), message }
                 })?;

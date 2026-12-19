@@ -16,6 +16,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variab
 use cranelift_module::{FuncId, Module};
 use cranelift_object::ObjectModule;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use zydeco_abi::RuntimeFailure;
 use zydeco_machine::clif::{
     ALLOC_KIND_OPAQUE, ALLOC_KIND_SCANNED, BLOCK_HEADER_BYTES, VMCTX_ALLOC_LIMIT, VMCTX_ALLOC_PTR,
@@ -23,6 +24,7 @@ use zydeco_machine::clif::{
 };
 use zydeco_machine::closure::ClosureField;
 use zydeco_machine::word::RuntimeWord;
+use zydeco_stackir::low::layout::StackWord;
 use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, SpsLowArena, Stack, StackId, VPatId, Value, ValueExt,
     ValueId, ValuePattern,
@@ -59,14 +61,9 @@ struct CoCaseArmSpec {
     inner_body: CompuId,
 }
 
-enum StackFrame {
-    Value(ValueId),
-    Tag(i64),
-}
-
 pub(crate) struct CaseEmitter<'a, 'b> {
     pub(crate) arena: &'a SpsLowArena,
-    pub(crate) plan: &'a ModulePlan,
+    pub(crate) plan: &'a ModulePlan<'a>,
     pub(crate) symbols: &'a DeclaredSymbols,
     pub(crate) module: &'a mut ObjectModule,
     pub(crate) builder: FunctionBuilder<'b>,
@@ -85,11 +82,9 @@ pub(crate) struct CaseEmitter<'a, 'b> {
     tail_sig_ref: Option<SigRef>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_case(
-    arena: &SpsLowArena, plan: &ModulePlan, symbols: &DeclaredSymbols, module: &mut ObjectModule,
-    func: &mut Function, fb_ctx: &mut FunctionBuilderContext, case: Case, liveness: CaseLiveness,
-    raw_scalars: RawScalarPlan,
+    plan: &ModulePlan<'_>, symbols: &DeclaredSymbols, module: &mut ObjectModule,
+    func: &mut Function, fb_ctx: &mut FunctionBuilderContext, case: Case,
 ) -> Result<(), EmitError> {
     let mut builder = FunctionBuilder::new(func, fb_ctx);
     let entry_block = builder.create_block();
@@ -102,13 +97,13 @@ pub(crate) fn emit_case(
     builder.def_var(sps_sp, entry_sp);
 
     let mut emitter = CaseEmitter {
-        arena,
+        arena: plan.arena,
         plan,
         symbols,
         module,
         builder,
-        liveness,
-        raw_scalars,
+        liveness: CaseLiveness::analyze(plan, case),
+        raw_scalars: RawScalarPlan::analyze(plan, case),
         vmctx,
         sps_sp,
         current_compu: case.body,
@@ -123,22 +118,9 @@ pub(crate) fn emit_case(
     };
 
     if let Some(entry) = case.entry {
-        for (_, pat) in entry.words() {
-            if emitter.plan.unboxing.continuation_patterns.contains(pat) {
-                match emitter.arena.inner.vpats[&pat].clone() {
-                    | ValuePattern::Triv(_) => {}
-                    | ValuePattern::VCons(sps::VCons { items, .. }) => {
-                        for item in items {
-                            let word = emitter.pop_sps_word();
-                            emitter.bind_pattern(item, EvalValue::Word(word))?;
-                        }
-                    }
-                    | _ => unreachable!("unexpected flattened continuation entry pattern"),
-                }
-            } else {
-                let word = emitter.pop_sps_word();
-                emitter.bind_pattern(pat, EvalValue::Word(word))?;
-            }
+        for (_, pat) in plan.layout.entry(entry) {
+            let word = emitter.pop_sps_word();
+            emitter.bind_pattern(pat, EvalValue::Word(word))?;
         }
     }
     emitter.emit_compu(case.body)?;
@@ -534,7 +516,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         &mut self, package: ValueId, environment: VPatId, code: VPatId, body: CompuId,
     ) -> Result<(), EmitError> {
         if let Value::Var(def) = self.arena.inner.values[&package]
-            && self.plan.unboxing.unboxed_vars.contains_key(def)
+            && self.plan.layout.unboxing().unboxed_vars.contains_key(def)
         {
             let vars = self.def_vars.get(&def).ok_or(EmitError::MissingVariable(def))?.clone();
             let env_word = self.builder.use_var(vars[0]);
@@ -544,7 +526,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             self.bind_pattern(environment, EvalValue::Word(env_word))?;
             return Ok(());
         }
-        if self.plan.unboxing.values.contains(package)
+        if self.plan.layout.unboxing().values.contains(package)
             && let Value::Ext(ValueExt::ClosurePackage(sps::ClosurePackage {
                 environment: env_val,
                 code: code_val,
@@ -607,10 +589,11 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
     }
 
     fn eval_let_arg(&mut self, bindee: StackId) -> Result<ClifValue, EmitError> {
-        if let Stack::Arg(sps::Cons(val, rest)) = self.arena.inner.stacks[&bindee].clone()
+        let (args, rest) = self.plan.layout.peel_args(bindee, 1);
+        if let [val] = args.as_slice()
             && matches!(self.arena.inner.stacks[&rest], Stack::Var(_))
         {
-            return self.emit_word(val);
+            return self.emit_word(*val);
         }
         self.emit_stack(bindee)?;
         Ok(self.pop_sps_word())
@@ -619,30 +602,14 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
     fn emit_jump(&mut self, jump: sps::Jump) -> Result<(), EmitError> {
         let temp_base = self.temp_vars.len();
         let arg_word = self.emit_word(jump.argument.word().1)?;
-        let arg_var = self.push_temp(arg_word);
-
-        let frames = self.collect_stack_frames(jump.stack)?;
-        let frame_vars = self.eval_stack_frames(&frames)?;
+        self.push_temp(arg_word);
+        self.eval_stack_words(jump.stack)?;
+        let prefix = temp_base..self.temp_vars.len();
         let target_word = self.emit_word(jump.target)?;
         let target_var = self.push_temp(target_word);
 
-        let total_push = frame_vars.len() + 1;
-        self.ensure_sps_space(total_push);
-        let sp = self.current_sp();
-        for (idx, var) in frame_vars.iter().rev().enumerate() {
-            let word = self.builder.use_var(*var);
-            self.builder.ins().store(MemFlagsData::trusted(), word, sp, (idx * 8) as i32);
-        }
-        let reloaded_arg = self.builder.use_var(arg_var);
-        self.builder.ins().store(
-            MemFlagsData::trusted(),
-            reloaded_arg,
-            sp,
-            (frame_vars.len() * 8) as i32,
-        );
-        let next_sp = self.builder.ins().iadd_imm_s(sp, (total_push * 8) as i64);
-        self.set_sp(next_sp);
-
+        self.push_rooted_prefix(prefix);
+        let next_sp = self.current_sp();
         let target_code = self.builder.use_var(target_var);
         self.temp_vars.truncate(temp_base);
         let tail_sig = self.tail_sig_ref();
@@ -700,9 +667,9 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         if let_label.kind == sps::LabelKind::Closed {
             return self.emit_compu(let_label.tail);
         }
-        let (peeled, inner_body) = peel_leading_let_args(self.arena, self.plan, let_label.body);
+        let (peeled, inner_body) = peel_leading_let_args(self.plan, let_label.body);
         if peeled.is_empty()
-            && let Some(arms) = peel_local_cocase_arms(self.arena, self.plan, inner_body)
+            && let Some(arms) = peel_local_cocase_arms(self.plan, inner_body)
         {
             return self.emit_cocase_let_label(let_label, arms);
         }
@@ -906,22 +873,14 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
     }
 
     fn emit_jump_to_block(
-        &mut self, target_block: ClifBlock, peeled: &[Option<ScalarType>], mut cursor: StackId,
+        &mut self, target_block: ClifBlock, peeled: &[Option<ScalarType>], stack: StackId,
     ) -> Result<(), EmitError> {
         enum JumpArg {
             Raw(ClifValue),
             Boxed(Variable),
         }
 
-        let mut syntactic = Vec::new();
-        while syntactic.len() < peeled.len()
-            && let Stack::Arg(sps::Cons(val, rest)) = self.arena.inner.stacks[&cursor]
-            && !self.plan.unboxing.continuation_values.contains(val)
-        {
-            syntactic.push(val);
-            cursor = rest;
-        }
-
+        let (syntactic, rest) = self.plan.layout.peel_args(stack, peeled.len());
         let temp_base = self.temp_vars.len();
         let mut syn_args = Vec::with_capacity(syntactic.len());
         for (slot, val) in syntactic.into_iter().enumerate() {
@@ -933,7 +892,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 syn_args.push(JumpArg::Boxed(self.push_temp(w)));
             }
         }
-        self.emit_stack(cursor)?;
+        self.emit_stack(rest)?;
 
         let shortfall = peeled.len() - syn_args.len();
         let mut popped = Vec::with_capacity(shortfall);
@@ -1220,68 +1179,39 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         Ok(())
     }
 
-    fn collect_stack_frames(&self, mut id: StackId) -> Result<Vec<StackFrame>, EmitError> {
-        let mut frames = Vec::new();
-        loop {
-            match &self.arena.inner.stacks[&id] {
-                | Stack::Var(_) => break,
-                | Stack::Arg(sps::Cons(val, rest)) => {
-                    if self.plan.unboxing.continuation_values.contains(*val) {
-                        match &self.arena.inner.values[val] {
-                            | Value::Triv(_) => {}
-                            | Value::VCons(sps::VCons { items, .. }) => {
-                                frames.extend(items.iter().copied().map(StackFrame::Value));
-                            }
-                            | _ => unreachable!("unexpected flattened continuation env value"),
-                        }
-                    } else {
-                        frames.push(StackFrame::Value(*val));
-                    }
-                    id = *rest;
+    /// Evaluate in pop order. Each word stays rooted while later words or the target allocate.
+    fn eval_stack_words(&mut self, id: StackId) -> Result<(), EmitError> {
+        for item in self.plan.layout.stack(id) {
+            let word = match item {
+                | StackWord::Value(value) => self.emit_word(value)?,
+                | StackWord::Tag(dtor) => {
+                    self.builder.ins().iconst(types::I64, RuntimeWord::index(dtor.idx)? as i64)
                 }
-                | Stack::Tag(sps::Cons(dtor, rest)) => {
-                    frames.push(StackFrame::Tag(RuntimeWord::index(dtor.idx)? as i64));
-                    id = *rest;
-                }
-                | Stack::Ext(sps::StackExt::ContinuationPackage(sps::ContinuationPackage {
-                    code,
-                    residual,
-                })) => {
-                    frames.push(StackFrame::Value(*code));
-                    id = *residual;
-                }
-            }
-        }
-        Ok(frames)
-    }
-
-    fn eval_stack_frames(&mut self, frames: &[StackFrame]) -> Result<Vec<Variable>, EmitError> {
-        let mut vars = Vec::with_capacity(frames.len());
-        for frame in frames {
-            let word = match frame {
-                | StackFrame::Value(val) => self.emit_word(*val)?,
-                | StackFrame::Tag(tag) => self.builder.ins().iconst(types::I64, *tag),
             };
-            vars.push(self.push_temp(word));
+            self.push_temp(word);
         }
-        Ok(vars)
+        Ok(())
     }
 
-    pub(crate) fn emit_stack(&mut self, id: StackId) -> Result<(), EmitError> {
-        let frames = self.collect_stack_frames(id)?;
-        if frames.is_empty() {
-            return Ok(());
+    fn push_rooted_prefix(&mut self, prefix: Range<usize>) {
+        let count = prefix.len();
+        if count == 0 {
+            return;
         }
-        let temp_base = self.temp_vars.len();
-        let vars = self.eval_stack_frames(&frames)?;
-        self.ensure_sps_space(vars.len());
+        self.ensure_sps_space(count);
         let sp = self.current_sp();
-        for (idx, var) in vars.into_iter().rev().enumerate() {
+        for (idx, &var) in self.temp_vars[prefix].iter().rev().enumerate() {
             let word = self.builder.use_var(var);
             self.builder.ins().store(MemFlagsData::trusted(), word, sp, (idx * 8) as i32);
         }
-        let next_sp = self.builder.ins().iadd_imm_s(sp, (frames.len() * 8) as i64);
+        let next_sp = self.builder.ins().iadd_imm_s(sp, (count * 8) as i64);
         self.set_sp(next_sp);
+    }
+
+    pub(crate) fn emit_stack(&mut self, id: StackId) -> Result<(), EmitError> {
+        let temp_base = self.temp_vars.len();
+        self.eval_stack_words(id)?;
+        self.push_rooted_prefix(temp_base..self.temp_vars.len());
         self.temp_vars.truncate(temp_base);
         Ok(())
     }
@@ -1300,7 +1230,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
     }
 
     fn emit_value_inner(&mut self, id: ValueId) -> Result<EvalValue, EmitError> {
-        let unboxed = self.plan.unboxing.values.contains(id);
+        let unboxed = self.plan.layout.unboxing().values.contains(id);
         match self.arena.inner.values[&id].clone() {
             | Value::Hole(_) | Value::Triv(_) => {
                 Ok(EvalValue::Word(self.builder.ins().iconst(types::I64, 1)))
@@ -1315,7 +1245,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                     return Ok(EvalValue::Word(scalar::encode_scalar(self, ty, raw)));
                 }
                 let vars = self.def_vars.get(&def).ok_or(EmitError::MissingVariable(def))?.clone();
-                if self.plan.unboxing.unboxed_vars.contains_key(def) {
+                if self.plan.layout.unboxing().unboxed_vars.contains_key(def) {
                     let words = vars.into_iter().map(|v| self.builder.use_var(v)).collect();
                     Ok(EvalValue::Unboxed(words))
                 } else {
@@ -1366,7 +1296,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                     let imm = RuntimeWord::index(tag)? as i64;
                     return Ok(EvalValue::Word(self.builder.ins().iconst(types::I64, imm)));
                 }
-                if self.plan.unboxing.inline_ctor_payloads.contains(body)
+                if self.plan.layout.unboxing().inline_ctor_payloads.contains(body)
                     && let Value::VCons(sps::VCons { items }) =
                         self.arena.inner.values[&body].clone()
                 {
@@ -1545,7 +1475,7 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 Ok(())
             }
             | (ValuePattern::Var(def), EvalValue::Unboxed(words)) => {
-                if self.plan.unboxing.unboxed_vars.get(def).copied() != Some(words.len()) {
+                if self.plan.layout.unboxing().unboxed_vars.get(def).copied() != Some(words.len()) {
                     return Err(EmitError::InvalidUnboxingPattern(pat_id));
                 }
                 let vars = self.def_vars.entry(def).or_insert_with(|| {
@@ -1559,7 +1489,9 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
                 Ok(())
             }
             | (ValuePattern::VCons(sps::VCons { items }), EvalValue::Unboxed(words)) => {
-                if !self.plan.unboxing.patterns.contains(pat_id) || items.len() != words.len() {
+                if !self.plan.layout.unboxing().patterns.contains(pat_id)
+                    || items.len() != words.len()
+                {
                     return Err(EmitError::InvalidUnboxingPattern(pat_id));
                 }
                 let loaded = words.into_iter().map(Some).collect();

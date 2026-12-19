@@ -1,8 +1,9 @@
 use crate::plan::{Case, ModulePlan};
 use std::collections::{HashMap, HashSet};
+use zydeco_stackir::low::layout::StackWord;
 use zydeco_stackir::low::syntax::{
-    self as sps, CompuId, Computation, DefId, LabelKind, SpsLowArena, Stack, StackExt, StackId,
-    VPatId, Value, ValueExt, ValueId, ValuePattern,
+    self as sps, CompuId, Computation, DefId, LabelKind, SpsLowArena, StackId, VPatId, Value,
+    ValueExt, ValueId, ValuePattern,
 };
 
 /// Intra-case backward `DefId` liveness used to populate GC safepoint root spills.
@@ -12,9 +13,9 @@ pub(crate) struct CaseLiveness {
 }
 
 impl CaseLiveness {
-    pub(crate) fn analyze(arena: &SpsLowArena, plan: &ModulePlan, case: Case) -> Self {
+    pub(crate) fn analyze(plan: &ModulePlan<'_>, case: Case) -> Self {
         let mut builder = LivenessBuilder {
-            arena,
+            arena: plan.arena,
             plan,
             defs: Vec::new(),
             indices: HashMap::new(),
@@ -24,7 +25,7 @@ impl CaseLiveness {
             visited: HashSet::new(),
         };
         if let Some(entry) = case.entry {
-            for (_, pat) in entry.words() {
+            for (_, pat) in plan.layout.entry(entry) {
                 builder.intern_pattern(pat);
             }
         }
@@ -48,7 +49,7 @@ struct NodeInfo {
 
 struct LivenessBuilder<'a> {
     arena: &'a SpsLowArena,
-    plan: &'a ModulePlan,
+    plan: &'a ModulePlan<'a>,
     defs: Vec<DefId>,
     indices: HashMap<DefId, usize>,
     local_labels: HashSet<DefId>,
@@ -129,22 +130,9 @@ impl LivenessBuilder<'_> {
     }
 
     fn collect_stack_uses(&mut self, id: StackId, uses: &mut Vec<usize>) {
-        let mut cur = id;
-        loop {
-            match &self.arena.inner.stacks[&cur] {
-                | Stack::Var(_) => break,
-                | Stack::Arg(sps::Cons(val, rest)) => {
-                    self.collect_value_uses(*val, uses);
-                    cur = *rest;
-                }
-                | Stack::Tag(sps::Cons(_, rest)) => cur = *rest,
-                | Stack::Ext(StackExt::ContinuationPackage(sps::ContinuationPackage {
-                    code,
-                    residual,
-                })) => {
-                    self.collect_value_uses(*code, uses);
-                    cur = *residual;
-                }
+        for word in self.plan.layout.stack(id) {
+            if let StackWord::Value(value) = word {
+                self.collect_value_uses(value, uses);
             }
         }
     }

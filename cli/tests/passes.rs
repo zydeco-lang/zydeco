@@ -314,6 +314,128 @@ fn selected_sequences_preserve_sharing_effects_and_results_across_backends() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn continuation_preserves_capture_order_and_caller_suffix() {
+    use zydeco_cli::{BackendProgram, BuildOptions, RepresentationStrategy, SpsInspection};
+    use zydeco_stackir::low::{
+        layout::CallLayout,
+        syntax::{EntryParameters, EntryRole, Value, ValueExt, ValuePattern},
+    };
+
+    // The recursive return saves x and y above the caller waiting for answer.
+    // Swapping the captures changes 543 to 453. The caller also controls the
+    // division between the two writes, so a trap must suppress just the newline.
+    let fixture = Fixture::new(
+        r#"
+let fix combine (r : Int) (x : Int) (y : Int) (n : Int) : Ret Int =
+  ! numeric/int/eq (Ret Int) n 0 { ret r } {
+    do prev <- ! numeric/int/sub n 1;
+    do resumed <- ! combine r x y prev;
+    do tens <- ! numeric/int/mul x 10;
+    do hundreds <- ! numeric/int/mul y 100;
+    do partial <- ! numeric/int/add resumed tens;
+    ! numeric/int/add partial hundreds
+  }
+in
+let parse_int = @(intrinsic(string/parse_int)) in
+let ! read (i : Int) : Ret Int =
+  ! system/args/at (Ret Int) i { ret 0 } { fn arg =>
+    ! parse_int (Ret Int) arg { ret 0 } { fn value => ret value }
+  }
+in
+do r <- ! read 0;
+do x <- ! read 1;
+do y <- ! read 2;
+do caller <- ! read 3;
+do answer <- ! combine r x y 1;
+! system/stdio/write_int answer {
+  do unused <- ! numeric/int/div answer caller;
+  ! system/stdio/write_line "" { ! process/exit caller }
+}
+"#,
+    );
+    let references = [
+        (["3", "4", "5", "19"], 19, "543\n", ""),
+        (["3", "5", "4", "0"], 1, "453", "integer division by zero"),
+    ]
+    .map(|(args, code, stdout, error)| {
+        let output = Command::new(env!("CARGO_BIN_EXE_zydeco"))
+            .arg("run")
+            .arg(fixture.source())
+            .arg("--")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        assert_eq!(output.stdout, stdout.as_bytes(), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), error, "{args:?}");
+        (args, output)
+    });
+
+    let options =
+        BuildOptions::host(fixture.build_dir(), fixture.workspace.join("runtime")).unwrap();
+    let check_outputs = |backend: &BackendProgram, case: &str| {
+        let native = backend.emit_native(options.architecture, options.operating_system).unwrap();
+        let exe =
+            options.link_native("program", &native.object, &native.foreign_libraries).unwrap();
+        let wasm = options.link_wasm("program", &backend.emit_wasm_sps().unwrap()).unwrap();
+        for (args, reference) in &references {
+            for (target, mut command) in [
+                ("exe", Command::new(exe.path())),
+                ("wasm-sps", zydeco_cli::execution::wasm_command(wasm.path()).unwrap()),
+            ] {
+                let output = command.args(args).output().unwrap();
+                let case = format!("{case}/{target}/{args:?}");
+                assert_eq!(output.status.code(), reference.status.code(), "{case}: {output:?}");
+                assert_eq!(output.stdout, reference.stdout, "{case}");
+                let error =
+                    output.stderr.strip_prefix(b"Zydeco runtime: ").unwrap_or(&output.stderr);
+                assert_eq!(error, reference.stderr, "{case}");
+            }
+        }
+    };
+
+    let executable = CommandCompiler::default().executable(&fixture.source()).unwrap();
+    for &fragment in SpsFragment::ALL {
+        for plan in [SpsPlan::Default, SpsPlan::None] {
+            let selection = SpsSelection { fragment, plan };
+            let mut backend = BackendProgram::lower_with_selection(
+                executable.clone(),
+                &selection,
+                SpsInspection { verify: true, ..Default::default() },
+            )
+            .unwrap();
+            // Check this particular continuation. Reading the arguments also creates
+            // continuations with multiple captures, even before combine runs.
+            let arena = backend.sps_low.arena();
+            let entry = arena
+                .inner
+                .values
+                .iter()
+                .find_map(|(_, value)| {
+                    let Value::Ext(ValueExt::Block(block)) = value else { return None };
+                    let EntryParameters::Continuation { result, .. } = block.entry else {
+                        return None;
+                    };
+                    let ValuePattern::Var(def) = arena.inner.vpats[result] else { return None };
+                    (arena.admin.defs[def].as_str() == "resumed").then_some(block.entry)
+                })
+                .expect("recursive return must still bind resumed");
+            for &policy in RepresentationStrategy::ALL {
+                let case = format!("{fragment}/{}/{policy}", selection.plan);
+                backend = backend.with_representation(policy);
+                let layout = CallLayout::new(&backend.sps_low, &policy).unwrap();
+                let captures =
+                    layout.entry(entry).filter(|(role, _)| *role == EntryRole::Environment);
+                let expected = if policy == RepresentationStrategy::Boxed { 1 } else { 2 };
+                assert_eq!(captures.count(), expected, "{case}");
+                check_outputs(&backend, &case);
+            }
+        }
+    }
+}
+
 #[test]
 fn wasm_preserves_live_continuations_across_stack_growth_and_reuse() {
     let fixture = Fixture::new(

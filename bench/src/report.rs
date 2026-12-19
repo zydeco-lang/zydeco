@@ -102,8 +102,7 @@ pub struct ZydecoStaticCounts {
     pub product_cells: usize,
     pub closure_packages: usize,
     pub continuation_packages: usize,
-    /// Native product and closure cells removed, including flattened and inlined tuples.
-    /// Both local unboxing fields are absent on backends that do not run this analysis.
+    /// Cells removed by this emitter. Older Wasm measurements lack both layout counts.
     pub eliminated_cells: Option<usize>,
     pub unboxed_vars: Option<usize>,
 }

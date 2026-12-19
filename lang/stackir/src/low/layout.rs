@@ -1,0 +1,225 @@
+//! Word transport shared by the native and Wasm emitters. Logical SPSLow entries retain the
+//! original environment word. Only a matched package and entry may change its physical width.
+
+use super::{
+    LocalUnboxing, RepresentationPolicy, SpsLowProgram,
+    representation::{UnboxingOpportunity, UnboxingReason},
+    syntax::*,
+};
+use rustc_hash::FxHashMap;
+
+#[cfg(test)]
+mod tests;
+
+/// A single word of the explicit stack prefix, in consumption order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StackWord {
+    Value(ValueId),
+    Tag(DtorIdx),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error(
+    "inconsistent continuation layout for package {package:?} and environment pattern {pattern:?}"
+)]
+pub struct LayoutError {
+    pub package: StackId,
+    pub pattern: VPatId,
+}
+
+/// Both endpoints refer to this same ordered sequence. An empty row omits the unit word,
+/// whereas an absent row transports the ordinary environment unchanged.
+#[derive(Debug, Eq, PartialEq)]
+struct CaptureLayout {
+    package: StackId,
+    code: ValueId,
+    value: ValueId,
+    pattern: VPatId,
+    fields: Box<[(ValueId, VPatId)]>,
+}
+
+/// Borrow the original fields so a rejected opportunity needs no allocation.
+struct Candidate<'a> {
+    code: ValueId,
+    label: DefId,
+    value: ValueId,
+    pattern: VPatId,
+    values: &'a [ValueId],
+    patterns: &'a [VPatId],
+}
+
+impl<'a> Candidate<'a> {
+    fn at(arena: &'a SpsLowInnerArena, package: StackId) -> Option<Self> {
+        let Stack::Ext(StackExt::ContinuationPackage(ContinuationPackage { code, residual })) =
+            arena.stacks[package]
+        else {
+            return None;
+        };
+        let Value::Ext(ValueExt::Block(Block {
+            label,
+            entry: EntryParameters::Continuation { environment: pattern, .. },
+            ..
+        })) = arena.values[code]
+        else {
+            return None;
+        };
+        let Stack::Arg(Cons(value, _)) = arena.stacks[residual] else { return None };
+        let (values, patterns): (&[_], &[_]) = match (&arena.values[value], &arena.vpats[pattern]) {
+            | (Value::Triv(_), ValuePattern::Triv(_)) => (&[], &[]),
+            | (Value::VCons(v), ValuePattern::VCons(p))
+                if v.arity() == p.arity() && v.arity() >= 2 =>
+            {
+                (&v.items, &p.items)
+            }
+            | _ => return None,
+        };
+        Some(Self { code, label, value, pattern, values, patterns })
+    }
+
+    fn fields(&self) -> impl Iterator<Item = (ValueId, VPatId)> + '_ {
+        self.values.iter().copied().zip(self.patterns.iter().copied())
+    }
+}
+
+/// Use sparse indexes because a program with many values may have very few continuations.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct CaptureLayouts {
+    rows: Vec<CaptureLayout>,
+    producers: FxHashMap<ValueId, usize>,
+    consumers: FxHashMap<VPatId, usize>,
+}
+
+impl CaptureLayouts {
+    pub(super) fn select(
+        &mut self, arena: &SpsLowInnerArena, package: StackId, self_references: &IdBitSet<DefId>,
+        policy: &(impl RepresentationPolicy + ?Sized),
+    ) {
+        let Some(site) = Candidate::at(arena, package) else { return };
+        // A self jump can supply an independent environment to the same block.
+        if self_references.contains(site.label)
+            || !policy.unbox(UnboxingOpportunity {
+                reason: UnboxingReason::DirectProduct,
+                fields: site.values.len(),
+            })
+        {
+            return;
+        }
+        let index = self.rows.len();
+        self.producers.insert(site.value, index);
+        self.consumers.insert(site.pattern, index);
+        self.rows.push(CaptureLayout {
+            package,
+            code: site.code,
+            value: site.value,
+            pattern: site.pattern,
+            fields: site.fields().collect(),
+        });
+    }
+
+    pub(super) fn expands(&self, value: ValueId) -> bool {
+        self.producers.contains_key(&value)
+    }
+
+    /// Check both directions before either emitter observes a row. Duplicate keys leave the
+    /// original row without its inverse. Compare against syntax without asking the policy again.
+    fn check(&self, arena: &SpsLowInnerArena) -> Result<(), LayoutError> {
+        for (index, row) in self.rows.iter().enumerate() {
+            if self.producers.get(&row.value) != Some(&index)
+                || self.consumers.get(&row.pattern) != Some(&index)
+                || !Candidate::at(arena, row.package).is_some_and(|site| {
+                    site.code == row.code
+                        && site.value == row.value
+                        && site.pattern == row.pattern
+                        && site.fields().eq(row.fields.iter().copied())
+                })
+            {
+                return Err(LayoutError { package: row.package, pattern: row.pattern });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A representation choice bound to the frozen program that justified it.
+pub struct CallLayout<'p> {
+    arena: &'p SpsLowInnerArena,
+    unboxing: LocalUnboxing,
+}
+
+impl<'p> CallLayout<'p> {
+    pub fn new(
+        program: &'p SpsLowProgram, policy: &(impl RepresentationPolicy + ?Sized),
+    ) -> Result<Self, LayoutError> {
+        let arena = &program.arena().inner;
+        let unboxing = LocalUnboxing::with_policy(program, policy);
+        unboxing.captures.check(arena)?;
+        Ok(Self { arena, unboxing })
+    }
+
+    pub fn unboxing(&self) -> &LocalUnboxing {
+        &self.unboxing
+    }
+
+    pub fn into_unboxing(self) -> LocalUnboxing {
+        self.unboxing
+    }
+
+    /// Visit only the explicit prefix. The ambient suffix is opaque, including when the
+    /// caller has already taken the continuation code and starts at the residual itself.
+    pub fn stack(&self, mut id: StackId) -> impl Iterator<Item = StackWord> + '_ {
+        let captures = &self.unboxing.captures;
+        let mut fields = [].iter();
+        std::iter::from_fn(move || {
+            loop {
+                if let Some(&(value, _)) = fields.next() {
+                    return Some(StackWord::Value(value));
+                }
+                match &self.arena.stacks[id] {
+                    | Stack::Var(_) => return None,
+                    | Stack::Arg(Cons(value, rest)) => {
+                        id = *rest;
+                        if let Some(&index) = captures.producers.get(value) {
+                            fields = captures.rows[index].fields.iter();
+                        } else {
+                            return Some(StackWord::Value(*value));
+                        }
+                    }
+                    | Stack::Tag(Cons(tag, rest)) => {
+                        id = *rest;
+                        return Some(StackWord::Tag(tag.clone()));
+                    }
+                    | Stack::Ext(StackExt::ContinuationPackage(package)) => {
+                        id = package.residual;
+                        return Some(StackWord::Value(package.code));
+                    }
+                }
+            }
+        })
+    }
+
+    /// Bind a result first, then exactly the environment words transported by `stack`.
+    pub fn entry(&self, entry: EntryParameters) -> impl Iterator<Item = (EntryRole, VPatId)> + '_ {
+        let captures = &self.unboxing.captures;
+        entry.words().flat_map(move |(role, pattern)| {
+            let fields = captures.consumers.get(&pattern).map(|&i| &captures.rows[i].fields);
+            let single = fields.is_none().then_some((role, pattern));
+            single
+                .into_iter()
+                .chain(fields.into_iter().flatten().map(move |&(_, field)| (role, field)))
+        })
+    }
+
+    /// A peeled label argument must come from an ordinary syntactic `Arg`, never a field
+    /// of a flattened environment. Return the untouched suffix for the caller to emit.
+    pub fn peel_args(&self, mut id: StackId, limit: usize) -> (Vec<ValueId>, StackId) {
+        let mut args = Vec::new();
+        while args.len() < limit
+            && let Stack::Arg(Cons(value, rest)) = self.arena.stacks[id]
+            && !self.unboxing.captures.expands(value)
+        {
+            args.push(value);
+            id = rest;
+        }
+        (args, id)
+    }
+}

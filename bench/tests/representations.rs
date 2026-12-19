@@ -27,19 +27,24 @@ impl Fixture {
 }
 
 #[test]
-fn avl_wasm_keeps_all_nine_product_cells() {
+fn avl_wasm_counts_only_eliminated_captures() {
     let source = Fixture::suite().join("suites/data-gc/avl-map/main.zy");
-    let backend = Fixture::lower(&source);
-    let counts = ZydecoToolchain::count_sps_low(&backend.sps_low, None);
-    let objects = Fixture::wasm_objects(backend);
-    assert!(objects.iter().all(|object| object == &objects[0]));
-    assert_eq!(
-        (counts.product_cells, counts.closure_packages, counts.continuation_packages),
-        (9, 6, 13)
-    );
-    let json = serde_json::to_value(counts).unwrap();
-    assert_eq!(json.get("eliminated_cells"), Some(&serde_json::Value::Null));
-    assert_eq!(json.get("unboxed_vars"), Some(&serde_json::Value::Null));
+    let mut backend = Fixture::lower(&source);
+    let mut objects = Vec::new();
+    for &policy in RepresentationStrategy::ALL {
+        backend = backend.with_representation(policy);
+        let (object, plan) = backend.emit_wasm_sps_with_unboxing().unwrap();
+        objects.push(object);
+        let counts = ZydecoToolchain::count_sps_low(&backend.sps_low, &plan);
+        // The seven saved environments can expand. The two Node payloads remain ordinary tuples.
+        let expected = if policy == RepresentationStrategy::Boxed { 0 } else { 7 };
+        assert_eq!(counts.eliminated_cells, Some(expected), "{policy}: {counts:?}");
+        assert_eq!(counts.product_cells, 9 - expected, "{policy}");
+        assert_eq!((counts.closure_packages, counts.continuation_packages), (6, 13));
+        assert_eq!(counts.unboxed_vars, Some(0));
+    }
+    assert!(objects[0] != objects[1]);
+    assert!(objects[1..].iter().all(|object| object == &objects[1]));
 }
 
 #[test]
@@ -52,7 +57,7 @@ fn avl_native_counts_follow_the_emitted_plan() {
             .emit_native_with_unboxing(TargetArchitecture::Aarch64, TargetOs::Linux)
             .unwrap();
         assert!(!artifact.object.is_empty());
-        let counts = ZydecoToolchain::count_sps_low(&backend.sps_low, Some(&plan));
+        let counts = ZydecoToolchain::count_sps_low(&backend.sps_low, &plan);
         let (products, eliminated) =
             if policy == RepresentationStrategy::Boxed { (9, 0) } else { (0, 9) };
         assert_eq!(counts.product_cells, products, "{policy}");

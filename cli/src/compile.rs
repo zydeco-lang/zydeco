@@ -377,12 +377,16 @@ impl BackendProgram {
     }
 
     pub fn emit_wasm_sps(&self) -> Result<Vec<u8>, CompileError> {
-        use zydeco_stackir::low::representation::RepresentationPolicy as _;
-        zydeco_wasm_sps::Emitter::new(&self.sps_low)
-            .with_scalar_boxing(self.representation.scalar_boxing())
-            .run()
-            .map(zydeco_wasm_sps::WasmModule::into_bytes)
-            .map_err(CompileError::WasmSps)
+        self.emit_wasm_sps_with_unboxing().map(|(bytes, _)| bytes)
+    }
+
+    /// Emit the Wasm object and retain its actual cell layout for static measurements.
+    pub fn emit_wasm_sps_with_unboxing(&self) -> Result<(Vec<u8>, LocalUnboxing), CompileError> {
+        let (module, unboxing) = zydeco_wasm_sps::Emitter::new(&self.sps_low)
+            .with_representation(self.representation)
+            .run_with_unboxing()
+            .map_err(CompileError::WasmSps)?;
+        Ok((module.into_bytes(), unboxing))
     }
 }
 

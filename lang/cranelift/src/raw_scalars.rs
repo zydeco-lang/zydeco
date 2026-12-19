@@ -10,9 +10,10 @@ use crate::plan::{Case, ModulePlan};
 use cranelift_codegen::ir::{Type, types};
 use std::collections::{HashMap, HashSet};
 use zydeco_machine::word::ScalarRepresentation;
+use zydeco_stackir::low::layout::StackWord;
 use zydeco_stackir::low::syntax::{
-    self as sps, CompuId, Computation, DefId, LabelKind, SpsLowArena, Stack, StackExt, StackId,
-    VPatId, Value, ValueExt, ValueId, ValuePattern,
+    self as sps, CompuId, Computation, DefId, LabelKind, SpsLowArena, Stack, StackId, VPatId,
+    Value, ValueExt, ValueId, ValuePattern,
 };
 use zydeco_stackir::protocol::ValueProtocol;
 use zydeco_syntax::primitive::ComparisonOp;
@@ -23,14 +24,14 @@ pub(crate) const MAX_PEELED_LABEL_ARGS: usize = 16;
 
 /// Peel up to `MAX_PEELED_LABEL_ARGS` leading `LetArg`s consuming the ambient stack `•`.
 pub(crate) fn peel_leading_let_args(
-    arena: &SpsLowArena, plan: &ModulePlan, mut body: CompuId,
+    plan: &ModulePlan<'_>, mut body: CompuId,
 ) -> (Vec<VPatId>, CompuId) {
     let mut peeled = Vec::new();
     while peeled.len() < MAX_PEELED_LABEL_ARGS
         && let Computation::LetArg(sps::LetArg { binder: sps::Cons(pat, _), bindee, tail }) =
-            arena.inner.compus[&body]
-        && matches!(arena.inner.stacks[&bindee], Stack::Var(_))
-        && !plan.unboxing.patterns.contains(pat)
+            plan.arena.inner.compus[&body]
+        && matches!(plan.arena.inner.stacks[&bindee], Stack::Var(_))
+        && !plan.layout.unboxing().patterns.contains(pat)
     {
         peeled.push(pat);
         body = tail;
@@ -41,19 +42,19 @@ pub(crate) fn peel_leading_let_args(
 /// If `body` is a `CoCase` over ambient `•`, return each unique `dtor.idx` arm with its
 /// peeled leading `LetArg` patterns and inner body.
 pub(crate) fn peel_local_cocase_arms(
-    arena: &SpsLowArena, plan: &ModulePlan, body: CompuId,
+    plan: &ModulePlan<'_>, body: CompuId,
 ) -> Option<Vec<(usize, Vec<VPatId>, CompuId)>> {
-    let Computation::CoCase(sps::SCoMatch { scrut, arms }) = &arena.inner.compus[&body] else {
+    let Computation::CoCase(sps::SCoMatch { scrut, arms }) = &plan.arena.inner.compus[&body] else {
         return None;
     };
-    if !matches!(arena.inner.stacks[scrut], Stack::Var(_)) {
+    if !matches!(plan.arena.inner.stacks[scrut], Stack::Var(_)) {
         return None;
     }
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(arms.len());
     for sps::CoMatcher { dtor: sps::Cons(dtor, _), tail } in arms {
         if seen.insert(dtor.idx) {
-            let (peeled, inner_body) = peel_leading_let_args(arena, plan, *tail);
+            let (peeled, inner_body) = peel_leading_let_args(plan, *tail);
             out.push((dtor.idx, peeled, inner_body));
         }
     }
@@ -75,12 +76,12 @@ pub(crate) struct RawScalarPlan {
 }
 
 impl RawScalarPlan {
-    pub(crate) fn analyze(arena: &SpsLowArena, plan: &ModulePlan, case: Case) -> Self {
+    pub(crate) fn analyze(plan: &ModulePlan<'_>, case: Case) -> Self {
         if !plan.raw_scalars_enabled() {
             return Self::default();
         }
         let mut collector = Collector {
-            arena,
+            arena: plan.arena,
             plan,
             def_origins: HashMap::new(),
             def_loop_depth: HashMap::new(),
@@ -90,7 +91,7 @@ impl RawScalarPlan {
             visited: HashSet::new(),
         };
         if let Some(entry) = case.entry {
-            for (_, pat) in entry.words() {
+            for (_, pat) in plan.layout.entry(entry) {
                 collector.record_pattern_protocols(pat);
             }
         }
@@ -164,7 +165,7 @@ impl TypeState {
 
 struct Collector<'a> {
     arena: &'a SpsLowArena,
-    plan: &'a ModulePlan,
+    plan: &'a ModulePlan<'a>,
     def_origins: HashMap<DefId, DefOrigin>,
     def_loop_depth: HashMap<DefId, usize>,
     known_boxed_scalars: HashMap<DefId, ScalarType>,
@@ -369,7 +370,7 @@ impl Collector<'_> {
             self.record_pattern_protocols(binder);
             return;
         };
-        if self.plan.unboxing.unboxed_vars.contains_key(def) {
+        if self.plan.layout.unboxing().unboxed_vars.contains_key(def) {
             self.visit_escaping_value(bindee, loop_depth);
             return;
         }
@@ -404,9 +405,9 @@ impl Collector<'_> {
             return;
         }
         let body_depth = if let_label.recursive { loop_depth + 1 } else { loop_depth };
-        let (peeled, inner_body) = peel_leading_let_args(self.arena, self.plan, let_label.body);
+        let (peeled, inner_body) = peel_leading_let_args(self.plan, let_label.body);
         if peeled.is_empty()
-            && let Some(arms) = peel_local_cocase_arms(self.arena, self.plan, inner_body)
+            && let Some(arms) = peel_local_cocase_arms(self.plan, inner_body)
         {
             let mut arm_tables = HashMap::with_capacity(arms.len());
             for (dtor_idx, arm_peeled, _) in &arms {
@@ -452,87 +453,30 @@ impl Collector<'_> {
     }
 
     fn visit_jump_label(&mut self, jump: &sps::JumpLabel, loop_depth: usize) {
-        enum Dispatch {
-            Plain(StackId),
-            CoCaseArm(usize, StackId),
-            Fallback,
-            Closed,
-        }
-        let dispatch = match self.local_labels.get(&jump.label) {
-            | None => Dispatch::Closed,
-            | Some(LocalLabelShape::Plain(_)) => Dispatch::Plain(jump.stack),
-            | Some(LocalLabelShape::CoCase { arms, .. }) => {
+        let (table, stack) = match self.local_labels.get_mut(&jump.label) {
+            | None => return self.visit_escaping_stack(jump.stack, loop_depth),
+            | Some(LocalLabelShape::Plain(table)) => (table, jump.stack),
+            | Some(LocalLabelShape::CoCase { fallback_reached, arms }) => {
                 if let Stack::Tag(sps::Cons(dtor, after_tag)) =
                     &self.arena.inner.stacks[&jump.stack]
-                    && arms.contains_key(&dtor.idx)
+                    && let Some(table) = arms.get_mut(&dtor.idx)
                 {
-                    Dispatch::CoCaseArm(dtor.idx, *after_tag)
+                    (table, *after_tag)
                 } else {
-                    Dispatch::Fallback
-                }
-            }
-        };
-        match dispatch {
-            | Dispatch::Closed => self.visit_escaping_stack(jump.stack, loop_depth),
-            | Dispatch::Fallback => {
-                if let Some(LocalLabelShape::CoCase { fallback_reached, .. }) =
-                    self.local_labels.get_mut(&jump.label)
-                {
                     *fallback_reached = true;
+                    return self.visit_escaping_stack(jump.stack, loop_depth);
                 }
-                self.visit_escaping_stack(jump.stack, loop_depth);
             }
-            | Dispatch::Plain(mut cursor) => {
-                let arity = match &self.local_labels[&jump.label] {
-                    | LocalLabelShape::Plain(t) => t.peeled.len(),
-                    | _ => unreachable!(),
-                };
-                let (syntactic, rest) = self.peel_syntactic_args(&mut cursor, arity);
-                self.record_slot_jump(jump.label, None, syntactic, rest, loop_depth);
-            }
-            | Dispatch::CoCaseArm(dtor_idx, mut cursor) => {
-                let arity = match &self.local_labels[&jump.label] {
-                    | LocalLabelShape::CoCase { arms, .. } => arms[&dtor_idx].peeled.len(),
-                    | _ => unreachable!(),
-                };
-                let (syntactic, rest) = self.peel_syntactic_args(&mut cursor, arity);
-                self.record_slot_jump(jump.label, Some(dtor_idx), syntactic, rest, loop_depth);
-            }
-        }
-    }
-
-    fn peel_syntactic_args(&self, cursor: &mut StackId, arity: usize) -> (Vec<ValueId>, StackId) {
-        let mut syntactic = Vec::new();
-        while syntactic.len() < arity
-            && let Stack::Arg(sps::Cons(val, rest)) = self.arena.inner.stacks[*cursor]
-            && !self.plan.unboxing.continuation_values.contains(val)
-        {
-            syntactic.push(val);
-            *cursor = rest;
-        }
-        (syntactic, *cursor)
-    }
-
-    fn record_slot_jump(
-        &mut self, label: DefId, arm: Option<usize>, syntactic: Vec<ValueId>, rest: StackId,
-        loop_depth: usize,
-    ) {
-        let peeled_defs: Vec<Option<DefId>> = {
-            let table = match (self.local_labels.get_mut(&label).unwrap(), arm) {
-                | (LocalLabelShape::Plain(t), None) => t,
-                | (LocalLabelShape::CoCase { arms, .. }, Some(idx)) => arms.get_mut(&idx).unwrap(),
-                | _ => unreachable!(),
-            };
-            for (slot, &val) in syntactic.iter().enumerate() {
-                table.incoming[slot].push(val);
-            }
-            for slot in syntactic.len()..table.peeled.len() {
-                table.shortfall[slot] = true;
-            }
-            table.peeled.clone()
         };
-        for (slot, val) in syntactic.into_iter().enumerate() {
-            if let Some(param_def) = peeled_defs[slot]
+
+        let (syntactic, rest) = self.plan.layout.peel_args(stack, table.peeled.len());
+        for (incoming, &val) in table.incoming.iter_mut().zip(&syntactic) {
+            incoming.push(val);
+        }
+        table.shortfall[syntactic.len()..].fill(true);
+        let peeled_defs = table.peeled.clone();
+        for (param, val) in peeled_defs.into_iter().zip(syntactic) {
+            if let Some(param_def) = param
                 && let Value::Var(src) = self.arena.inner.values[&val]
             {
                 self.record_use(src, DefUse::JumpToParam { param: param_def, loop_depth });
@@ -585,22 +529,10 @@ impl Collector<'_> {
         }
     }
 
-    fn visit_escaping_stack(&mut self, mut cur: StackId, loop_depth: usize) {
-        loop {
-            match &self.arena.inner.stacks[&cur] {
-                | Stack::Var(_) => break,
-                | Stack::Arg(sps::Cons(val, rest)) => {
-                    self.visit_escaping_value(*val, loop_depth);
-                    cur = *rest;
-                }
-                | Stack::Tag(sps::Cons(_, rest)) => cur = *rest,
-                | Stack::Ext(StackExt::ContinuationPackage(sps::ContinuationPackage {
-                    code,
-                    residual,
-                })) => {
-                    self.visit_escaping_value(*code, loop_depth);
-                    cur = *residual;
-                }
+    fn visit_escaping_stack(&mut self, id: StackId, loop_depth: usize) {
+        for word in self.plan.layout.stack(id) {
+            if let StackWord::Value(value) = word {
+                self.visit_escaping_value(value, loop_depth);
             }
         }
     }

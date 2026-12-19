@@ -9,14 +9,16 @@ use crate::{
 use thiserror::Error;
 use wasm_encoder::{BlockType, Instruction as WasmInstruction, MemArg, ValType};
 use zydeco_abi::HostCallMode;
-use zydeco_stackir::low::scalar::ScalarPlans;
-use zydeco_stackir::{
-    SpsLowProgram,
-    low::syntax::{
+use zydeco_stackir::SpsLowProgram;
+use zydeco_stackir::low::{
+    LocalUnboxing,
+    layout::{CallLayout, LayoutError, StackWord},
+    representation::{RepresentationPolicy, RepresentationStrategy},
+    scalar::ScalarPlans,
+    syntax::{
         self as sps, Block, CompuId, Computation, DefId, StackId, VPatId, ValueId, ValuePattern,
     },
 };
-use zydeco_syntax::scalar::ScalarBoxing;
 use zydeco_syntax::{HostOp, Literal};
 
 const CASE_TYPE: u32 = 0;
@@ -30,22 +32,28 @@ const CASES_ALIGNMENT: MemArg = MemArg { offset: 0, align: 2, memory_index: 0 };
 /// Direct structured `SPS_l`-to-WebAssembly emitter.
 pub struct Emitter<'a> {
     program: &'a SpsLowProgram,
-    scalar_boxing: ScalarBoxing,
+    representation: RepresentationStrategy,
 }
 
 impl<'a> Emitter<'a> {
     pub fn new(program: &'a SpsLowProgram) -> Self {
-        Self { program, scalar_boxing: ScalarBoxing::default() }
+        Self { program, representation: RepresentationStrategy::default() }
     }
 
-    pub fn with_scalar_boxing(mut self, scalar_boxing: ScalarBoxing) -> Self {
-        self.scalar_boxing = scalar_boxing;
+    pub fn with_representation(mut self, strategy: RepresentationStrategy) -> Self {
+        self.representation = strategy;
         self
     }
 
     pub fn run(self) -> Result<WasmModule, EmitError> {
-        let plan = ModulePlan::new(self.program, self.scalar_boxing)?;
-        ModuleEncoder::new(self.program, plan).encode()
+        self.run_with_unboxing().map(|(module, _)| module)
+    }
+
+    /// Return only the unboxing decisions applied to this object.
+    pub fn run_with_unboxing(self) -> Result<(WasmModule, LocalUnboxing), EmitError> {
+        let plan = ModulePlan::new(self.program, self.representation)?;
+        let module = plan.encode()?;
+        Ok((module, plan.layout.into_unboxing().captures_only()))
     }
 }
 
@@ -67,6 +75,8 @@ pub enum EmitError {
     UnsupportedForeignImport(String),
     #[error("invalid SPS coproduct match: constructor arms cannot be mixed with a catch-all arm")]
     InvalidCoprodMatch,
+    #[error(transparent)]
+    Layout(#[from] LayoutError),
     #[error(transparent)]
     Common(#[from] WasmEmitError),
 }
@@ -98,22 +108,17 @@ struct LocalPlan {
 }
 
 impl LocalPlan {
-    fn for_case(
-        arena: &sps::SpsLowArena, labels: &HashMap<DefId, u32>, scalars: &ScalarPlans, case: Case,
-    ) -> Result<Self, EmitError> {
+    fn for_case(plan: &ModulePlan<'_>, case: Case) -> Result<Self, EmitError> {
         let mut collector = CaseNodeCollector {
-            arena,
-            labels,
-            scalars,
+            plan,
             defs: HashSet::new(),
             values: HashSet::new(),
-            stacks: HashSet::new(),
             patterns: HashSet::new(),
             visited_compus: HashSet::new(),
             scalar_count: 0,
         };
         if let Some(entry) = case.entry {
-            for (_, pattern) in entry.words() {
+            for (_, pattern) in plan.layout.entry(entry) {
                 collector.visit_pattern(pattern);
             }
         }
@@ -188,12 +193,9 @@ impl LocalPlan {
 }
 
 struct CaseNodeCollector<'a> {
-    arena: &'a sps::SpsLowArena,
-    labels: &'a HashMap<DefId, u32>,
-    scalars: &'a ScalarPlans,
+    plan: &'a ModulePlan<'a>,
     defs: HashSet<DefId>,
     values: HashSet<ValueId>,
-    stacks: HashSet<StackId>,
     patterns: HashSet<VPatId>,
     visited_compus: HashSet<CompuId>,
     scalar_count: usize,
@@ -206,7 +208,7 @@ impl CaseNodeCollector<'_> {
             if !self.visited_compus.insert(id) {
                 continue;
             }
-            if let Some(call) = self.scalars.memory(id) {
+            if let Some(call) = self.plan.scalars.memory(id) {
                 self.scalar_count = self.scalar_count.max(call.kernel.definitions());
                 for binding in &call.address_bindings {
                     self.visit_value(binding.value);
@@ -222,7 +224,7 @@ impl CaseNodeCollector<'_> {
                 work.push(call.next);
                 continue;
             }
-            match &self.arena.inner.compus[&id] {
+            match &self.plan.arena.compus[&id] {
                 | Computation::Memory(sps::MemoryStep::Load { address, result, next, .. }) => {
                     self.visit_value(*address);
                     self.visit_pattern(*result);
@@ -281,7 +283,7 @@ impl CaseNodeCollector<'_> {
                     }
                 }
                 | Computation::LetValue(sps::LetValue { binder, bindee, tail }) => {
-                    if !self.scalars.elided(id) {
+                    if !self.plan.scalars.elided(id) {
                         self.visit_value(*bindee);
                         self.visit_pattern(*binder);
                     }
@@ -292,7 +294,7 @@ impl CaseNodeCollector<'_> {
                     self.visit_stack(*bindee);
                     if let Computation::LetArg(sps::LetArg {
                         binder: sps::Cons(binder, _), ..
-                    }) = &self.arena.inner.compus[&id]
+                    }) = &self.plan.arena.compus[&id]
                     {
                         self.visit_pattern(*binder);
                     }
@@ -337,9 +339,9 @@ impl CaseNodeCollector<'_> {
             if !self.values.insert(id) {
                 continue;
             }
-            match &self.arena.inner.values[&id] {
+            match &self.plan.arena.values[&id] {
                 | sps::Value::Var(def) => {
-                    if !self.labels.contains_key(def) {
+                    if !self.plan.labels.contains_key(def) {
                         self.defs.insert(*def);
                     }
                 }
@@ -351,7 +353,7 @@ impl CaseNodeCollector<'_> {
                     work.push(*code);
                 }
                 | sps::Value::Ctor(sps::Ctor(_, body)) => {
-                    if self.arena.inner.nullary_ctor_tag(id).is_none() {
+                    if self.plan.arena.nullary_ctor_tag(id).is_none() {
                         work.push(*body);
                     }
                 }
@@ -363,7 +365,7 @@ impl CaseNodeCollector<'_> {
                     work.push(*displacement);
                 }
                 | sps::Value::Primitive(_) => {
-                    let call = self.scalars.call(id);
+                    let call = self.plan.scalars.call(id);
                     self.scalar_count = self.scalar_count.max(call.program.representations().len());
                     work.extend(call.inputs.iter().copied());
                 }
@@ -376,26 +378,9 @@ impl CaseNodeCollector<'_> {
     }
 
     fn visit_stack(&mut self, root: StackId) {
-        let mut work = vec![root];
-        while let Some(id) = work.pop() {
-            if !self.stacks.insert(id) {
-                continue;
-            }
-            match &self.arena.inner.stacks[&id] {
-                | sps::Stack::Var(_) => {}
-                | sps::Stack::Arg(sps::Cons(value, rest)) => {
-                    self.visit_value(*value);
-                    work.push(*rest);
-                }
-                | sps::Stack::Tag(sps::Cons(_, rest)) => {
-                    work.push(*rest);
-                }
-                | sps::Stack::Ext(sps::StackExt::ContinuationPackage(
-                    sps::ContinuationPackage { code, residual },
-                )) => {
-                    self.visit_value(*code);
-                    work.push(*residual);
-                }
+        for word in self.plan.layout.stack(root) {
+            if let StackWord::Value(value) = word {
+                self.visit_value(value);
             }
         }
     }
@@ -406,7 +391,7 @@ impl CaseNodeCollector<'_> {
             if !self.patterns.insert(id) {
                 continue;
             }
-            match &self.arena.inner.vpats[&id] {
+            match &self.plan.arena.vpats[&id] {
                 | ValuePattern::Hole(_) | ValuePattern::Triv(_) => {}
                 | ValuePattern::Var(def) => {
                     self.defs.insert(*def);
@@ -425,7 +410,9 @@ impl CaseNodeCollector<'_> {
     }
 }
 
-struct ModulePlan {
+struct ModulePlan<'p> {
+    arena: &'p sps::SpsLowInnerArena,
+    layout: CallLayout<'p>,
     cases: Vec<Case>,
     labels: HashMap<DefId, u32>,
     strings: HashMap<ValueId, StaticString>,
@@ -437,11 +424,13 @@ struct ModulePlan {
     scalars: ScalarPlans,
 }
 
-impl ModulePlan {
-    fn new(program: &SpsLowProgram, boxing: ScalarBoxing) -> Result<Self, EmitError> {
-        let arena = program.arena();
+impl<'p> ModulePlan<'p> {
+    fn new(
+        program: &'p SpsLowProgram, strategy: RepresentationStrategy,
+    ) -> Result<Self, EmitError> {
+        let arena = &program.arena().inner;
+        let layout = CallLayout::new(program, &strategy)?;
         let mut blocks = arena
-            .inner
             .values
             .iter()
             .filter_map(|(_, value)| match value {
@@ -453,7 +442,6 @@ impl ModulePlan {
 
         // A closed label reads no variable, so it runs as a case of its own like a block.
         let mut closed_labels = arena
-            .inner
             .compus
             .iter()
             .filter_map(|(_, compu)| match compu {
@@ -484,7 +472,6 @@ impl ModulePlan {
             cases.iter().filter_map(|case| case.label.map(|label| (label, case.index))).collect();
 
         let mut string_values = arena
-            .inner
             .values
             .iter()
             .filter_map(|(id, value)| {
@@ -493,7 +480,7 @@ impl ModulePlan {
             .collect::<Vec<_>>();
         string_values.sort_unstable();
         let string_entries = string_values.into_iter().map(|value| {
-            let sps::Value::Literal(Literal::String(string)) = &arena.inner.values[&value] else {
+            let sps::Value::Literal(Literal::String(string)) = &arena.values[&value] else {
                 unreachable!("string value collection changed during planning")
             };
             (value, string.clone())
@@ -503,7 +490,6 @@ impl ModulePlan {
 
         let first_host_function = HostSections::IMPORT_COUNT;
         let builtins = arena
-            .inner
             .compus
             .iter()
             .filter_map(|(_, compu)| match compu {
@@ -551,9 +537,11 @@ impl ModulePlan {
         let import_count = first_host_function
             .checked_add(Limits::u32(host_imports.len(), "host import count")?)
             .ok_or(WasmEmitError::Limit { what: "host import count", value: host_imports.len() })?;
-        let scalars = ScalarPlans::new(program, boxing);
+        let scalars = ScalarPlans::new(program, strategy.scalar_boxing());
 
         Ok(Self {
+            arena,
+            layout,
             cases,
             labels,
             strings,
@@ -564,10 +552,6 @@ impl ModulePlan {
             import_count,
             scalars,
         })
-    }
-
-    fn alloc_function(&self) -> FuncRef {
-        HostSections::ALLOC_FUNCTION
     }
 
     fn pair_function(&self) -> FuncRef {
@@ -596,58 +580,46 @@ impl ModulePlan {
             .map(|index| &self.host_imports[*index])
             .ok_or(EmitError::MissingHostImport(role))
     }
-}
 
-struct ModuleEncoder<'a> {
-    program: &'a SpsLowProgram,
-    plan: ModulePlan,
-}
-
-impl<'a> ModuleEncoder<'a> {
-    fn new(program: &'a SpsLowProgram, plan: ModulePlan) -> Self {
-        Self { program, plan }
-    }
-
-    fn encode(self) -> Result<WasmModule, EmitError> {
+    fn encode(&self) -> Result<WasmModule, EmitError> {
         let mut builder = WasmObjectBuilder::new();
         builder.types_mut().ty().function([ValType::I64], []);
         builder.types_mut().ty().function([ValType::I64, ValType::I64], [ValType::I64]);
         builder.types_mut().ty().function([], []);
-        HostSections::append_imports(&mut builder, FIRST_IMPORT_TYPE, &self.plan.host_imports);
+        HostSections::append_imports(&mut builder, FIRST_IMPORT_TYPE, &self.host_imports);
 
-        let pair_ref = builder.add_function("sps.pair", false, PAIR_TYPE, self.pair_function());
-        debug_assert_eq!(pair_ref, self.plan.pair_function());
+        let pair_ref = builder.add_function("sps.pair", false, PAIR_TYPE, Self::encode_pair());
+        debug_assert_eq!(pair_ref, self.pair_function());
 
-        let case_count = Limits::u32(self.plan.cases.len(), "SPS block count")?;
+        let case_count = Limits::u32(self.cases.len(), "SPS block count")?;
         let cases_segment =
             builder.add_data_segment(".rodata.cases", 2, vec![0_u8; 4 * case_count as usize]);
         debug_assert_eq!(cases_segment, CASES_SYMBOL);
-        if let Some(strings_symbol) = self.plan.strings_symbol {
-            let assigned =
-                builder.add_data_segment(".rodata.strings", 3, self.plan.static_data.clone());
+        if let Some(strings_symbol) = self.strings_symbol {
+            let assigned = builder.add_data_segment(".rodata.strings", 3, self.static_data.clone());
             debug_assert_eq!(assigned, strings_symbol);
         }
 
-        for case in &self.plan.cases {
-            let body = CaseEncoder::new(self.program, &self.plan, *case)?.encode(*case)?;
+        for case in &self.cases {
+            let body = CaseEncoder::encode(self, *case)?;
             let name = case
                 .label
                 .map_or_else(|| "sps.root".to_owned(), |_| format!("sps.case.{}", case.index));
             let case_ref = builder.add_function(name, false, CASE_TYPE, body);
-            debug_assert_eq!(case_ref, self.plan.case_function(case.index));
+            debug_assert_eq!(case_ref, self.case_function(case.index));
             builder.add_table_reloc(cases_segment, case.index * 4, case_ref);
         }
 
-        let entry_ref = builder.add_function(ENTRY_SYMBOL, true, ENTRY_TYPE, self.entry_function());
-        debug_assert_eq!(entry_ref, self.plan.entry_function()?);
+        let entry_ref = builder.add_function(ENTRY_SYMBOL, true, ENTRY_TYPE, self.encode_entry());
+        debug_assert_eq!(entry_ref, self.entry_function()?);
 
         Ok(WasmModule::new(builder.finish()?))
     }
 
-    fn pair_function(&self) -> RelocFunction {
+    fn encode_pair() -> RelocFunction {
         let mut function = RelocFunction::new([(1, ValType::I32)]);
         function.instruction(&WasmInstruction::I32Const(2));
-        function.call(self.plan.alloc_function());
+        function.call(HostSections::ALLOC_FUNCTION);
         function.instruction(&WasmInstruction::LocalTee(2));
         function.instruction(&WasmInstruction::LocalGet(0));
         function.instruction(&WasmInstruction::I64Store(WORD_MEMORY));
@@ -660,18 +632,17 @@ impl<'a> ModuleEncoder<'a> {
         function
     }
 
-    fn entry_function(&self) -> RelocFunction {
+    fn encode_entry(&self) -> RelocFunction {
         let mut function = RelocFunction::new([]);
         function.instruction(&WasmInstruction::I64Const(0));
-        function.return_call(self.plan.case_function(0));
+        function.return_call(self.case_function(0));
         function.instruction(&WasmInstruction::End);
         function
     }
 }
 
 struct CaseEncoder<'a> {
-    arena: &'a sps::SpsLowArena,
-    plan: &'a ModulePlan,
+    plan: &'a ModulePlan<'a>,
     locals: LocalPlan,
     function: RelocFunction,
     /// The number of structured control blocks around the current instruction.
@@ -681,19 +652,19 @@ struct CaseEncoder<'a> {
 }
 
 impl<'a> CaseEncoder<'a> {
-    fn new(
-        program: &'a SpsLowProgram, plan: &'a ModulePlan, case: Case,
-    ) -> Result<Self, EmitError> {
-        let locals = LocalPlan::for_case(program.arena(), &plan.labels, &plan.scalars, case)?;
+    fn encode(plan: &'a ModulePlan<'a>, case: Case) -> Result<RelocFunction, EmitError> {
+        let locals = LocalPlan::for_case(plan, case)?;
         let function = RelocFunction::new([(locals.local_count, ValType::I64), (1, ValType::I32)]);
-        Ok(Self {
-            arena: program.arena(),
-            plan,
-            locals,
-            function,
-            depth: 0,
-            local_labels: HashMap::new(),
-        })
+        let mut encoder = Self { plan, locals, function, depth: 0, local_labels: HashMap::new() };
+        if let Some(entry) = case.entry {
+            for (_, pattern) in plan.layout.entry(entry) {
+                encoder.function.instruction(&WasmInstruction::LocalGet(0));
+                encoder.consume_argument(pattern)?;
+            }
+        }
+        encoder.emit_compu(case.body)?;
+        encoder.function.instruction(&WasmInstruction::End);
+        Ok(encoder.function)
     }
 
     /// Emit a computation nested in one more structured control block.
@@ -702,18 +673,6 @@ impl<'a> CaseEncoder<'a> {
         let result = self.emit_compu(id);
         self.depth -= 1;
         result
-    }
-
-    fn encode(mut self, case: Case) -> Result<RelocFunction, EmitError> {
-        if let Some(entry) = case.entry {
-            for (_, pattern) in entry.words() {
-                self.function.instruction(&WasmInstruction::LocalGet(0));
-                self.consume_argument(pattern)?;
-            }
-        }
-        self.emit_compu(case.body)?;
-        self.function.instruction(&WasmInstruction::End);
-        Ok(self.function)
     }
 
     // Consume the depth on the operand stack. Leave the head there and bind the
@@ -743,7 +702,7 @@ impl<'a> CaseEncoder<'a> {
                     continue;
                 }
 
-                match self.arena.inner.compus[&id].clone() {
+                match self.plan.arena.compus[&id].clone() {
                     | Computation::Memory(sps::MemoryStep::Load {
                         scalar,
                         address,
@@ -753,11 +712,11 @@ impl<'a> CaseEncoder<'a> {
                         self.emit_value(address)?;
                         {
                             let mut words =
-                                WordEmitter::new(&mut self.function, self.plan.alloc_function());
+                                WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION);
                             words.raw_load(scalar);
                         }
                         self.function.instruction(&WasmInstruction::LocalSet(self.locals.result));
-                        WordEmitter::new(&mut self.function, self.plan.alloc_function())
+                        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
                             .memory_encode(scalar, self.locals.result, self.locals.pointer());
                         self.emit_pattern(result)?;
                         id = next;
@@ -772,10 +731,10 @@ impl<'a> CaseEncoder<'a> {
                         self.function.instruction(&WasmInstruction::Drop);
                         self.emit_value(address)?;
                         let local = self.locals.value(value)?;
-                        WordEmitter::new(&mut self.function, self.plan.alloc_function())
+                        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
                             .memory_decode(scalar, local);
                         self.function.instruction(&WasmInstruction::LocalGet(local));
-                        WordEmitter::new(&mut self.function, self.plan.alloc_function())
+                        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
                             .raw_store(scalar, self.locals.scratch_word);
                         id = next;
                     }
@@ -859,7 +818,7 @@ impl<'a> CaseEncoder<'a> {
                             self.emit_value(operand)?;
                             self.function.instruction(&WasmInstruction::Drop);
                         }
-                        WordEmitter::new(&mut self.function, self.plan.alloc_function())
+                        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
                             .comparison(
                                 operation,
                                 self.locals.value(operands[0])?,
@@ -974,7 +933,7 @@ impl<'a> CaseEncoder<'a> {
         let scrut_local = self.locals.value(scrut)?;
         let constructors = arms
             .iter()
-            .all(|arm| matches!(self.arena.inner.vpats[&arm.binder], ValuePattern::Ctor(_)));
+            .all(|arm| matches!(self.plan.arena.vpats[&arm.binder], ValuePattern::Ctor(_)));
         if constructors {
             // Immediate nullary constructors encode `RuntimeWord::index(tag)` with low bit 1;
             // non-nullary constructors are 8-byte aligned heap pointers with low bit 0.
@@ -998,7 +957,7 @@ impl<'a> CaseEncoder<'a> {
 
             for sps::Matcher { binder, tail } in arms {
                 let ValuePattern::Ctor(sps::Ctor(ctor, body)) =
-                    self.arena.inner.vpats[&binder].clone()
+                    self.plan.arena.vpats[&binder].clone()
                 else {
                     unreachable!("constructor-arm check changed during emission")
                 };
@@ -1027,7 +986,7 @@ impl<'a> CaseEncoder<'a> {
     fn emit_value(&mut self, id: ValueId) -> Result<(), EmitError> {
         zydeco_foundation::stack::maybe_grow(|| {
             let target = self.locals.value(id)?;
-            match self.arena.inner.values[&id].clone() {
+            match self.plan.arena.values[&id].clone() {
                 | sps::Value::Hole(_) => {
                     self.function.instruction(&WasmInstruction::Unreachable);
                 }
@@ -1057,7 +1016,7 @@ impl<'a> CaseEncoder<'a> {
                     self.function.call(self.plan.pair_function());
                 }
                 | sps::Value::Ctor(sps::Ctor(ctor, body)) => {
-                    if let Some(tag) = self.arena.inner.nullary_ctor_tag(id) {
+                    if let Some(tag) = self.plan.arena.nullary_ctor_tag(id) {
                         self.function
                             .instruction(&WasmInstruction::I64Const(
                                 RuntimeWord::index(tag)? as i64
@@ -1098,7 +1057,7 @@ impl<'a> CaseEncoder<'a> {
     fn emit_product(&mut self, target: u32, items: Vec<ValueId>) -> Result<(), EmitError> {
         let arity = Limits::u32(items.len(), "product arity")?;
         self.function.instruction(&WasmInstruction::I32Const(arity as i32));
-        self.function.call(self.plan.alloc_function());
+        self.function.call(HostSections::ALLOC_FUNCTION);
         self.function.instruction(&WasmInstruction::I64ExtendI32U);
         self.function.instruction(&WasmInstruction::LocalSet(target));
 
@@ -1142,46 +1101,35 @@ impl<'a> CaseEncoder<'a> {
     }
 
     fn emit_boxed(&mut self, bits: u64) {
-        WordEmitter::new(&mut self.function, self.plan.alloc_function())
+        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
             .boxed(bits, self.locals.pointer());
     }
 
     fn emit_stack(&mut self, id: StackId) -> Result<(), EmitError> {
-        zydeco_foundation::stack::maybe_grow(|| {
-            match self.arena.inner.stacks[&id].clone() {
-                | sps::Stack::Var(sps::StackVar) => {
-                    self.function.instruction(&WasmInstruction::LocalGet(0));
-                }
-                | sps::Stack::Arg(sps::Cons(value, stack)) => {
-                    self.emit_value(value)?;
-                    self.emit_stack(stack)?;
-                    self.function.call(HostSections::PUSH_FUNCTION);
-                }
-                | sps::Stack::Tag(sps::Cons(dtor, stack)) => {
-                    self.function
-                        .instruction(&WasmInstruction::I64Const(
-                            RuntimeWord::index(dtor.idx)? as i64
-                        ));
-                    self.emit_stack(stack)?;
-                    self.function.call(HostSections::PUSH_FUNCTION);
-                }
-                | sps::Stack::Ext(sps::StackExt::ContinuationPackage(
-                    sps::ContinuationPackage { code, residual },
-                )) => {
-                    self.emit_value(code)?;
-                    self.emit_stack(residual)?;
-                    self.function.call(HostSections::PUSH_FUNCTION);
-                }
+        // Leave words on the Wasm operand stack in evaluation order. Each push consumes
+        // the last word and the depth returned by the preceding push.
+        let mut words = 0_usize;
+        for word in self.plan.layout.stack(id) {
+            match word {
+                | StackWord::Value(value) => self.emit_value(value)?,
+                | StackWord::Tag(dtor) => self
+                    .function
+                    .instruction(&WasmInstruction::I64Const(RuntimeWord::index(dtor.idx)? as i64)),
             }
-            Ok(())
-        })
+            words += 1;
+        }
+        self.function.instruction(&WasmInstruction::LocalGet(0));
+        for _ in 0..words {
+            self.function.call(HostSections::PUSH_FUNCTION);
+        }
+        Ok(())
     }
 
     fn emit_pattern(&mut self, id: VPatId) -> Result<(), EmitError> {
         zydeco_foundation::stack::maybe_grow(|| {
             let bindee = self.locals.pattern(id)?;
             self.function.instruction(&WasmInstruction::LocalSet(bindee));
-            match self.arena.inner.vpats[&id].clone() {
+            match self.plan.arena.vpats[&id].clone() {
                 | ValuePattern::Hole(_) | ValuePattern::Triv(_) => {}
                 | ValuePattern::Var(def) => {
                     self.function.instruction(&WasmInstruction::LocalGet(bindee));
@@ -1240,7 +1188,7 @@ impl<'a> CaseEncoder<'a> {
             self.function.instruction(&WasmInstruction::LocalGet(0));
             self.pop_frame();
         }
-        WordEmitter::new(&mut self.function, self.plan.alloc_function()).spare_box(import.spare);
+        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION).spare_box(import.spare);
         self.function.call(import.function);
         match import.mode {
             | HostCallKind::Returning => self.resume_returning_call(),
@@ -1321,7 +1269,7 @@ impl<'a> CaseEncoder<'a> {
         }
         for (index, &load_address) in call.load_addresses.iter().enumerate() {
             self.function.instruction(&WasmInstruction::LocalGet(self.locals.value(load_address)?));
-            WordEmitter::new(&mut self.function, self.plan.alloc_function()).raw_load(scalar);
+            WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION).raw_load(scalar);
             self.function
                 .instruction(&WasmInstruction::LocalSet(self.locals.scalar_base + index as u32));
         }
@@ -1330,14 +1278,14 @@ impl<'a> CaseEncoder<'a> {
             let local = self.locals.scalar_base + (load_count + index) as u32;
             self.function.instruction(&WasmInstruction::LocalGet(self.locals.value(input)?));
             self.function.instruction(&WasmInstruction::LocalSet(local));
-            WordEmitter::new(&mut self.function, self.plan.alloc_function())
+            WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
                 .memory_decode(call.kernel.region().inputs[load_count + index].into(), local);
         }
         self.function
             .instruction(&WasmInstruction::LocalGet(self.locals.value(call.store_address)?));
-        WordEmitter::new(&mut self.function, self.plan.alloc_function())
+        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
             .scalar_kernel(&call.kernel, self.locals.scalar_base);
-        WordEmitter::new(&mut self.function, self.plan.alloc_function())
+        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
             .raw_store(scalar, self.locals.scratch_word);
         Ok(())
     }
@@ -1354,7 +1302,7 @@ impl<'a> CaseEncoder<'a> {
             self.function
                 .instruction(&WasmInstruction::LocalSet(self.locals.scalar_base + index as u32));
         }
-        WordEmitter::new(&mut self.function, self.plan.alloc_function()).scalar_region(
+        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION).scalar_region(
             &call.program,
             self.locals.scalar_base,
             self.locals.pointer(),
@@ -1390,7 +1338,7 @@ impl<'a> CaseEncoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmparser::{Parser, Payload, Validator};
+    use wasmparser::{Operator, Parser, Payload, Validator};
     use zydeco_stackir::{SpsFragment, arena::Construct as _, low::SpsLowArena};
 
     struct Fixture {
@@ -1407,6 +1355,39 @@ mod tests {
             sps::SHole(stack).build(&mut self.arena, None)
         }
 
+        fn continuation(
+            &mut self, captured: ValueId, entry: sps::EntryParameters, rest: StackId,
+        ) -> StackId {
+            let label = self.arena.admin.fresh_def();
+            let body = self.hole();
+            let code = sps::Block { label, entry, body }.build(&mut self.arena, None);
+            let residual = sps::Cons(captured, rest).build(&mut self.arena, None);
+            sps::ContinuationPackage { code, residual }.build(&mut self.arena, None)
+        }
+
+        fn case_ops(module: &WasmModule, case: usize) -> impl Iterator<Item = Operator<'_>> {
+            Parser::new(0)
+                .parse_all(module.as_bytes())
+                .filter_map(|payload| match payload.unwrap() {
+                    | Payload::CodeSectionEntry(body) => Some(body),
+                    | _ => None,
+                })
+                .nth(1 + case) // The pair constructor precedes the cases.
+                .unwrap()
+                .get_operators_reader()
+                .unwrap()
+                .into_iter()
+                .map(Result::unwrap)
+        }
+
+        fn calls(module: &WasmModule, case: usize, function: FuncRef) -> usize {
+            Self::case_ops(module, case)
+                .filter(|op| {
+                    matches!(op, Operator::Call { function_index } if *function_index == function.0)
+                })
+                .count()
+        }
+
         fn closed_let_chain(mut self, bindings: usize) -> SpsLowProgram {
             let mut body = self.hole();
             for _ in 0..bindings {
@@ -1416,6 +1397,111 @@ mod tests {
             }
             SpsLowProgram::try_new(self.arena, body, SpsFragment::BranchJoin).unwrap()
         }
+    }
+
+    #[test]
+    fn capture_locals_and_emitted_operands_agree_across_policies() {
+        let mut fixture = Fixture::new();
+        let arena = &mut fixture.arena;
+        let fields: [ValueId; 2] =
+            [4, 5].map(|n| Literal::Integer(sps::IntegerLiteral::Int(n)).build(arena, None));
+        let patterns: [VPatId; 2] = fields.map(|_| sps::Hole.build(arena, None));
+        let captured = sps::VCons::new(fields.to_vec()).build(arena, None);
+        let environment = sps::VCons::new(patterns.to_vec()).build(arena, None);
+        let result = sps::Hole.build(arena, None);
+        let entry = sps::EntryParameters::Continuation { result, environment };
+        let ambient = sps::StackVar.build(arena, None);
+        let tag = sps::DtorIdx { idx: 7, name: sps::DtorName::new(".next") };
+        let suffix = sps::Cons(tag, ambient).build(arena, None);
+        let stack = fixture.continuation(captured, entry, suffix);
+        let root = sps::SHole(stack).build(&mut fixture.arena, None);
+        let program = SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap();
+
+        for &strategy in RepresentationStrategy::ALL {
+            let plan = ModulePlan::new(&program, strategy).unwrap();
+            let boxed = strategy == RepresentationStrategy::Boxed;
+            let caller = LocalPlan::for_case(&plan, plan.cases[0]).unwrap();
+            let callee = LocalPlan::for_case(&plan, plan.cases[1]).unwrap();
+            assert_eq!(caller.values.contains_key(&captured), boxed);
+            assert_eq!(callee.patterns.contains_key(&environment), boxed);
+            assert!(fields.iter().all(|id| caller.values.contains_key(id)));
+
+            let module = plan.encode().unwrap();
+            Validator::new().validate_all(module.as_bytes()).unwrap();
+            let constants: Vec<_> = Fixture::case_ops(&module, 0)
+                .filter_map(|op| match op {
+                    | Operator::I64Const { value } => Some(value),
+                    | _ => None,
+                })
+                .collect();
+            // In evaluation order the tagged words are block 1, captures 4 and 5, and tag 7.
+            assert_eq!(constants, [3, 9, 11, 15]);
+            assert_eq!(
+                Fixture::calls(&module, 0, HostSections::ALLOC_FUNCTION),
+                usize::from(boxed)
+            );
+            assert_eq!(
+                Fixture::calls(&module, 0, HostSections::PUSH_FUNCTION),
+                if boxed { 3 } else { 4 }
+            );
+            assert_eq!(
+                Fixture::calls(&module, 1, HostSections::POP_FUNCTION),
+                if boxed { 2 } else { 3 }
+            );
+
+            // The only other assignments in this case update the depth in local 0.
+            let bindings: Vec<_> = Fixture::case_ops(&module, 1)
+                .filter_map(|op| match op {
+                    | Operator::LocalSet { local_index } if local_index != 0 => Some(local_index),
+                    | _ => None,
+                })
+                .collect();
+            let expected: Vec<_> = std::iter::once(result)
+                .chain(boxed.then_some(environment))
+                .chain(patterns)
+                .map(|pattern| callee.pattern(pattern).unwrap())
+                .collect();
+            assert_eq!(bindings, expected);
+        }
+    }
+
+    #[test]
+    fn long_stack_prefix_emits_on_a_small_compiler_stack() {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let mut fixture = Fixture::new();
+                let mut stack = sps::StackVar.build(&mut fixture.arena, None);
+                // Each package bounds the temporary evidence dropped by the logical validators.
+                // Emission sees one continuous prefix of 128 * (126 args + code + unit) nodes.
+                for _ in 0..128 {
+                    for _ in 0..126 {
+                        let value: ValueId = sps::Triv.build(&mut fixture.arena, None);
+                        stack = sps::Cons(value, stack).build(&mut fixture.arena, None);
+                    }
+                    let captured = sps::Triv.build(&mut fixture.arena, None);
+                    let environment = sps::Triv.build(&mut fixture.arena, None);
+                    let result = sps::Hole.build(&mut fixture.arena, None);
+                    let entry = sps::EntryParameters::Continuation { result, environment };
+                    stack = fixture.continuation(captured, entry, stack);
+                }
+                let root = sps::SHole(stack).build(&mut fixture.arena, None);
+                let program =
+                    SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap();
+                let boxed = Emitter::new(&program)
+                    .with_representation(RepresentationStrategy::Boxed)
+                    .run()
+                    .unwrap();
+                let local = Emitter::new(&program).run().unwrap();
+                for (module, pushes, pops) in [(&boxed, 16_384, 2), (&local, 16_384 - 128, 1)] {
+                    Validator::new().validate_all(module.as_bytes()).unwrap();
+                    assert_eq!(Fixture::calls(module, 0, HostSections::PUSH_FUNCTION), pushes);
+                    assert_eq!(Fixture::calls(module, 1, HostSections::POP_FUNCTION), pops);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

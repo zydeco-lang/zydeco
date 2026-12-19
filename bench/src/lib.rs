@@ -90,7 +90,7 @@ impl SuiteRunner {
                         fragment,
                         SpsPlan::Default,
                     );
-                    // Direct, local and shared request the same Wasm scalar mode.
+                    // Direct, local and shared agree on both scalar boxing and capture layout.
                     if wasm_ids.insert(wasm.id().clone()) {
                         list.push(Box::new(wasm));
                     }

@@ -11,6 +11,7 @@
 
 use super::{
     SpsLowProgram,
+    layout::CaptureLayouts,
     representation::{Local, RepresentationPolicy, UnboxingOpportunity, UnboxingReason},
     syntax::{self as sk, IdBitSet, SecondaryMap},
     traverse::{Edge, EntityId, Node, Occurrence, Traversal, Visitor},
@@ -24,11 +25,7 @@ pub struct LocalUnboxing {
     pub values: IdBitSet<sk::ValueId>,
     pub patterns: IdBitSet<sk::VPatId>,
     pub unboxed_vars: SecondaryMap<sk::DefId, usize>,
-    /// Continuation environment values flattened onto the control stack (0-capture `Triv` or
-    /// multi-capture `VCons`) rather than boxed as a single heap word.
-    pub continuation_values: IdBitSet<sk::ValueId>,
-    /// Matching continuation entry environment patterns popped word-by-word off the control stack.
-    pub continuation_patterns: IdBitSet<sk::VPatId>,
+    pub(super) captures: CaptureLayouts,
     /// Constructor `VCons` payloads fused inline directly after the constructor tag word in one
     /// scanned heap block (`[heap_tag, f_0, ..., f_{k-1}]`).
     pub inline_ctor_payloads: IdBitSet<sk::ValueId>,
@@ -47,6 +44,12 @@ impl LocalUnboxing {
         let mut collector = Collector { arena, policy, var_uses, unboxing: Self::default() };
         Traversal { arena: &arena.inner }.run(program.root().into(), &mut collector);
         collector.unboxing
+    }
+
+    /// Keep only the decisions used by an emitter that expands saved environments but
+    /// still allocates ordinary product, closure and constructor cells.
+    pub fn captures_only(self) -> Self {
+        Self { captures: self.captures, ..Self::default() }
     }
 }
 
@@ -74,7 +77,7 @@ impl CellCounts {
             };
             if unboxing.is_some_and(|plan| {
                 plan.values.contains(id)
-                    || plan.continuation_values.contains(id)
+                    || plan.captures.expands(id)
                     || plan.inline_ctor_payloads.contains(id)
             }) {
                 counts.eliminated += 1;
@@ -121,14 +124,13 @@ impl<P: RepresentationPolicy + ?Sized> Visitor<sk::SpsLow> for Collector<'_, P> 
             ) => {
                 self.mark_closure(*package, *environment);
             }
-            | Node::Stack(
-                _,
-                sk::Stack::Ext(sk::StackExt::ContinuationPackage(sk::ContinuationPackage {
-                    code,
-                    residual,
-                })),
-            ) => {
-                self.mark_continuation(*code, *residual);
+            | Node::Stack(id, sk::Stack::Ext(sk::StackExt::ContinuationPackage(_))) => {
+                self.unboxing.captures.select(
+                    &self.arena.inner,
+                    id,
+                    &self.var_uses.self_references,
+                    self.policy,
+                );
             }
             | Node::Value(ctor_id, sk::Value::Ctor(sk::Ctor(_, body))) => {
                 self.mark_inline_ctor(ctor_id, *body);
@@ -178,44 +180,6 @@ impl<P: RepresentationPolicy + ?Sized> Collector<'_, P> {
         {
             self.unboxing.values.insert(*env_value);
             self.unboxing.patterns.insert(environment);
-        }
-    }
-
-    fn mark_continuation(&mut self, code: sk::ValueId, residual: sk::StackId) {
-        let sk::Value::Ext(sk::ValueExt::Block(sk::Block {
-            entry: sk::EntryParameters::Continuation { environment: env_pat, .. },
-            ..
-        })) = self.arena.inner.values[&code]
-        else {
-            return;
-        };
-        let sk::Stack::Arg(sk::Cons(env_val, _)) = self.arena.inner.stacks[&residual] else {
-            return;
-        };
-        match (&self.arena.inner.values[&env_val], &self.arena.inner.vpats[&env_pat]) {
-            | (sk::Value::Triv(_), sk::ValuePattern::Triv(_)) => {
-                if self
-                    .policy
-                    .unbox(UnboxingOpportunity { reason: UnboxingReason::DirectProduct, fields: 0 })
-                {
-                    self.unboxing.continuation_values.insert(env_val);
-                    self.unboxing.continuation_patterns.insert(env_pat);
-                }
-            }
-            | _ => {
-                let Some(v_arity) = self.vcons_arity(env_val) else { return };
-                let Some(p_arity) = self.vpat_arity(env_pat) else { return };
-                if v_arity == p_arity
-                    && v_arity >= 2
-                    && self.policy.unbox(UnboxingOpportunity {
-                        reason: UnboxingReason::DirectProduct,
-                        fields: v_arity,
-                    })
-                {
-                    self.unboxing.continuation_values.insert(env_val);
-                    self.unboxing.continuation_patterns.insert(env_pat);
-                }
-            }
         }
     }
 
@@ -304,12 +268,13 @@ struct VarUseSummary {
 #[derive(Debug, Default)]
 struct VarUses {
     defs: SecondaryMap<sk::DefId, VarUseSummary>,
+    self_references: IdBitSet<sk::DefId>,
 }
 
 impl VarUses {
     fn collect(arena: &sk::SpsLowInnerArena, root: sk::CompuId) -> Self {
         let mut collector =
-            VarUseCollector { arena, uses: Self::default(), active_block_labels: Vec::new() };
+            VarUseCollector { arena, uses: Self::default(), active_block_labels: IdBitSet::new() };
         Explicit::run(&mut collector, EntityId::Computation(root));
         collector.uses
     }
@@ -329,13 +294,13 @@ impl VarUses {
 struct VarUseCollector<'a> {
     arena: &'a sk::SpsLowInnerArena,
     uses: VarUses,
-    active_block_labels: Vec<sk::DefId>,
+    active_block_labels: IdBitSet<sk::DefId>,
 }
 
 struct Frame<'a> {
     node: Node<'a>,
     position: usize,
-    pop_label: bool,
+    label: Option<sk::DefId>,
 }
 
 impl<'a> Folder for VarUseCollector<'a> {
@@ -345,22 +310,19 @@ impl<'a> Folder for VarUseCollector<'a> {
 
     fn enter(&mut self, id: EntityId) -> Step<Self> {
         let node = id.node(self.arena);
-        let mut pop_label = false;
-        match node {
+        let label = match node {
             | Node::Pattern(_, _) => return Step::Return(()),
             | Node::Value(_, sk::Value::Var(def)) => {
-                if !self.active_block_labels.contains(def) {
-                    self.uses.entry(*def).escapes = true;
-                }
+                self.uses.entry(*def).escapes = true;
                 return Step::Return(());
             }
             | Node::Value(_, sk::Value::Ext(sk::ValueExt::Block(sk::Block { label, .. }))) => {
-                self.active_block_labels.push(*label);
-                pop_label = true;
+                self.active_block_labels.insert(*label);
+                Some(*label)
             }
-            | _ => {}
-        }
-        self.resume(Frame { node, position: 0, pop_label }, ())
+            | _ => None,
+        };
+        self.resume(Frame { node, position: 0, label }, ())
     }
 
     fn resume(&mut self, mut frame: Self::Frame, (): ()) -> Step<Self> {
@@ -368,12 +330,20 @@ impl<'a> Folder for VarUseCollector<'a> {
         loop {
             let position = frame.position;
             let Some((child, _)) = node.child(position) else {
-                if frame.pop_label {
-                    self.active_block_labels.pop();
+                if let Some(label) = frame.label {
+                    self.active_block_labels.remove(label);
                 }
                 return Step::Return(());
             };
             frame.position = position + 1;
+            // Inspect the edge before the specialized projection and closure uses skip the leaf.
+            if let EntityId::Value(value) = child
+                && let sk::Value::Var(def) = self.arena.values[value]
+                && self.active_block_labels.contains(def)
+            {
+                self.uses.self_references.insert(def);
+                continue;
+            }
             match node {
                 | Node::Computation(
                     _,
@@ -713,7 +683,7 @@ mod tests {
             let boxed = CellCounts::collect(&program, None);
             assert_eq!((boxed.products, boxed.payload_words), (products, 2 * products));
             let plan = Fixture::select(&program, &Direct);
-            assert!(plan.continuation_values.contains(captured));
+            assert!(plan.captures.expands(captured));
             assert!(plan.inline_ctor_payloads.contains(payload));
             assert_eq!(
                 CellCounts::collect(&program, Some(&plan)),
@@ -817,6 +787,7 @@ mod tests {
         let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
         let uses = VarUses::collect(&program.arena().inner, root);
         assert_eq!(uses.get(label), None);
+        assert!(uses.self_references.contains(label));
     }
 
     #[test]

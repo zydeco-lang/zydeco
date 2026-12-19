@@ -1,13 +1,13 @@
 use crate::EmitError;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use zydeco_stackir::SpsLowProgram;
+use zydeco_stackir::low::layout::CallLayout;
 use zydeco_stackir::low::representation::{RepresentationPolicy, RepresentationStrategy};
 use zydeco_stackir::low::scalar::ScalarPlans;
 use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, ExternalFunction, LetLabel, SpsLowArena, Value,
     ValueExt, ValueId,
 };
-use zydeco_stackir::low::unbox::LocalUnboxing;
 use zydeco_syntax::{ForeignImport, ForeignLibraryName, HostOp, Literal, UnitImport};
 
 /// A first-order native procedure compiled as its own `CallConv::Tail` function.
@@ -26,7 +26,8 @@ pub(crate) struct StaticStringLiteral {
 }
 
 /// Deterministic compilation plan for one `SpsLowProgram`.
-pub(crate) struct ModulePlan {
+pub(crate) struct ModulePlan<'p> {
+    pub(crate) arena: &'p SpsLowArena,
     pub(crate) cases: Vec<Case>,
     pub(crate) case_labels: HashMap<DefId, usize>,
     pub(crate) static_strings: Vec<StaticStringLiteral>,
@@ -36,22 +37,23 @@ pub(crate) struct ModulePlan {
     pub(crate) foreign_libraries: Vec<ForeignLibraryName>,
     pub(crate) unit_imports: Vec<UnitImport>,
     pub(crate) strategy: RepresentationStrategy,
-    pub(crate) unboxing: LocalUnboxing,
+    pub(crate) layout: CallLayout<'p>,
     pub(crate) scalars: ScalarPlans,
 }
 
-impl ModulePlan {
+impl<'p> ModulePlan<'p> {
     pub(crate) fn new(
-        program: &SpsLowProgram, strategy: RepresentationStrategy,
+        program: &'p SpsLowProgram, strategy: RepresentationStrategy,
     ) -> Result<Self, EmitError> {
         let arena = program.arena();
         let (cases, case_labels) = collect_cases(arena, program.root());
         let (static_strings, string_indices) = collect_strings(arena);
         let (host_roles, foreign_imports, foreign_libraries, unit_imports) = collect_externs(arena);
-        let unboxing = LocalUnboxing::with_policy(program, &strategy);
+        let layout = CallLayout::new(program, &strategy)?;
         let scalars = ScalarPlans::new(program, strategy.scalar_boxing());
 
         Ok(Self {
+            arena,
             cases,
             case_labels,
             static_strings,
@@ -61,7 +63,7 @@ impl ModulePlan {
             foreign_libraries,
             unit_imports,
             strategy,
-            unboxing,
+            layout,
             scalars,
         })
     }
@@ -180,4 +182,77 @@ fn collect_externs(
         foreign_libs.into_iter().collect(),
         unit_map.into_values().collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModulePlan;
+    use crate::{liveness::CaseLiveness, raw_scalars::RawScalarPlan};
+    use zydeco_stackir::{
+        SpsFragment, SpsLowProgram,
+        low::{RepresentationStrategy, syntax::*},
+    };
+
+    #[test]
+    fn peeled_parameters_and_live_captures_agree_at_local_jumps() {
+        let mut arena = SpsLowArena::default();
+        let [label, a, b, x, y, k] = std::array::from_fn(|_| arena.admin.fresh_def());
+        let int = |v, arena: &mut SpsLowArena| -> ValueId {
+            Literal::Integer(IntegerLiteral::Int(v)).build(arena, None)
+        };
+
+        // A local label takes two scalars. One caller supplies both syntactically, followed by
+        // a continuation capturing x and y. The other takes b from the ambient stack.
+        let mut body = SHole(StackVar.build(&mut arena, None)).build(&mut arena, None);
+        for def in [b, a] {
+            let binder = Cons(def.build(&mut arena, None), StackVar);
+            let bindee = StackVar.build(&mut arena, None);
+            body = LetArg { binder, bindee, tail: body }.build(&mut arena, None);
+        }
+        let result = Hole.build(&mut arena, None);
+        let fields: Vec<VPatId> = (0..2).map(|_| Hole.build(&mut arena, None)).collect();
+        let environment = VCons::new(fields).build(&mut arena, None);
+        let entry = EntryParameters::Continuation { result, environment };
+        let end = SHole(StackVar.build(&mut arena, None)).build(&mut arena, None);
+        let code = Block { label: k, entry, body: end }.build(&mut arena, None);
+        let fields: Vec<ValueId> = [x, y].map(|def| def.build(&mut arena, None)).into();
+        let env: ValueId = VCons::new(fields).build(&mut arena, None);
+        let residual = Cons(env, StackVar.build(&mut arena, None)).build(&mut arena, None);
+        let package = ContinuationPackage { code, residual }.build(&mut arena, None);
+        let stack = Cons(int(2, &mut arena), package).build(&mut arena, None);
+        let stack = Cons(int(1, &mut arena), stack).build(&mut arena, None);
+        let when_true = JumpLabel { label, stack }.build(&mut arena, None);
+        let ambient = StackVar.build(&mut arena, None);
+        let stack = Cons(int(3, &mut arena), ambient).build(&mut arena, None);
+        let when_false = JumpLabel { label, stack }.build(&mut arena, None);
+        let tail = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Lt),
+            operands: [int(1, &mut arena), int(2, &mut arena)],
+            when_true,
+            when_false,
+        }
+        .build(&mut arena, None);
+        let ambient = StackVar.build(&mut arena, None);
+        let bindee = Cons(int(4, &mut arena), ambient).build(&mut arena, None);
+        let tail = LetStack { binder: StackVar, bindee, tail }.build(&mut arena, None);
+        let mut root = LetLabel { label, kind: LabelKind::Local, recursive: false, body, tail }
+            .build(&mut arena, None);
+        for (def, value) in [(y, 6), (x, 5)] {
+            let binder = def.build(&mut arena, None);
+            let bindee = Literal::Integer(IntegerLiteral::Int64(value)).build(&mut arena, None);
+            root = LetValue { binder, bindee, tail: root }.build(&mut arena, None);
+        }
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+        for &strategy in RepresentationStrategy::ALL {
+            let plan = ModulePlan::new(&program, strategy).unwrap();
+            let case = plan.cases[0];
+            let live = CaseLiveness::analyze(&plan, case);
+            assert!(live.live_defs(when_true).eq([x, y]), "{strategy}");
+            assert!(live.live_defs(when_false).next().is_none(), "{strategy}");
+            let raw = RawScalarPlan::analyze(&plan, case);
+            assert_eq!(raw.contains(a), strategy != RepresentationStrategy::Boxed);
+            assert!(!raw.contains(b), "{strategy} must pop the shortfall as a word");
+            assert!(!raw.contains(x) && !raw.contains(y), "{strategy} must root both captures");
+        }
+    }
 }

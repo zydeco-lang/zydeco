@@ -1,8 +1,6 @@
 use crate::externs;
-use crate::liveness::CaseLiveness;
 use crate::lower;
 use crate::plan::ModulePlan;
-use crate::raw_scalars::RawScalarPlan;
 use crate::target::create_object_module;
 use crate::{CExportEntry, EmitError, NativeArtifact, NativeEntry, NativeTarget};
 use cranelift_codegen::Context;
@@ -17,7 +15,7 @@ use zydeco_machine::clif::{
     CLIF_FAIL_SYMBOL, CLIF_GROW_SPS_SYMBOL, CLIF_HOST_PREFIX, CLIF_REIFY_CTOR_PAYLOAD_SYMBOL,
     VMCTX_SPS_SP,
 };
-use zydeco_stackir::{SpsLowProgram, low::LocalUnboxing};
+use zydeco_stackir::low::LocalUnboxing;
 use zydeco_syntax::{ForeignSymbolName, HostOp};
 
 const RETURN_CONT_SYMBOL: &str = "zydeco_clif_return_cont";
@@ -57,42 +55,35 @@ pub(crate) struct DeclaredSymbols {
 }
 
 pub(crate) struct ModuleEmitter<'a> {
-    program: &'a SpsLowProgram,
     entry: &'a NativeEntry,
-    plan: ModulePlan,
+    plan: ModulePlan<'a>,
     module: cranelift_object::ObjectModule,
     symbols: DeclaredSymbols,
 }
 
 impl<'a> ModuleEmitter<'a> {
     pub(crate) fn new(
-        program: &'a SpsLowProgram, target: NativeTarget, entry: &'a NativeEntry, plan: ModulePlan,
+        target: NativeTarget, entry: &'a NativeEntry, plan: ModulePlan<'a>,
     ) -> Result<Self, EmitError> {
         let mut module = create_object_module(target, "zydeco_module")?;
         let symbols = declare_symbols(&mut module, entry, &plan)?;
-        Ok(Self { program, entry, plan, module, symbols })
+        Ok(Self { entry, plan, module, symbols })
     }
 
     pub(crate) fn emit(mut self) -> Result<(NativeArtifact, LocalUnboxing), EmitError> {
-        let arena = self.program.arena();
         let mut fb_ctx = FunctionBuilderContext::new();
         let mut ctx = self.module.make_context();
 
         for &case in &self.plan.cases {
-            let liveness = CaseLiveness::analyze(arena, &self.plan, case);
-            let raw_scalars = RawScalarPlan::analyze(arena, &self.plan, case);
             ctx.clear();
             ctx.func.signature = self.symbols.tail_sig.clone();
             lower::emit_case(
-                arena,
                 &self.plan,
                 &self.symbols,
                 &mut self.module,
                 &mut ctx.func,
                 &mut fb_ctx,
                 case,
-                liveness,
-                raw_scalars,
             )?;
             self.module.define_function(self.symbols.cases[case.index], &mut ctx)?;
         }
@@ -115,7 +106,7 @@ impl<'a> ModuleEmitter<'a> {
             foreign_imports: self.plan.foreign_imports,
             unit_imports: self.plan.unit_imports,
         };
-        Ok((artifact, self.plan.unboxing))
+        Ok((artifact, self.plan.layout.into_unboxing()))
     }
 
     fn emit_process_entry(
@@ -182,7 +173,7 @@ impl<'a> ModuleEmitter<'a> {
 }
 
 fn declare_symbols(
-    module: &mut cranelift_object::ObjectModule, entry: &NativeEntry, plan: &ModulePlan,
+    module: &mut cranelift_object::ObjectModule, entry: &NativeEntry, plan: &ModulePlan<'_>,
 ) -> Result<DeclaredSymbols, EmitError> {
     let default_cc = module.isa().default_call_conv();
     let tail_sig = simple_sig(CallConv::Tail, &[types::I64, types::I64], &[types::I64]);
@@ -237,7 +228,7 @@ fn declare_symbols(
 }
 
 fn declare_cases(
-    module: &mut cranelift_object::ObjectModule, entry: &NativeEntry, plan: &ModulePlan,
+    module: &mut cranelift_object::ObjectModule, entry: &NativeEntry, plan: &ModulePlan<'_>,
     tail_sig: &Signature,
 ) -> Result<Vec<FuncId>, EmitError> {
     let mut cases = Vec::with_capacity(plan.cases.len());
@@ -259,7 +250,7 @@ fn declare_cases(
 }
 
 fn declare_strings(
-    module: &mut cranelift_object::ObjectModule, plan: &ModulePlan,
+    module: &mut cranelift_object::ObjectModule, plan: &ModulePlan<'_>,
 ) -> Result<Vec<DataId>, EmitError> {
     let mut strings = Vec::with_capacity(plan.static_strings.len());
     for literal in &plan.static_strings {
@@ -302,7 +293,7 @@ fn declare_c_entry_symbols(
 }
 
 fn declare_hosts(
-    module: &mut cranelift_object::ObjectModule, plan: &ModulePlan, default_cc: CallConv,
+    module: &mut cranelift_object::ObjectModule, plan: &ModulePlan<'_>, default_cc: CallConv,
 ) -> Result<HashMap<HostOp, FuncId>, EmitError> {
     let mut hosts = HashMap::with_capacity(plan.host_roles.len());
     for &role in &plan.host_roles {
@@ -326,7 +317,7 @@ fn declare_hosts(
 }
 
 fn declare_foreigns(
-    module: &mut cranelift_object::ObjectModule, entry: &NativeEntry, plan: &ModulePlan,
+    module: &mut cranelift_object::ObjectModule, entry: &NativeEntry, plan: &ModulePlan<'_>,
     default_cc: CallConv, c_export: Option<FuncId>,
 ) -> Result<HashMap<String, FuncId>, EmitError> {
     let mut foreigns = HashMap::new();
@@ -349,7 +340,7 @@ fn declare_foreigns(
 }
 
 fn declare_units(
-    module: &mut cranelift_object::ObjectModule, entry: &NativeEntry, plan: &ModulePlan,
+    module: &mut cranelift_object::ObjectModule, entry: &NativeEntry, plan: &ModulePlan<'_>,
     tail_sig: &Signature, case_0: FuncId,
 ) -> Result<HashMap<String, FuncId>, EmitError> {
     let mut units = HashMap::new();

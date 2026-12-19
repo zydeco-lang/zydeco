@@ -14,7 +14,9 @@ use thiserror::Error;
 use zydeco_machine::word::WordError;
 use zydeco_stackir::{
     SpsLowProgram,
-    low::{LocalUnboxing, representation::RepresentationStrategy, syntax::DefId},
+    low::{
+        LocalUnboxing, layout::LayoutError, representation::RepresentationStrategy, syntax::DefId,
+    },
 };
 use zydeco_syntax::{ForeignImport, ForeignLibraryName, ForeignSymbolName, UnitImport};
 
@@ -147,6 +149,8 @@ pub enum EmitError {
     #[error("unsupported local unboxing shape for pattern {0:?}")]
     InvalidUnboxingPattern(zydeco_stackir::low::syntax::VPatId),
     #[error(transparent)]
+    Layout(#[from] LayoutError),
+    #[error(transparent)]
     Word(#[from] WordError),
     #[error("Cranelift target setup failed: {0}")]
     Target(String),
@@ -203,6 +207,6 @@ impl<'a> Emitter<'a> {
     /// Return the exact decisions used by this emission for inspection after code generation.
     pub fn run_with_unboxing(self) -> Result<(NativeArtifact, LocalUnboxing), EmitError> {
         let plan = plan::ModulePlan::new(self.program, self.representation)?;
-        module::ModuleEmitter::new(self.program, self.target, &self.entry, plan)?.emit()
+        module::ModuleEmitter::new(self.target, &self.entry, plan)?.emit()
     }
 }
