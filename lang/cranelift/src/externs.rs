@@ -11,7 +11,7 @@ use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::Module;
 use cranelift_object::ObjectModule;
-use zydeco_abi::{HostCallMode, RuntimeFailure, SpareBox};
+use zydeco_abi::{DirectTextOp, HostCallMode, RuntimeFailure, SpareBox};
 use zydeco_machine::word::ScalarRepresentation;
 use zydeco_machine::{
     clif::{ALLOC_KIND_OPAQUE, VMCTX_SPS_LIMIT, VMCTX_SPS_SP, vmctx_transfer_offset},
@@ -78,6 +78,10 @@ fn emit_host_call(
     em: &mut CaseEmitter<'_, '_>, role: HostOp, stack: StackId,
 ) -> Result<(), EmitError> {
     em.emit_stack(stack)?;
+    if let Some(op) = DirectTextOp::from_host(role) {
+        emit_direct_text(em, op);
+        return Ok(());
+    }
     let arity = role.arity();
     let mut popped_args = Vec::with_capacity(arity);
     for _ in 0..arity {
@@ -157,33 +161,106 @@ fn emit_host_call(
                 em.builder.ins().brif(present, push, &[], next, &[BlockArg::Value(sp)]);
                 em.builder.switch_to_block(push);
                 let value = load(em, field);
-                em.builder.ins().store(MemFlagsData::trusted(), value, sp, 0);
-                let advanced = em.builder.ins().iadd_imm_s(sp, WORD_BYTES as i64);
+                let advanced = push_reserved_word(em, sp, value);
                 em.builder.ins().jump(next, &[BlockArg::Value(advanced)]);
                 em.builder.switch_to_block(next);
                 sp = em.builder.block_params(next)[0];
             }
             let closure = load(em, TransferField::Closure);
-            let env = em.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                closure,
-                ClosureField::Environment.offset() as i32,
-            );
-            em.builder.ins().store(MemFlagsData::trusted(), env, sp, 0);
-            let final_sp = em.builder.ins().iadd_imm_s(sp, WORD_BYTES as i64);
-            em.set_sp(final_sp);
-            let code = em.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                closure,
-                ClosureField::Code.offset() as i32,
-            );
-            let tail_sig = em.tail_sig_ref();
-            em.builder.ins().return_call_indirect(tail_sig, code, &[em.vmctx, final_sp]);
+            emit_closure_call(em, closure, sp);
             Ok(())
         }
     }
+}
+
+fn push_reserved_word(em: &mut CaseEmitter<'_, '_>, sp: ClifValue, word: ClifValue) -> ClifValue {
+    em.builder.ins().store(MemFlagsData::trusted(), word, sp, 0);
+    em.builder.ins().iadd_imm_s(sp, WORD_BYTES as i64)
+}
+
+fn emit_closure_call(em: &mut CaseEmitter<'_, '_>, closure: ClifValue, sp: ClifValue) {
+    let env = em.builder.ins().load(
+        types::I64,
+        MemFlagsData::trusted(),
+        closure,
+        ClosureField::Environment.offset() as i32,
+    );
+    let code = em.builder.ins().load(
+        types::I64,
+        MemFlagsData::trusted(),
+        closure,
+        ClosureField::Code.offset() as i32,
+    );
+    let final_sp = push_reserved_word(em, sp, env);
+    em.set_sp(final_sp);
+    let tail_sig = em.tail_sig_ref();
+    em.builder.ins().return_call_indirect(tail_sig, code, &[em.vmctx, final_sp]);
+}
+
+fn emit_direct_text(em: &mut CaseEmitter<'_, '_>, op: DirectTextOp) {
+    // A return pops two words and a branch pops at least three. Reuse those slots
+    // without a stack growth call or a GC point while arguments are unrooted.
+    let arg = em.pop_sps_word();
+    let result = match op {
+        | DirectTextOp::Length => {
+            let len = em.builder.ins().load(types::I64, MemFlagsData::trusted(), arg, 0);
+            encode_integer(em, IntegerType::Int, len)
+        }
+        // Strings share the byte array layout, and Char and its Int codepoint have identical tags.
+        | DirectTextOp::AsByteArray | DirectTextOp::Codepoint => arg,
+        | DirectTextOp::FromCodepoint => {
+            let raw = decode_integer(em, IntegerType::Int, arg);
+            // Unsigned comparisons reject negative inputs and test the surrogate range at full width.
+            let in_range =
+                em.builder.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, raw, char::MAX as i64);
+            let offset = em.builder.ins().iadd_imm_s(raw, -0xd800);
+            let outside_surrogates =
+                em.builder.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, offset, 0x800);
+            let valid = em.builder.ins().band(in_range, outside_surrogates);
+            return emit_optional(em, valid, |_| arg);
+        }
+        | DirectTextOp::GetByte => {
+            let index = em.pop_sps_word();
+            let index = decode_integer(em, IntegerType::Int, index);
+            let len = em.builder.ins().load(types::I64, MemFlagsData::trusted(), arg, 0);
+            let valid = em.builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            return emit_optional(em, valid, |em| {
+                let base = em.builder.ins().iadd(arg, index);
+                let byte = em.builder.ins().uload8(
+                    types::I64,
+                    MemFlagsData::new(),
+                    base,
+                    WORD_BYTES as i32,
+                );
+                encode_integer(em, IntegerType::UInt8, byte)
+            });
+        }
+    };
+    let ret_code = em.pop_sps_word();
+    let sp = em.current_sp();
+    let next_sp = push_reserved_word(em, sp, result);
+    let tail_sig = em.tail_sig_ref();
+    em.builder.ins().return_call_indirect(tail_sig, ret_code, &[em.vmctx, next_sp]);
+}
+
+fn emit_optional(
+    em: &mut CaseEmitter<'_, '_>, valid: ClifValue,
+    payload: impl FnOnce(&mut CaseEmitter<'_, '_>) -> ClifValue,
+) {
+    let when_none = em.pop_sps_word();
+    let when_some = em.pop_sps_word();
+    let sp = em.current_sp();
+    let none = em.builder.create_block();
+    let some = em.builder.create_block();
+    em.builder.ins().brif(valid, some, &[], none, &[]);
+    em.builder.switch_to_block(none);
+    emit_closure_call(em, when_none, sp);
+
+    // Keep the byte load inside the success block, including for empty arrays.
+    em.builder.switch_to_block(some);
+    let value = payload(em);
+    let with_arg = push_reserved_word(em, sp, value);
+    emit_closure_call(em, when_some, with_arg);
 }
 
 fn emit_foreign_call(

@@ -24,10 +24,10 @@ use zydeco_machine::{
 };
 
 use crate::{
-    bytes::{borrow_heap_bytes, byte_at, checked_bytes, heap_bytes_words, write_heap_bytes},
+    bytes::{borrow_heap_bytes, checked_bytes, heap_bytes_words, write_heap_bytes},
     io::{HostIoError, HostIoRuntime, LineInput, ReaderHandle, WriterHandle},
     random::random_signed_int,
-    string::{borrow_heap_str, char_from_codepoint, parse_signed_int},
+    string::{borrow_heap_str, parse_signed_int},
 };
 
 const ARENA_ALIGNMENT: usize = WORD_BYTES;
@@ -289,54 +289,12 @@ pub extern "C" fn zydeco_exit(code: u64) -> *const HostTransfer<u64> {
 /* ----------------------------- Pure Primitives ---------------------------- */
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zydeco_byte_array_length(array: u64) -> u64 {
-    encode_signed(unsafe { borrow_heap_bytes(array as usize) }.len() as i64)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn zydeco_byte_array_get_branch(
-    array: u64, index: u64, when_none: u64, when_some: u64,
-) -> *const HostTransfer<u64> {
-    let host = state();
-    match byte_at(unsafe { borrow_heap_bytes(array as usize) }, decode_signed(index)) {
-        | None => host.transfer_none(when_none),
-        | Some(byte) => host.transfer_one(when_some, encode_unsigned(u64::from(byte))),
-    }
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn zydeco_byte_array_to_string_branch(
     array: u64, when_none: u64, when_some: u64,
 ) -> *const HostTransfer<u64> {
     match str::from_utf8(unsafe { borrow_heap_bytes(array as usize) }) {
         | Ok(_) => state().transfer_one(when_some, array),
         | Err(_) => state().transfer_none(when_none),
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn zydeco_str_as_byte_array(string: u64) -> u64 {
-    string
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn zydeco_str_byte_length(string: u64) -> u64 {
-    encode_signed(unsafe { borrow_wasm_str(string) }.len() as i64)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn zydeco_char_codepoint(character: u64) -> u64 {
-    encode_signed(decode_unsigned(character) as i64)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn zydeco_char_from_codepoint_branch(
-    codepoint: u64, when_none: u64, when_some: u64,
-) -> *const HostTransfer<u64> {
-    let host = state();
-    match char_from_codepoint(decode_signed(codepoint)) {
-        | None => host.transfer_none(when_none),
-        | Some(ch) => host.transfer_one(when_some, encode_unsigned(ch as u64)),
     }
 }
 
@@ -783,9 +741,7 @@ mod tests {
         unsafe extern "C" fn check() {
             let original = state().alloc_bytes("a\0é🙂".as_bytes());
             let before = state().arena.cursor;
-            let array = zydeco_str_as_byte_array(original);
-            assert_eq!(array, original);
-            let transfer = zydeco_byte_array_to_string_branch(array, 8, 16);
+            let transfer = zydeco_byte_array_to_string_branch(original, 8, 16);
             assert_eq!(unsafe { *transfer }, HostTransfer::one(16, original));
             assert_eq!(state().arena.cursor, before);
 

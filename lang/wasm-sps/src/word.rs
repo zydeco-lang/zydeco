@@ -473,6 +473,10 @@ impl<'f> WordEmitter<'f> {
 
     fn tag_local(&mut self, local: u32) {
         self.function.instruction(&WasmInstruction::LocalGet(local));
+        self.tag_immediate();
+    }
+
+    pub fn tag_immediate(&mut self) {
         self.function.instruction(&WasmInstruction::I64Const(1));
         self.function.instruction(&WasmInstruction::I64Shl);
         self.function.instruction(&WasmInstruction::I64Const(1));

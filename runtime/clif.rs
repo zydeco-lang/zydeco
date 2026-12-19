@@ -8,11 +8,11 @@ use std::{
 };
 use zydeco_abi::{HostIoErrorKind, RuntimeFailure};
 use zydeco_host::{
-    bytes::{borrow_heap_bytes, byte_at, heap_bytes_words, write_heap_bytes},
+    bytes::{borrow_heap_bytes, heap_bytes_words, write_heap_bytes},
     gc::{GenerationalHeap, OutOfMemory, RootRange, Roots},
     io::{HostIoError, HostIoRuntime, LineInput, ReaderHandle, WriterHandle},
     random::random_signed_int,
-    string::{StaticHeapString, borrow_heap_str, char_from_codepoint, parse_signed_int},
+    string::{StaticHeapString, borrow_heap_str, parse_signed_int},
 };
 use zydeco_machine::{
     clif::ClifVmCtxHeader,
@@ -471,26 +471,6 @@ unsafe extern "C" fn zydeco_clif_float64_to_string(
 /* ------------------------------- ByteArray -------------------------------- */
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_byte_array_length(
-    _vmctx: *mut ClifVmCtxHeader, array: Word,
-) -> Word {
-    Immediate::expect_signed(unsafe { borrow_heap_bytes(array) }.len() as i64)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_byte_array_get_branch(
-    vmctx: *mut ClifVmCtxHeader, array: Word, index: Word, when_none: Word, when_some: Word,
-) {
-    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    match byte_at(unsafe { borrow_heap_bytes(array) }, Immediate::decode_signed(index)) {
-        | None => instance.set_transfer_none(when_none),
-        | Some(byte) => {
-            instance.set_transfer_one(when_some, Immediate::expect_unsigned(Word::from(byte)))
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn zydeco_clif_byte_array_to_string_branch(
     vmctx: *mut ClifVmCtxHeader, array: Word, when_none: Word, when_some: Word,
 ) {
@@ -498,40 +478,6 @@ unsafe extern "C" fn zydeco_clif_byte_array_to_string_branch(
     match std::str::from_utf8(unsafe { borrow_heap_bytes(array) }) {
         | Ok(_) => instance.set_transfer_one(when_some, array),
         | Err(_) => instance.set_transfer_none(when_none),
-    }
-}
-
-/* ----------------------------- String & Char ------------------------------ */
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_str_as_byte_array(
-    _vmctx: *mut ClifVmCtxHeader, string: Word,
-) -> Word {
-    string
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_str_byte_length(
-    _vmctx: *mut ClifVmCtxHeader, string: Word,
-) -> Word {
-    Immediate::expect_signed(unsafe { borrow_heap_str(string) }.len() as i64)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_char_codepoint(
-    _vmctx: *mut ClifVmCtxHeader, character: Word,
-) -> Word {
-    Immediate::expect_signed(Immediate::decode_unsigned(character) as i64)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn zydeco_clif_char_from_codepoint_branch(
-    vmctx: *mut ClifVmCtxHeader, codepoint: Word, when_none: Word, when_some: Word,
-) {
-    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
-    match char_from_codepoint(Immediate::decode_signed(codepoint)) {
-        | None => instance.set_transfer_none(when_none),
-        | Some(ch) => instance.set_transfer_one(when_some, Immediate::expect_unsigned(ch as Word)),
     }
 }
 
@@ -863,9 +809,7 @@ mod clif_tests {
             let managed = instance.allocate_bytes(text.as_bytes(), &mut []);
             for original in [literal.as_word(), managed] {
                 let before = instance.header.alloc_ptr;
-                let array = zydeco_clif_str_as_byte_array(&raw mut instance.header, original);
-                assert_eq!(array, original);
-                zydeco_clif_byte_array_to_string_branch(&raw mut instance.header, array, 8, 16);
+                zydeco_clif_byte_array_to_string_branch(&raw mut instance.header, original, 8, 16);
                 assert_eq!(instance.header.transfer, HostTransfer::one(16, original));
                 assert_eq!(instance.header.alloc_ptr, before);
             }

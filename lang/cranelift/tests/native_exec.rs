@@ -223,6 +223,77 @@ do zero64 <- ! numeric/int64/from_int 0;
 }
 
 #[test]
+fn direct_text_access_preserves_sps_results_and_branch_environments() {
+    let builtin = builtin_path();
+    let primitive = primitive_path();
+    let source = format!(
+        r#"
+let (/numeric; /text; /byte_array) = @(import({primitive:?})) in
+param (/process) : @(import({builtin:?})) in
+let ! scalar (n : Int) : Ret Int =
+  ! text/char/from_codepoint (Ret Int) n {{ ret -2 }} {{ fn ch => ! text/char/codepoint ch }}
+in
+let ! read_byte (array : ByteArray) (i : Int) (expected : UInt8) (missing : Int) : Ret Int =
+  ! byte_array/get (Ret Int) array i {{ ret missing }} {{
+    fn actual => ! numeric/uint8/eq (Ret Int) actual expected {{ ret 1 }} {{ ret 2 }}
+  }}
+in
+do bytes <- ! text/string/as_byte_array "é";
+do empty <- ! text/string/as_byte_array "";
+do dynamic <- ! numeric/int/to_string 42;
+do digits <- ! text/string/as_byte_array dynamic;
+@[partial]
+do 2 <- ! text/string/byte_length "é";
+@[partial]
+do 2 <- ! byte_array/length bytes;
+@[partial]
+do 0 <- ! byte_array/length empty;
+@[partial]
+do 1 <- ! read_byte bytes 0 195 3;
+@[partial]
+do 1 <- ! read_byte bytes 1 169 3;
+@[partial]
+do 1 <- ! read_byte digits 1 50 3;
+@[partial]
+do 3 <- ! read_byte empty 0 0 3;
+@[partial]
+do 4 <- ! read_byte bytes -1 0 4;
+@[partial]
+do 5 <- ! read_byte bytes 2 0 5;
+@[partial]
+do 6 <- ! read_byte bytes 4294967296 0 6;
+@[partial]
+do 7 <- ! read_byte bytes 4611686018427387903 0 7;
+@[partial]
+do 0 <- ! scalar 0;
+@[partial]
+do 55295 <- ! scalar 55295;
+@[partial]
+do 57344 <- ! scalar 57344;
+@[partial]
+do 1114111 <- ! scalar 1114111;
+@[partial]
+do -2 <- ! scalar -1;
+@[partial]
+do -2 <- ! scalar 55296;
+@[partial]
+do -2 <- ! scalar 57343;
+@[partial]
+do -2 <- ! scalar 1114112;
+@[partial]
+do -2 <- ! scalar 4294967296;
+@[partial]
+do -2 <- ! scalar 4611686018427387903;
+! process/exit 0
+"#
+    );
+    for &strategy in RepresentationStrategy::ALL {
+        let obj = compile_process_program(&source, strategy);
+        assert_run_ok(&link_and_run_process(&[&obj], &[]));
+    }
+}
+
+#[test]
 fn cheney_gc_preserves_products_boxed_scalars_closures_and_strings() {
     let builtin = builtin_path();
     let primitive = primitive_path();

@@ -1,5 +1,6 @@
 use crate::EmitError;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use zydeco_abi::DirectTextOp;
 use zydeco_stackir::SpsLowProgram;
 use zydeco_stackir::low::layout::CallLayout;
 use zydeco_stackir::low::representation::{RepresentationPolicy, RepresentationStrategy};
@@ -152,7 +153,9 @@ fn collect_externs(
         let Computation::ExternCall(call) = compu else { continue };
         match &call.function {
             | ExternalFunction::Host(role) => {
-                host_roles.insert(*role);
+                if DirectTextOp::from_host(*role).is_none() {
+                    host_roles.insert(*role);
+                }
             }
             | ExternalFunction::Foreign(import) => {
                 foreign_libs.insert(import.target.library.clone());
@@ -192,6 +195,28 @@ mod tests {
         SpsFragment, SpsLowProgram,
         low::{RepresentationStrategy, syntax::*},
     };
+
+    #[test]
+    fn only_text_operations_requiring_the_runtime_are_declared() {
+        use zydeco_abi::IntrinsicOp;
+
+        let mut arena = SpsLowArena::default();
+        for op in [
+            IntrinsicOp::StringByteLength,
+            IntrinsicOp::StringAsByteArray,
+            IntrinsicOp::ByteArrayLength,
+            IntrinsicOp::CharCodepoint,
+            IntrinsicOp::CharFromCodepoint,
+            IntrinsicOp::ByteArrayGet,
+            IntrinsicOp::ByteArrayToString,
+        ] {
+            let function = ExternalFunction::Host(op.into());
+            let stack = StackVar.build(&mut arena, None);
+            let _: CompuId = ExternCall { function, stack }.build(&mut arena, None);
+        }
+        let (roles, ..) = super::collect_externs(&arena);
+        assert_eq!(roles, [IntrinsicOp::ByteArrayToString.into()].into());
+    }
 
     #[test]
     fn peeled_parameters_and_live_captures_agree_at_local_jumps() {

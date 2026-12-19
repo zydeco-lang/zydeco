@@ -1204,6 +1204,31 @@ pub enum HostOp {
     Builtin(BuiltinValueRole),
 }
 
+/// Text operations with a direct implementation in both compiled targets.
+/// Keep the original role for the interpreter and for SPS argument protocols.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DirectTextOp {
+    Length,
+    AsByteArray,
+    Codepoint,
+    FromCodepoint,
+    GetByte,
+}
+
+impl DirectTextOp {
+    pub const fn from_host(role: HostOp) -> Option<Self> {
+        let HostOp::Intrinsic(op) = role else { return None };
+        Some(match op {
+            | IntrinsicOp::StringByteLength | IntrinsicOp::ByteArrayLength => Self::Length,
+            | IntrinsicOp::StringAsByteArray => Self::AsByteArray,
+            | IntrinsicOp::CharCodepoint => Self::Codepoint,
+            | IntrinsicOp::CharFromCodepoint => Self::FromCodepoint,
+            | IntrinsicOp::ByteArrayGet => Self::GetByte,
+            | _ => return None,
+        })
+    }
+}
+
 impl From<IntrinsicOp> for HostOp {
     fn from(op: IntrinsicOp) -> Self {
         Self::Intrinsic(op)

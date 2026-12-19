@@ -17,7 +17,8 @@ and [SPS Builtin lowering](../../../../lang/stackir/src/builtin.rs) materialize 
 while intrinsic primitive splices lower directly to `HostOp::Intrinsic`.
 Host calls retain `HostOp` (`Builtin(BuiltinValueRole)` or `Intrinsic(IntrinsicValueOp)`)
 through dynamic and Stack IR syntax.
-The role supplies arity and calling mode; emission derives the external symbol at the target ABI boundary.
+The role supplies arity and calling mode.
+Emission derives external symbols for operations that cross the target ABI.
 
 Canonical representation types have shared intrinsic identities;
 opening a provider's packed value introduces witnesses for its resource capabilities.
@@ -44,6 +45,17 @@ Successful validation passes that same word to the continuation.
 Each reference names the whole object so a moving collector can update either one.
 Only text operations may assume UTF-8.
 Sharing covers the payload, independent of any allocation for continuations or the library `Option`.
+
+Both emitters recognize [six direct text operations](../../../../lang/abi/src/builtin.rs) before importing symbols.
+`string/as_byte_array` and `char/codepoint` preserve the payload word.
+`string/byte_length` and `byte_array/length` read and tag the same length prefix.
+`byte_array/get` validates the full index against the length before loading a byte.
+`char/from_codepoint` checks the Unicode upper bound and excludes surrogates
+before passing the tagged scalar to the success continuation.
+Neither check truncates an `Int` to a 32-bit value.
+These paths retain their SPS argument and continuation protocols without a compiled host call.
+The interpreter uses the same intrinsic roles.
+`byte_array/to_string` still validates the entire span in the runtime.
 
 The [interpreter](../../../../lang/dynamics/src/builtin.rs) tests compare data pointers.
 The [Native](../../../../runtime/clif.rs)

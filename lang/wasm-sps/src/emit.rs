@@ -8,7 +8,7 @@ use crate::{
 };
 use thiserror::Error;
 use wasm_encoder::{BlockType, Instruction as WasmInstruction, MemArg, ValType};
-use zydeco_abi::HostCallMode;
+use zydeco_abi::{DirectTextOp, HostCallMode};
 use zydeco_machine::{closure::ClosureField, transfer::TransferField};
 use zydeco_stackir::SpsLowProgram;
 use zydeco_stackir::low::{
@@ -103,7 +103,7 @@ struct LocalPlan {
     scratch_word: u32,
     scratch_payload: u32,
     result: u32,
-    transfer_ptr: u32,
+    scratch_ptr: u32,
     scalar_base: u32,
     local_count: u32,
 }
@@ -147,8 +147,8 @@ impl LocalPlan {
             Self::take(&mut next, "SPS scalar local count")?;
         }
         let local_count = next - 1;
-        // One trailing i32 local follows the i64 locals to hold `*const HostTransfer<u64>`.
-        let transfer_ptr = next;
+        // A wasm32 address for a host transfer record or a byte array.
+        let scratch_ptr = next;
 
         Ok(Self {
             variables,
@@ -157,7 +157,7 @@ impl LocalPlan {
             scratch_word,
             scratch_payload,
             result,
-            transfer_ptr,
+            scratch_ptr,
             scalar_base,
             local_count,
         })
@@ -497,7 +497,7 @@ impl<'p> ModulePlan<'p> {
                 | sps::Computation::ExternCall(sps::ExternCall {
                     function: sps::ExternalFunction::Host(role),
                     ..
-                }) => Some(*role),
+                }) if DirectTextOp::from_host(*role).is_none() => Some(*role),
                 | _ => None,
             })
             .collect::<std::collections::BTreeSet<_>>();
@@ -1173,13 +1173,16 @@ impl<'a> CaseEncoder<'a> {
     }
 
     fn emit_extern(&mut self, role: HostOp, stack: StackId) -> Result<(), EmitError> {
-        let import = self.plan.host(role)?;
         self.emit_stack(stack)?;
         self.function.instruction(&WasmInstruction::LocalSet(0));
-        for _ in 0..import.role.arity() {
+        for _ in 0..role.arity() {
             self.function.instruction(&WasmInstruction::LocalGet(0));
             self.pop_frame();
         }
+        if let Some(op) = DirectTextOp::from_host(role) {
+            return self.emit_text(op);
+        }
+        let import = self.plan.host(role)?;
         WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION)
             .spare_box(import.role.spare_box());
         self.function.call(import.function);
@@ -1188,6 +1191,88 @@ impl<'a> CaseEncoder<'a> {
             | HostCallMode::Control => self.resume_control_call(),
         }
         Ok(())
+    }
+
+    /// Arguments are on the operand stack in host ABI order. Optional operations
+    /// select a closure directly, without materializing a host transfer record.
+    fn emit_text(&mut self, op: DirectTextOp) -> Result<(), EmitError> {
+        match op {
+            | DirectTextOp::Length => {
+                self.function.instruction(&WasmInstruction::I32WrapI64);
+                self.function.instruction(&WasmInstruction::I64Load(WORD_MEMORY));
+                WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION).tag_immediate();
+                self.resume_returning_call();
+            }
+            // The pointer and the tagged character respectively are already the result.
+            | DirectTextOp::AsByteArray | DirectTextOp::Codepoint => self.resume_returning_call(),
+            | DirectTextOp::FromCodepoint | DirectTextOp::GetByte => {
+                let some = self.locals.scratch_word;
+                let none = self.locals.scratch_payload;
+                self.function.instruction(&WasmInstruction::LocalSet(some));
+                self.function.instruction(&WasmInstruction::LocalSet(none));
+                if op == DirectTextOp::FromCodepoint {
+                    self.emit_checked_char()?;
+                } else {
+                    self.emit_checked_byte();
+                }
+                self.function.instruction(&WasmInstruction::LocalGet(0));
+                self.function.call(HostSections::PUSH_FUNCTION);
+                self.function.instruction(&WasmInstruction::LocalSet(0));
+                self.function.instruction(&WasmInstruction::LocalGet(some));
+                self.function.instruction(&WasmInstruction::Else);
+                self.function.instruction(&WasmInstruction::LocalGet(none));
+                self.function.instruction(&WasmInstruction::End);
+                self.resume_closure();
+            }
+        }
+        Ok(())
+    }
+
+    // Open the success arm with the original tagged scalar as its argument.
+    fn emit_checked_char(&mut self) -> Result<(), EmitError> {
+        let code = self.locals.result;
+        // Unsigned comparison on the full tagged word also rejects negative Int values.
+        self.function.instruction(&WasmInstruction::LocalTee(code));
+        self.function.instruction(&WasmInstruction::I64Const(
+            RuntimeWord::index(char::MAX as usize)? as i64,
+        ));
+        self.function.instruction(&WasmInstruction::I64LeU);
+        self.function.instruction(&WasmInstruction::LocalGet(code));
+        self.function.instruction(&WasmInstruction::I64Const(RuntimeWord::index(0xd800)? as i64));
+        self.function.instruction(&WasmInstruction::I64LtU);
+        self.function.instruction(&WasmInstruction::LocalGet(code));
+        self.function.instruction(&WasmInstruction::I64Const(RuntimeWord::index(0xe000)? as i64));
+        self.function.instruction(&WasmInstruction::I64GeU);
+        self.function.instruction(&WasmInstruction::I32Or);
+        self.function.instruction(&WasmInstruction::I32And);
+        self.function.instruction(&WasmInstruction::If(BlockType::Result(ValType::I64)));
+        self.function.instruction(&WasmInstruction::LocalGet(code));
+        Ok(())
+    }
+
+    // Open the success arm before narrowing the index or reading the payload.
+    fn emit_checked_byte(&mut self) {
+        let index = self.locals.result;
+        let array = self.locals.scratch_ptr;
+        self.function.instruction(&WasmInstruction::I64Const(1));
+        self.function.instruction(&WasmInstruction::I64ShrS);
+        self.function.instruction(&WasmInstruction::LocalSet(index));
+        self.function.instruction(&WasmInstruction::I32WrapI64);
+        self.function.instruction(&WasmInstruction::LocalTee(array));
+        self.function.instruction(&WasmInstruction::I64Load(WORD_MEMORY));
+        self.function.instruction(&WasmInstruction::LocalGet(index));
+        self.function.instruction(&WasmInstruction::I64GtU);
+        self.function.instruction(&WasmInstruction::If(BlockType::Result(ValType::I64)));
+        self.function.instruction(&WasmInstruction::LocalGet(array));
+        self.function.instruction(&WasmInstruction::LocalGet(index));
+        self.function.instruction(&WasmInstruction::I32WrapI64);
+        self.function.instruction(&WasmInstruction::I32Add);
+        self.function.instruction(&WasmInstruction::I64Load8U(MemArg {
+            offset: u64::from(crate::WORD_BYTES),
+            align: 0,
+            memory_index: 0,
+        }));
+        WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION).tag_immediate();
     }
 
     fn resume_returning_call(&mut self) {
@@ -1204,7 +1289,7 @@ impl<'a> CaseEncoder<'a> {
     }
 
     fn resume_control_call(&mut self) {
-        self.function.instruction(&WasmInstruction::LocalSet(self.locals.transfer_ptr));
+        self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_ptr));
 
         let arguments = TransferField::ARGUMENTS;
         self.load_transfer_word(TransferField::Arity);
@@ -1229,6 +1314,10 @@ impl<'a> CaseEncoder<'a> {
         }
 
         self.load_transfer_word(TransferField::Closure);
+        self.resume_closure();
+    }
+
+    fn resume_closure(&mut self) {
         self.function.instruction(&WasmInstruction::LocalSet(self.locals.scratch_word));
         self.load_closure_field(ClosureField::Environment);
         self.function.instruction(&WasmInstruction::LocalGet(0));
@@ -1316,7 +1405,7 @@ impl<'a> CaseEncoder<'a> {
 
     fn load_transfer_word(&mut self, field: TransferField) {
         let offset = field.offset() as u64;
-        self.function.instruction(&WasmInstruction::LocalGet(self.locals.transfer_ptr));
+        self.function.instruction(&WasmInstruction::LocalGet(self.locals.scratch_ptr));
         self.function.instruction(&WasmInstruction::I64Load(MemArg { offset, ..WORD_MEMORY }));
     }
 
@@ -1337,6 +1426,7 @@ impl<'a> CaseEncoder<'a> {
 mod tests {
     use super::*;
     use wasmparser::{Operator, Parser, Payload, Validator};
+    use zydeco_abi::IntrinsicOp;
     use zydeco_stackir::{SpsFragment, arena::Construct as _, low::SpsLowArena};
 
     struct Fixture {
@@ -1386,6 +1476,30 @@ mod tests {
                 .count()
         }
 
+        fn intrinsic(op: IntrinsicOp) -> WasmModule {
+            let mut arena = SpsLowArena::default();
+            let stack = sps::StackVar.build(&mut arena, None);
+            let function = sps::ExternalFunction::Host(HostOp::Intrinsic(op));
+            let root = sps::ExternCall { function, stack }.build(&mut arena, None);
+            let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+            let module = Emitter::new(&program).run().unwrap();
+            Validator::new().validate_all(module.as_bytes()).unwrap();
+            module
+        }
+
+        fn imports(module: &WasmModule) -> Vec<&str> {
+            Parser::new(0)
+                .parse_all(module.as_bytes())
+                .find_map(|payload| match payload.unwrap() {
+                    | Payload::ImportSection(imports) => Some(imports),
+                    | _ => None,
+                })
+                .unwrap()
+                .into_imports()
+                .map(|import| import.unwrap().name)
+                .collect()
+        }
+
         fn closed_let_chain(mut self, bindings: usize) -> SpsLowProgram {
             let mut body = self.hole();
             for _ in 0..bindings {
@@ -1394,6 +1508,99 @@ mod tests {
                 body = sps::LetValue { binder, bindee, tail: body }.build(&mut self.arena, None);
             }
             SpsLowProgram::try_new(self.arena, body, SpsFragment::BranchJoin).unwrap()
+        }
+    }
+
+    #[test]
+    fn direct_text_calls_preserve_stack_protocol_without_host_imports() {
+        use IntrinsicOp::*;
+        for (op, pops, pushes) in [
+            (StringByteLength, 2, 1),
+            (ByteArrayLength, 2, 1),
+            (StringAsByteArray, 2, 1),
+            (CharCodepoint, 2, 1),
+            (CharFromCodepoint, 3, 2),
+            (ByteArrayGet, 4, 2),
+        ] {
+            let module = Fixture::intrinsic(op);
+            let name = format!("zydeco_{}", op.host_name());
+            assert!(!Fixture::imports(&module).contains(&name.as_str()), "{name}");
+            assert_eq!(Fixture::calls(&module, 0, HostSections::POP_FUNCTION), pops);
+            assert_eq!(Fixture::calls(&module, 0, HostSections::PUSH_FUNCTION), pushes);
+            assert_eq!(Fixture::calls(&module, 0, HostSections::ALLOC_FUNCTION), 0);
+            assert!(
+                Fixture::case_ops(&module, 0)
+                    .any(|op| matches!(op, Operator::ReturnCallIndirect { .. }))
+            );
+        }
+        // UTF-8 validation still goes through its original host call.
+        let module = Fixture::intrinsic(ByteArrayToString);
+        assert!(Fixture::imports(&module).contains(&"zydeco_byte_array_to_string_branch"));
+        assert_eq!(Fixture::calls(&module, 0, FuncRef(HostSections::IMPORT_COUNT)), 1);
+    }
+
+    #[test]
+    fn direct_text_results_use_the_shared_length_header_and_tagged_words() {
+        use IntrinsicOp::*;
+        for op in [StringByteLength, ByteArrayLength, StringAsByteArray, CharCodepoint] {
+            let module = Fixture::intrinsic(op);
+            let length = matches!(op, StringByteLength | ByteArrayLength);
+            assert_eq!(
+                Fixture::case_ops(&module, 0)
+                    .any(|op| matches!(op, Operator::I64Load { memarg } if memarg.offset == 0)),
+                length
+            );
+            assert_eq!(
+                Fixture::case_ops(&module, 0).any(|op| matches!(op, Operator::I64Shl)),
+                length
+            );
+            assert_eq!(
+                Fixture::case_ops(&module, 0).any(|op| matches!(op, Operator::I64Or)),
+                length
+            );
+        }
+    }
+
+    #[test]
+    fn direct_text_branches_guard_payloads_before_dispatching_the_closure() {
+        for op in [IntrinsicOp::CharFromCodepoint, IntrinsicOp::ByteArrayGet] {
+            let module = Fixture::intrinsic(op);
+            let ops: Vec<_> = Fixture::case_ops(&module, 0).collect();
+            let guard = ops.iter().position(|op| matches!(op, Operator::If { .. })).unwrap();
+            let otherwise = ops.iter().position(|op| matches!(op, Operator::Else)).unwrap();
+            let condition = &ops[..guard];
+            let success = &ops[guard + 1..otherwise];
+            if op == IntrinsicOp::ByteArrayGet {
+                assert!(matches!(condition.last(), Some(Operator::I64GtU)));
+                assert!(
+                    success.iter().any(
+                        |op| matches!(op, Operator::I64Load8U { memarg } if memarg.offset == 8)
+                    )
+                );
+            } else {
+                let bounds: Vec<_> = condition
+                    .iter()
+                    .filter_map(|op| match op {
+                        | Operator::I64Const { value } if *value > 1 => {
+                            RuntimeWord::decode_signed(*value as u64)
+                        }
+                        | _ => None,
+                    })
+                    .collect();
+                assert_eq!(bounds, [0x10ffff, 0xd800, 0xe000]);
+                assert!(!condition.iter().any(|op| matches!(op, Operator::I32WrapI64)));
+            }
+            assert!(success.iter().any(|op| {
+                matches!(op, Operator::Call { function_index } if *function_index == HostSections::PUSH_FUNCTION.0)
+            }));
+            let fields: Vec<_> = ops[otherwise..]
+                .iter()
+                .filter_map(|op| match op {
+                    | Operator::I64Load { memarg } => Some(memarg.offset as usize),
+                    | _ => None,
+                })
+                .collect();
+            assert_eq!(fields, [ClosureField::Environment.offset(), ClosureField::Code.offset()]);
         }
     }
 
