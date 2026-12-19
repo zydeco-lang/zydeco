@@ -114,6 +114,53 @@ and returns the next accumulator through `Ret B`.
 An empty window returns `initial` without calling `combine`.
 See the [three-backend examples](../../../../../lib/tests/std/byte-slice.zy) for nested windows and traversal.
 
+## UTF-8 Text Views
+
+`string/as_str` exposes a complete `String` as an immutable `Str`.
+The [pure text package](../../../../../lib/std/text/package.zy) and `std` export the same sealed type and operations.
+The [implementation](../../../../../lib/std/text/str.zy) projects the shared UTF-8 storage
+into a [`ByteSlice`](#managed-byte-slices) and maintains the invariant that both ends are Unicode scalar boundaries.
+`str/as_byte_slice` exposes that exact byte window.
+An arbitrary byte slice cannot be used as a `Str`.
+Nested views share the original array, so a small token can keep the entire input alive.
+
+### Checked Byte Ranges
+
+All offsets are relative to the current view.
+`str/byte_length` counts bytes, `str/length` counts Unicode scalars, and `str/is_empty` tests for zero bytes.
+`str/is_char_boundary view index` accepts zero and the byte length.
+At an interior position the byte must be outside the continuation range `0x80..=0xBF`.
+Out-of-range offsets return false.
+A scalar boundary can fall inside a grapheme cluster.
+
+`str/get view lo hi` returns `Some` with the half-open interval `[lo, hi)`
+if both offsets are boundaries and `lo <= hi`.
+Both checks apply to empty intervals.
+`str/split_at view offset` returns `Some` with the prefix and suffix at a boundary.
+Invalid requests return `None` before computing any unchecked offsets.
+All these operations take constant time except `str/length`, which scans for leading bytes.
+
+For `aé中🙂` the boundaries are 0, 1, 3, 6 and 10. Selecting `[1, 6)` gives `é中`.
+Within that view `[2, 5)` gives `中`, while `[1, 1)` fails inside `é`.
+The second argument after the view in `str/get` is the exclusive end.
+`byte_slice/slice` takes a size in that position.
+
+### Scalar Traversal
+
+`str/uncons` returns `Some` with the first `Char` and the remaining `Str`, or `None` for an empty view.
+It reads one to four bytes and shares the suffix. The original view remains usable.
+`str/fold_left A view initial combine` calls `combine` with the accumulator and each `Char` in order.
+`str/fold_char_indices` also passes the leading byte offset between the accumulator and the character.
+For `é中` the offsets are 0 and 2.
+Both folds return the initial value unchanged for empty input.
+
+The folds advance a byte offset without constructing a suffix for each step.
+The decoder uses the leading byte to determine the width, then appends six bits per continuation byte.
+The invariant established at construction makes each load and scalar conversion valid.
+Traversal is linear in the byte length excluding callback work, with no copied text payload.
+The [three-backend tests](../../../../../lib/tests/std/str.zy) cover nested windows, width transitions,
+embedded NUL, combining marks and storage lifetime.
+
 ## Immutable Owners and Source Bytes
 
 [Bytes](../../../../../lib/std/text/bytes.zy) is a source abstraction with a private address and byte count.

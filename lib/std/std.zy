@@ -11,7 +11,7 @@ let (
 =
   @(import("numeric/package.zy"))
 in
-let (/char; /string) = @(import("text/package.zy")) in
+let (/Str; /char; /string; /str) = @(import("text/package.zy")) in
 let (/Additive; /Multiplicative; /PartialEquality; /PartialOrder; /Numeric) = @(import(
   "numeric/dictionary.zy"
 )) in
@@ -36,6 +36,7 @@ begin
     (= Buffer as Buffer)
     (= List as List)
     (= ByteSlice as ByteSlice)
+    (= Str as Str)
     (= Path as Path)
     (= IoErrorKind as IoErrorKind)
     (= IoError as IoError)
@@ -73,6 +74,7 @@ begin
     (
       = char,
       = string,
+      = str,
       = bytes
     ),
     (

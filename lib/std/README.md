@@ -180,7 +180,8 @@ numeric/codecs.zy          source byte codecs over scalar memory leaves
 
 text/bytes.zy              applicatively sealed immutable Bytes abstraction parameterized by MemoryBuiltin
 text/bytes-ops.zy          byte collection and option conveniences over MemoryBuiltin
-text/package.zy            concrete Char and String convenience operations
+text/package.zy            Char, String and Str operations
+text/str.zy                sealed UTF-8 views with checked byte ranges and scalar traversal
 
 memory/package.zy          manual-memory interface re-exporting sealed pointer, state, storage, and slice types
 memory/types.zy            applicatively sealed Ptr<L,S>, Uninit, Init, and Fields indexed by Addr
@@ -484,6 +485,14 @@ Its indexed operations use zero-based Unicode scalar positions:
 - `string/get` returns `Option Char`; negative and out-of-range positions return `none`.
 - `string/split_at` splits at a scalar boundary and returns `none` for an invalid position.
 - `string/to_chars` and `string/from_chars` convert between text and `List Char`.
+
+Use `string/as_str` from `std/text` or `std` to scan shared UTF-8 text.
+`str/get view lo hi` takes a start byte offset and an exclusive end offset.
+It returns `None` if either endpoint splits a scalar.
+`str/uncons` reads one scalar and returns the remaining view.
+`str/fold_char_indices` supplies each scalar and its relative byte offset.
+See the [view contract](../../docs/references/library/src/memory/views-and-buffers.md#utf-8-text-views)
+and [runnable examples](../tests/std/str.zy).
 
 A `Char` is one Unicode scalar value.
 `char/codepoint` returns its integer value, and `char/from_codepoint` rejects negative numbers,

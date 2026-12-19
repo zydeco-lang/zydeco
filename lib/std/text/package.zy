@@ -2,6 +2,7 @@
 let (/List; /bool; /option; /list) = @(import("../data/package.zy")) in
 let (/int) = @(import("../numeric/package.zy")) in
 let (/text) = @(import("../primitive/package.zy")) in
+let (/Str; /as_str; /str) = @(import("str.zy")) in
 let char = text/char in
 let string = text/string in
 begin
@@ -107,7 +108,9 @@ begin
         do rest <- ! tail;
         ! string/append head rest
     } in
-  (
+  pack (= Str as Str)
+  where
+    = str,
     #char = (
       #to_string = char/to_string,
       #codepoint = char/codepoint,
@@ -118,6 +121,7 @@ begin
       #length = string/length,
       #byte_length = string/byte_length,
       #as_byte_array = string/as_byte_array,
+      = as_str,
       #is_empty = str_is_empty,
       #append = string/append,
       #concat = str_concat,
@@ -131,5 +135,5 @@ begin
       #from_chars = str_from_chars,
       #parse_int = str_parse_int
     )
-  )
+  end
 end

@@ -1,0 +1,179 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/Str; /str; /string; /char; /byte_slice; /List; /int) = builtin |> (@(import(/std))) in
+let (/str = text_str; /string = text_string) = @(import(/std/text)) in
+let max : Int = 4611686018427387903 in
+let ! contents (view : Str) (expected : String) : Ret Unit =
+  do actual <- ! str/fold_left String view "" {
+    fn acc c =>
+      do piece <- ! char/to_string c;
+      ! string/append acc piece
+  };
+  @[partial]
+  do +True() <- ! string/eq actual expected;
+  ret ()
+in
+let ! empty (view : Str) : Ret Unit =
+  @[partial]
+  do +True() <- ! str/is_empty view;
+  @[partial]
+  do 0 <- ! str/byte_length view;
+  @[partial]
+  do 0 <- ! str/length view;
+  @[partial]
+  do +True() <- ! str/is_char_boundary view 0;
+  @[partial]
+  do +None() <- ! str/uncons view;
+  @[partial]
+  do 17 <- ! str/fold_left Int view 17 { fn _ _ => ret 0 };
+  @[partial]
+  do 23 <- ! str/fold_char_indices Int view 23 { fn _ _ _ => ret 0 };
+  ret ()
+in
+let ! boundary (view : Str) (at : Int) : Ret Unit =
+  @[partial]
+  do +True() <- ! str/is_char_boundary view at;
+  @[partial]
+  do +Some(point) <- ! str/get view at at;
+  do _ <- ! empty point;
+  @[partial]
+  do +Some(left, right) <- ! str/split_at view at;
+  do before <- ! str/byte_length left;
+  do after <- ! str/byte_length right;
+  do total <- ! str/byte_length view;
+  do remaining <- ! int/sub total at;
+  @[partial]
+  do +True() <- ! int/eq before at;
+  @[partial]
+  do +True() <- ! int/eq after remaining;
+  ret ()
+in
+let ! reject (view : Str) (at : Int) : Ret Unit =
+  @[partial]
+  do +False() <- ! str/is_char_boundary view at;
+  @[partial]
+  do +None() <- ! str/get view at at;
+  @[partial]
+  do +None() <- ! str/split_at view at;
+  ret ()
+in
+let ! consume (view : Str) (expected : Int) : Ret Str =
+  @[partial]
+  do +Some(c, rest) <- ! str/uncons view;
+  do code <- ! char/codepoint c;
+  @[partial]
+  do +True() <- ! int/eq code expected;
+  ret rest
+in
+-- Return only the nested view of a dynamically allocated string.
+let ! saved : Ret Str =
+  do text <- ! string/append "[xe" "\u{301}🙂y]";
+  do full <- ! string/as_str text;
+  @[partial]
+  do +Some(inner) <- ! str/get full 1 10;
+  @[partial]
+  do +Some(token) <- ! str/get inner 1 8;
+  ret token
+in
+-- Doubling 16 bytes fifteen times crosses the default native nursery size.
+let fix grow (value : String) (rounds : Int) : Ret Int =
+  match rounds
+  | 0 => ! string/byte_length value
+  | _ =>
+    do larger <- ! string/append value value;
+    do rest <- ! int/sub rounds 1;
+    ! grow larger rest
+  end
+in
+do blank <- ! string/as_str "";
+do _ <- ! empty blank;
+do _ <- ! boundary blank 0;
+do _ <- ! reject blank 1;
+
+-- Pass views between std/text and std in both directions.
+do source <- ! text_string/as_str "[aé中🙂]";
+@[partial]
+do +Some(view) <- ! str/get source 1 11;
+@[partial]
+do 10 <- ! text_str/byte_length view;
+@[partial]
+do 4 <- ! str/length view;
+@[partial]
+do +False() <- ! str/is_empty view;
+do _ <- ! boundary view 0;
+do _ <- ! boundary view 1;
+do _ <- ! reject view 2;
+do _ <- ! boundary view 3;
+do _ <- ! reject view 4;
+do _ <- ! reject view 5;
+do _ <- ! boundary view 6;
+do _ <- ! reject view 7;
+do _ <- ! reject view 8;
+do _ <- ! reject view 9;
+do _ <- ! boundary view 10;
+do _ <- ! reject view -1;
+do _ <- ! reject view 11;
+do _ <- ! reject view max;
+@[partial]
+do +None() <- ! str/get view -1 1;
+@[partial]
+do +None() <- ! str/get view 3 1;
+@[partial]
+do +None() <- ! str/get view 2 3;
+@[partial]
+do +None() <- ! str/get view 1 2;
+@[partial]
+do +None() <- ! str/get view 0 11;
+@[partial]
+do +None() <- ! str/get view 1 max;
+
+@[partial]
+do +Some(middle) <- ! text_str/get view 1 6;
+do _ <- ! contents middle "é中";
+@[partial]
+do +Some(left, right) <- ! str/split_at middle 2;
+do _ <- ! contents left "é";
+do _ <- ! contents right "中";
+do bytes <- ! str/as_byte_slice middle;
+@[partial]
+do 5 <- ! byte_slice/length bytes;
+@[partial]
+do +Some(195) <- ! byte_slice/get bytes 0;
+@[partial]
+do +Some(169) <- ! byte_slice/get bytes 1;
+@[partial]
+do +Some(173) <- ! byte_slice/get bytes 4;
+@[partial]
+do +None() <- ! byte_slice/get bytes 5;
+
+-- Prepending pairs records both traversal order and relative byte offsets.
+do reversed <- ! str/fold_char_indices (List (Int * Int)) view +Nil() {
+  fn acc offset c =>
+    do code <- ! char/codepoint c;
+    ret +Cons((offset, code), acc)
+};
+@[partial]
+let +Cons((6, 128578), +Cons((3, 20013), +Cons((1, 233), +Cons((0, 97), +Nil())))) = reversed in
+do tail <- ! consume view 97;
+do tail <- ! consume tail 233;
+do tail <- ! consume tail 20013;
+do tail <- ! consume tail 128578;
+do _ <- ! empty tail;
+
+-- Include an embedded NUL, width transitions and both sides of the surrogate gap.
+let edges = "\u{7f}\0\u{80}߿ࠀ\u{d7ff}\u{e000}\u{ffff}𐀀\u{10ffff}" in
+do limits <- ! string/as_str edges;
+@[partial]
+do 10 <- ! str/length limits;
+@[partial]
+do 26 <- ! str/byte_length limits;
+do _ <- ! contents limits edges;
+do token <- ! saved;
+@[partial]
+do 524288 <- ! grow "0123456789abcdef" 15;
+@[partial]
+do 3 <- ! str/length token;
+do _ <- ! contents token "e\u{301}🙂";
+! process/exit 0

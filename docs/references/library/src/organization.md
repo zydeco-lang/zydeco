@@ -14,7 +14,7 @@ The directories under `lib/std/` have these responsibilities:
 | `algebra/` | General-purpose algebraic dictionaries, currently `Monoid` |
 | `effect/` | Concrete effect interfaces, carriers, transformers, handlers, and relative-monad machinery |
 | `numeric/` | Concrete width modules and capability dictionaries, plus byte codecs (`codecs.zy`) |
-| `text/` | Concrete text utilities (`package.zy`, `bytes-ops.zy`) and the `Bytes` capability module (`bytes.zy`) |
+| `text/` | Text operations, sealed [`Str`](memory/views-and-buffers.md#utf-8-text-views) views and the `Bytes` capability module |
 | `system/`, `memory/` | Concrete runtime capabilities and capability-parameterized interfaces (`builtin/{memory,system}.zy`) |
 
 `Algebra M R` belongs to `effect/`: it describes an algebra for a particular relative monad,

@@ -13,7 +13,7 @@ as current behavior.
 
 | Proposal | Remaining work | Implemented starting point |
 | --- | --- | --- |
-| [UTF-8 text](utf8-text.md) | Primitive boundary, source-defined slices and checked publication through memory | [Text primitives](../references/language/src/primitives-and-capabilities.md#text-and-raw-scalar-storage) and [immutable bytes](../references/library/src/memory/views-and-buffers.md#immutable-owners-and-source-bytes) |
+| [UTF-8 text](utf8-text.md) | Source algorithms for whole strings and checked publication through memory | [Text primitives](../references/language/src/primitives-and-capabilities.md#text-and-raw-scalar-storage) and [read-only views](../references/library/src/memory/views-and-buffers.md#utf-8-text-views) |
 | [Constructor-aware normalization](constructor-normalization.md) | Producer splitting for non-variable payloads and unobserved-payload dispatch elision | [Local reductions](../references/compiler/src/sps/normalization-and-demand.md#local-reductions) and [sharing](../references/compiler/src/sps/normalization-and-demand.md#sharing-and-discardability) |
 | [Join-point optimization](join-point-optimization.md) | General stack abstraction, selective non-stream procedure expansion, and mutually recursive join groups | [Continuation contification and Case-of-Join](../references/compiler/src/sps/normalization-and-demand.md#continuation-contification-and-case-of-join) and the short-circuit fixtures |
 | [Procedure environment sharing](procedure-environments.md) | Proven same-activation native entries without repeated capture transport | [Procedure labels](../references/compiler/src/closure-conversion.md#correspondence-with-sps_l) and [native preparation](../references/compiler/src/native-emission.md) |

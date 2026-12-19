@@ -3,8 +3,9 @@
 A scanner needs to advance through text.
 A parser also needs to save a position and return part of the input.
 Neither needs to choose an allocator or decide what happens on the first write.
-This proposal keeps immutable `String` storage, uses shared byte access,
-and puts a single read-only slice type `Str` in Zydeco source.
+The [read-only text view](../references/library/src/memory/views-and-buffers.md#utf-8-text-views)
+already supports both tasks.
+This proposal builds on it to move whole-string algorithms into Zydeco source.
 Construction and copy-on-write belong to separate libraries.
 
 This is a design draft. The
@@ -99,7 +100,7 @@ Keep the managed or static object intact.
 The [native collector](../references/compiler/src/native-runtime.md#safepoint-roots-and-control-stack)
 relocates managed objects through payload bases.
 An interior address cannot serve as the root for a substring.
-A text view keeps the original `String` as an ordinary traced value and holds two integer offsets.
+A text view keeps the underlying byte array as an ordinary traced value through its byte slice.
 For numeric decoding, [the numeric library](../../lib/std/numeric/package.zy) supplies exact widening
 through `uint8/to_int`.
 
@@ -112,97 +113,14 @@ In Zydeco a byte iterator can use the checked load directly.
 Keep `bytes/from_string` as an explicit export and `bytes/to_string` as a checked UTF-8 import.
 Arbitrary bytes enter the text domain only after validation.
 
-## One slice supports scanning and parsing
+## Scanning and parsing
 
-Seal `Str` in [the pure text library](../../lib/std/text/package.zy)
-with private fields `(source : String, start : Int, end : Int)`.
-Both offsets are absolute UTF-8 boundaries in `source`, with `0 <= start <= end <= byte_length(source)`.
-A nested slice refers directly to the original source.
-The fields describe logical state.
-Their physical packing remains a compiler choice.
-
-The following signatures describe the public operations, omitting outer thunks and `Ret` for value results.
-All positions on `Str` are byte offsets relative to the receiving slice.
-
-```text
-string/as_str         : String -> Str
-str/byte_length       : Str -> Int
-str/is_empty          : Str -> Bool
-str/is_char_boundary  : Str -> Int -> Bool
-str/get               : Str -> Int -> Int -> Option Str
-str/split_at          : Str -> Int -> Option (Str * Str)
-str/uncons            : Str -> Option (Char * Str)
-str/to_string         : Str -> String
-```
-
-`as_str` covers the complete string. `byte_length` subtracts the endpoints and `is_empty` compares them.
-Following Rust’s [checked range access](https://doc.rust-lang.org/std/primitive.str.html#method.get),
-`get v lo hi` selects bytes from `lo` inclusive to `hi` exclusive.
-
-Check `0 <= lo <= hi <= end - start` before addition, since `Int` arithmetic wraps.
-Zero and the length are boundaries. At an interior offset the byte must lie outside `0x80..=0xBF`.
-Check both endpoints even for an empty interval.
-`split_at` applies the same rule to a single cut.
-
-Neither operation copies payload bytes. A small result can keep a large source alive.
-`to_string` materializes a proper subrange into an independent string so callers can release the source.
-The full range may reuse its source and an empty range may return the empty literal.
-
-For `v = as_str "éλ🙂"`, the byte length is 8 and the boundaries are 0, 2, 4 and 8.
-
-| Expression | Expected result |
-| --- | --- |
-| `get v 2 8` | A view of `"λ🙂"` |
-| `get` on that view with `0 2` | A view of `"λ"` |
-| `get v 8 8` | An empty view |
-| `get v 1 1`, `get v 2 6` | Failure, an endpoint lies inside a scalar |
-| `get v (-1) 2`, `get v 4 2`, `get v 0 9` | Failure, invalid bounds |
-| `uncons v` | `Some ('é', view of "λ🙂")` |
-| `uncons` on the empty view | `None` |
-
-## Iteration in source
-
-Rust’s [`Chars::as_str`](https://doc.rust-lang.org/std/str/struct.Chars.html#method.as_str) exposes the remaining slice.
-Use that slice itself as the immutable traversal state.
+The [read-only `Str` interface](../references/library/src/memory/views-and-buffers.md#utf-8-text-views)
+provides checked subranges, `uncons` and scalar folds in source.
 A parser can save a `Str`, try a branch and reuse the original value on failure.
-A token spanning two positions can be cut from the saved input using the number of bytes consumed on that branch.
-A separate cursor type would duplicate this state.
-
-Implement one private step in Zydeco. For an empty range take the end branch.
-Otherwise read the leading octet at `start`.
-With valid UTF-8 and checked endpoints the following cases are exhaustive.
-
-| Leading byte `b` | Width | Initial code point bits |
-| --- | ---: | --- |
-| `00..=7F` | 1 | `b` |
-| `C2..=DF` | 2 | `b mod 32` |
-| `E0..=EF` | 3 | `b mod 16` |
-| `F0..=F4` | 4 | `b mod 8` |
-
-For each remaining octet `x`, compute `cp = cp * 64 + (x mod 64)` and use `char/from_codepoint`.
-The success continuation receives the character and the next byte position.
-A failed load or conversion inside a nonempty validated range indicates an invariant violation.
-Only `start == end` denotes exhaustion.
-This decoder assumes validated input and cannot validate an arbitrary `Bytes` buffer.
-
-Derive `uncons` by packaging the suffix. For a complete scan, use the private step directly
-in a tail loop with `source`, the current offset, `end` and an accumulator.
-Follow the existing [`list/fold_left`](../../lib/std/data/package.zy) argument order.
-
-```text
-str/fold_left : Thk (forall (A : VType) . Str -> A -> Thk (A -> Char -> Ret A) -> Ret A)
-str/fold_char_indices : Thk (forall (A : VType) .
-  Str -> A -> Thk (A -> Int -> Char -> Ret A) -> Ret A)
-```
-
-The indexed variant reports each leading byte position relative to the initial view.
-On `"éλ🙂"` it reports `(0, é), (2, λ), (4, 🙂)`.
-A count alone needs only a byte loop that skips continuation bytes.
-For scalar lookup, advance until the requested ordinal or the end.
-There is no constant-time scalar subscript.
+A token spanning two positions can be cut from the saved input using the number of bytes consumed.
 A scanner can accumulate count and checksum together without a length pass.
-A parser can stop early with `uncons`.
-Neither needs a `List Char`.
+The remaining work is to migrate consumers and measure their costs.
 
 ## Constructing and materializing text
 
@@ -275,9 +193,8 @@ Delegate `string/parse_int` to a numeric function over the primitive byte reader
 so the numeric module needs no dependency on the text library.
 Put materializing operations in a source module parameterized by the narrow `MemoryBuiltin`
 and instantiate it beside the byte library in [standard library assembly](../../lib/std/std.zy).
-The `str/to_string` signature above describes the assembled interface.
-Pass a view to the constructor through a read-only range eliminator supplied by the sealing module.
-It can expose the original `String` and validated offsets without exposing a way to forge a `Str`.
+A proposed `str/to_string : Thk (Str -> Ret String)` would materialize an independent string for a proper subrange.
+Use `str/as_byte_slice` to supply only the visible bytes to the constructor.
 `Str` itself stays independent of the allocator. A provider-free consumer such
 as the [search test helper](../../lib/tests/effects/nondet-test-basis.zy) can take an `append` function
 from its caller without acquiring raw memory access.
@@ -383,10 +300,10 @@ This policy adds no flag, reference count or write check to `String`.
 ## Implementation and evaluation
 
 1. Use the checked byte load and add checked narrowing for encoding.
-   Implement `Str`, iteration and the four read-only source algorithms.
+   Reuse `Str` traversal for the read-only whole-string algorithms.
    Preserve the scalar meaning of `string/length`, `string/get` and `string/split_at`.
    In particular `string/get s 1` yields the second scalar while `str/get v 1 2` requests a byte range.
-   Implement both emptiness checks using byte lengths.
+   Use the byte length for `string/is_empty` as `str/is_empty` already does.
 2. Exercise temporary construction through the existing memory capability before replacing direct producers.
    Test exact capacity, empty output, rejected allocation, overflow before allocation,
    cleanup on error and snapshots with unused capacity.

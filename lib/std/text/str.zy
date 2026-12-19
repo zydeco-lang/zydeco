@@ -1,0 +1,171 @@
+let (/ByteSlice; /byte_slice; /bool) = @(import("../data/package.zy")) in
+let (/uint8) = @(import("../numeric/package.zy")) in
+let (/numeric; /text) = @(import("../primitive/package.zy")) in
+let int = numeric/int in
+let StrSig =
+  exists (= Str : VType) .
+      (#as_str :: Thk (String -> Ret Str))
+    * (
+        #str :: (
+            (#as_byte_slice :: Thk (Str -> Ret ByteSlice))
+          * (#byte_length :: Thk (Str -> Ret Int))
+          * (#length :: Thk (Str -> Ret Int))
+          * (#is_empty :: Thk (Str -> Ret Bool))
+          * (#is_char_boundary :: Thk (Str -> Int -> Ret Bool))
+          * (#get :: Thk (Str -> Int -> Int -> Ret (Option Str)))
+          * (#split_at :: Thk (Str -> Int -> Ret (Option (Str * Str))))
+          * (#uncons :: Thk (Str -> Ret (Option (Char * Str))))
+          * (#fold_left :: Thk (forall (A : VType) . Str -> A -> Thk (A -> Char -> Ret A) -> Ret A))
+          * (
+              #fold_char_indices :: Thk (
+                forall (A : VType) . Str -> A -> Thk (A -> Int -> Char -> Ret A) -> Ret A
+              )
+            )
+        )
+      )
+in
+-- Only a complete String or a subrange with two scalar boundaries can enter the seal.
+let Str = ByteSlice in
+let ! as_str (source : String) : Ret Str =
+  do array <- ! text/string/as_byte_array source;
+  ! byte_slice/from_byte_array array
+in
+let ! as_byte_slice (view : Str) : Ret ByteSlice = ret view in
+let byte_length = byte_slice/length in
+let ! is_empty (view : Str) : Ret Bool =
+  do size <- ! byte_length view;
+  ! int/eq (Ret Bool) size 0 { ret bool/true } { ret bool/false }
+in
+-- Valid UTF-8 has a leading byte exactly outside the continuation range 128..191.
+let ! leading (byte : UInt8) : Ret Bool =
+  ! numeric/uint8/lt (Ret Bool) byte 128 { ret bool/true } {
+    ! numeric/uint8/gt (Ret Bool) byte 191 { ret bool/true } { ret bool/false }
+  }
+in
+let ! length (view : Str) : Ret Int =
+  ! byte_slice/fold_left Int view 0 {
+    fn count byte =>
+      do first <- ! leading byte;
+      ! bool/if (Ret Int) first { ! int/add count 1 } { ret count }
+  }
+in
+let ! is_char_boundary (view : Str) (index : Int) : Ret Bool =
+  do size <- ! byte_length view;
+  ! int/eq (Ret Bool) index size { ret bool/true } {
+    do item <- ! byte_slice/get view index;
+    match item
+    | +None(_) => ret bool/false
+    | +Some(byte) => ! leading byte
+    end
+  }
+in
+-- Callers establish 0 <= lo <= hi <= byte_length and both scalar boundaries.
+let ! range (view : Str) (lo : Int) (hi : Int) : Ret Str =
+  do size <- ! int/sub hi lo;
+  @[partial]
+  do +Some(result) <- ! byte_slice/slice view lo size;
+  ret result
+in
+let ! get (view : Str) (lo : Int) (hi : Int) : Ret (Option Str) =
+  let R = Ret (Option Str) in
+  let invalid : Thk R = { ret +None() } in
+  ! int/gt R lo hi invalid {
+    do start <- ! is_char_boundary view lo;
+    ! bool/if R start {
+      do stop <- ! is_char_boundary view hi;
+      ! bool/if R stop {
+        do result <- ! range view lo hi;
+        ret +Some(result)
+      } invalid
+    } invalid
+  }
+in
+let ! split_at (view : Str) (index : Int) : Ret (Option (Str * Str)) =
+  do valid <- ! is_char_boundary view index;
+  ! bool/if (Ret (Option (Str * Str))) valid {
+    do size <- ! byte_length view;
+    do left <- ! range view 0 index;
+    do right <- ! range view index size;
+    ret +Some(left, right)
+  } { ret +None() }
+in
+-- A nonempty Str starts with a complete scalar. Failed reads or invalid code points
+-- here would violate the seal, so they must not be treated as ordinary exhaustion.
+let ! read (view : Str) (index : Int) : Ret Int =
+  @[partial]
+  do +Some(byte) <- ! byte_slice/get view index;
+  ! uint8/to_int byte
+in
+let ! step (R : CType) (view : Str) (index : Int) (next : Thk (Char -> Int -> R)) : R =
+  let fix decode (position : Int) (remaining : Int) (code : Int) : R =
+    ! int/eq R remaining 0 {
+      @[partial]
+      do +Some(ch) <- ! text/char/from_codepoint (Ret (Option Char)) code
+        { ret +None() } { fn ch => ret +Some(ch) };
+      ! next ch position
+    } {
+      do byte <- ! read view position;
+      do bits <- ! int/sub byte 128;
+      do upper <- ! int/mul code 64;
+      do scalar <- ! int/add upper bits;
+      do rest <- ! int/sub remaining 1;
+      do successor <- ! int/add position 1;
+      ! decode successor rest scalar
+    }
+  in
+  do first <- ! read view index;
+  do position <- ! int/add index 1;
+  ! int/lt R first 128 { ! decode position 0 first } {
+    ! int/lt R first 224 {
+      do code <- ! int/sub first 192;
+      ! decode position 1 code
+    } {
+      ! int/lt R first 240 {
+        do code <- ! int/sub first 224;
+        ! decode position 2 code
+      } {
+        do code <- ! int/sub first 240;
+        ! decode position 3 code
+      }
+    }
+  }
+in
+let ! uncons (view : Str) : Ret (Option (Char * Str)) =
+  let R = Ret (Option (Char * Str)) in
+  do size <- ! byte_length view;
+  ! int/eq R size 0 { ret +None() } {
+    ! step R view 0 {
+      fn ch position =>
+        do suffix <- ! range view position size;
+        ret +Some(ch, suffix)
+    }
+  }
+in
+let ! fold_char_indices (A : VType) (view : Str) (initial : A)
+  (combine : Thk (A -> Int -> Char -> Ret A))
+: Ret A =
+    do size <- ! byte_length view;
+    let fix loop (index : Int) (acc : A) : Ret A =
+      ! int/eq (Ret A) index size { ret acc } {
+        ! step (Ret A) view index {
+          fn ch position =>
+            do updated <- ! combine acc index ch;
+            ! loop position updated
+        }
+      }
+    in
+    ! loop 0 initial
+in
+let ! fold_left (A : VType) (view : Str) (initial : A)
+  (combine : Thk (A -> Char -> Ret A))
+: Ret A =
+    ! fold_char_indices A view initial { fn acc _ ch => ! combine acc ch }
+in
+seal (
+  = Str,
+  = as_str,
+  #str = (
+    = as_byte_slice, = byte_length, = length, = is_empty, = is_char_boundary,
+    = get, = split_at, = uncons, = fold_left, = fold_char_indices
+  )
+) : StrSig
