@@ -1,0 +1,101 @@
+let (/numeric; /text) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+begin
+  param val compressed : Int that
+  param val (/OS; /Addr; /process; /args; /memory; /scalar; builtin) : @(import(
+    "../../../../lib/std/builtin.zy"
+  )) that
+  let (/report) = builtin |> (@(import("../../../support/three.zy"))) in
+  let fail = { fn (_ : Int) => ! process/exit 41 } in
+  let ! slot (base : Addr) (index : Int) : Ret Addr =
+    do offset <- ! int/mul index 8;
+    ! memory/offset base offset
+  in
+  let fix initialize (base : Addr) (n : Int) (i : Int) : Ret Unit =
+    ! int/eq (Ret Unit) i n { ret () } {
+      do at <- ! slot base i;
+      do next <- ! int/add i 1;
+      ! scalar/int/store_le (Ret Unit) at i { ! initialize base n next }
+    }
+  in
+  -- Count the second pass too. All parent indices stay inside the initialized array.
+  let fix shorten (base : Addr) (i : Int) (root : Int) (reads : Int) : Ret (Int * Int) =
+    ! int/eq (Ret (Int * Int)) i root { ret (root, reads) } {
+      do at <- ! slot base i;
+      ! scalar/int/load_le (Ret (Int * Int)) at {
+        fn parent =>
+          do count <- ! int/add reads 1;
+          ! scalar/int/store_le (Ret (Int * Int)) at root { ! shorten base parent root count }
+      }
+    }
+  in
+  let fix find_root (base : Addr) (start : Int) (i : Int) (reads : Int) : Ret (Int * Int) =
+    do at <- ! slot base i;
+    ! scalar/int/load_le (Ret (Int * Int)) at {
+      fn parent =>
+        do count <- ! int/add reads 1;
+        ! int/eq (Ret (Int * Int)) i parent {
+          ! int/eq (Ret (Int * Int)) compressed 1 { ! shorten base start i count } {
+            ret (i, count)
+          }
+        } { ! find_root base start parent count }
+    }
+  in
+  -- Merge the component containing zero into the next singleton. The two roots are
+  -- known by construction, so setup preserves the chain for both query policies.
+  let fix link_roots (base : Addr) (limit : Int) (root : Int) : Ret Unit =
+    ! int/eq (Ret Unit) root limit { ret () } {
+      do at <- ! slot base root;
+      do next <- ! int/add root 1;
+      ! scalar/int/store_le (Ret Unit) at next { ! link_roots base limit next }
+    }
+  in
+  {
+    fn (n : Int) (percent : Int) (rounds : Int) =>
+      ! int/gt OS n 1000000 { ! process/exit 2 } {
+        ! int/gt OS percent 100 { ! process/exit 2 } {
+          ! int/eq OS n 0 { ! report 0 0 0 } {
+            do last <- ! int/sub n 1;
+            do scaled <- ! int/mul last percent;
+            do links <- ! int/div scaled 100;
+            do size <- ! int/mul n 8;
+            ! memory/allocate OS size 8 fail {
+              fn base =>
+                do _ <- ! initialize base n 0;
+                do _ <- ! link_roots base links 0;
+                let fix loop (left : Int) (i : Int) (hits : Int) (hash : Int) (reads : Int) : OS =
+                  ! int/eq OS left 0 {
+                    ! memory/free OS base size 8 fail {
+                      ! args/at OS 3 { ! report links hits hash } {
+                        fn flag =>
+                          ! text/string/eq OS flag "--reads" { ! report links hits reads } {
+                            ! process/exit 2
+                          }
+                      }
+                    }
+                  } {
+                    ! int/eq OS i n {
+                      do remaining <- ! int/sub left 1;
+                      ! loop remaining 0 hits hash reads
+                    } {
+                      do a <- ! find_root base 0 0 reads;
+                      let (first, count) = a in
+                      do b <- ! find_root base i i count;
+                      let (other, total) = b in
+                      do same <- ! int/eq (Ret Int) first other { ret 1 } { ret 0 };
+                      do found <- ! int/add hits same;
+                      do p <- ! int/mul hash 257;
+                      do s <- ! int/add p same;
+                      do digest <- ! int/mod s 1000000007;
+                      do next <- ! int/add i 1;
+                      ! loop left next found digest total
+                    }
+                  }
+                in
+                ! loop rounds 0 0 0 0
+            }
+          }
+        }
+      }
+  }
+end

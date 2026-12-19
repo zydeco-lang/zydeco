@@ -1,0 +1,5 @@
+param (/OS; /Addr; /memory; /scalar; builtin) : @(import("../../../../lib/std/builtin.zy")) in
+let (/run; /report) = builtin |> (@(import("../../../support/three.zy"))) in
+let factory = 1 |> (@(import("forest.zy"))) in
+let work = builtin |> factory in
+! run work

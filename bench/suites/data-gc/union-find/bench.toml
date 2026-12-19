@@ -1,0 +1,36 @@
+[workload]
+id = "data-gc/union-find"
+tier = "data-gc"
+summary = "Connectivity of a chain and isolated nodes with and without two-pass path compression"
+numeric_contract = "tagged-int63"
+
+[scales.smoke]
+args = ["24", "50", "2"]
+expected_stdout = "11\n24\n790422030\n"
+
+[scales.standard]
+args = ["512", "75", "4"]
+expected_stdout = "383\n1536\n946248719\n"
+
+[scales.large]
+args = ["2048", "90", "6"]
+expected_stdout = "1842\n11058\n423282007\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "zydeco-compressed"
+language = "zydeco"
+source = "compressed.zy"
+role = "variant"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "The Rust reference propagates plain component labels and does not traverse parent links."

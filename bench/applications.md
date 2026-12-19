@@ -58,3 +58,16 @@ Rust validates a contiguous byte vector independently.
 Zydeco decodes retained slices or copies each window with `bytes/aligned` first.
 On a valid input the latter copies exactly the input length in payload bytes.
 Managed allocation telemetry excludes the retained payload.
+
+## Union and find
+
+[data-gc/union-find](suites/data-gc/union-find/bench.toml) takes element count (at most 1,000,000),
+percentage of adjacent links (0 to 100) and query rounds.
+Join the first `floor((n - 1) * percent / 100)` adjacent pairs in order, attaching the earlier root to its successor.
+Each round tests connectivity from zero to every element.
+Return link count, total hits and the checksum of the answer sequence.
+The plain-label Rust reference checks the partition.
+Append `--reads` to either Zydeco executable’s arguments to replace the checksum with parent reads,
+including the second pass of path compression.
+This chain deliberately favors compression on repeated queries.
+Trees balanced by rank would give a different comparison.
