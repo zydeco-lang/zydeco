@@ -868,8 +868,13 @@ impl<'a> CaseEncoder<'a> {
                         if tag.is_some() {
                             self.function.call(HostSections::PUSH_FUNCTION);
                         }
-                        self.emit_value(target)?;
-                        self.emit_indirect_tail_call();
+                        if let Some(label) = self.plan.layout.direct_return(argument) {
+                            self.function
+                                .return_call(self.plan.case_function(self.plan.label(label)?));
+                        } else {
+                            self.emit_value(target)?;
+                            self.emit_indirect_tail_call();
+                        }
                         break;
                     }
                     | Computation::ProductMatch(sps::SProductMatch { scrut, binder, body }) => {
@@ -1891,8 +1896,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn callback_constructor_return_uses_two_stack_words() {
+    #[derive(Clone, Copy, Debug)]
+    enum Receiver {
+        Literal,
+        Wrapper { recursive: bool },
+        Ambient,
+    }
+
+    fn callback_program(receiver: Receiver) -> (SpsLowProgram, DefId, VPatId) {
         use sps::*;
         let mut arena = SpsLowArena::default();
         let ctors =
@@ -1951,14 +1962,74 @@ mod tests {
         let code = Block { label, entry, body }.build(&mut arena, None);
         let saved: ValueId = Literal::Integer(IntegerLiteral::Int(9)).build(&mut arena, None);
         let residual = Cons(saved, StackVar.build(&mut arena, None)).build(&mut arena, None);
-        let mut stack = ContinuationPackage { code, residual }.build(&mut arena, None);
+        let package = ContinuationPackage { code, residual }.build(&mut arena, None);
+        let opened = arena.admin.fresh_def();
+        let mut stack = match receiver {
+            | Receiver::Literal => package,
+            | Receiver::Wrapper { .. } => StackVar.build(&mut arena, None),
+            | Receiver::Ambient => {
+                let code = opened.build(&mut arena, None);
+                let residual = StackVar.build(&mut arena, None);
+                ContinuationPackage { code, residual }.build(&mut arena, None)
+            }
+        };
         let scalar = Literal::Integer(IntegerLiteral::Int(65)).build(&mut arena, None);
         for arg in [some, none, scalar] {
             stack = Cons(arg, stack).build(&mut arena, None);
         }
         let function = ExternalFunction::Host(HostOp::Intrinsic(IntrinsicOp::CharFromCodepoint));
-        let root = ExternCall { function, stack }.build(&mut arena, None);
+        let call = ExternCall { function, stack }.build(&mut arena, None);
+        let root = match receiver {
+            | Receiver::Literal => call,
+            | Receiver::Wrapper { recursive } => {
+                let label = arena.admin.fresh_def();
+                let tail = JumpLabel { label, stack: package }.build(&mut arena, None);
+                LetLabel { label, kind: LabelKind::Closed, recursive, body: call, tail }
+                    .build(&mut arena, None)
+            }
+            | Receiver::Ambient => {
+                OpenContinuation { package, code: opened.build(&mut arena, None), body: call }
+                    .build(&mut arena, None)
+            }
+        };
         let program = SpsLowProgram::try_new(arena, root, SpsFragment::Duplicating).unwrap();
+        (program, label, result)
+    }
+
+    #[test]
+    fn only_a_nonrecursive_wrapper_with_a_visible_receiver_can_return_directly() {
+        for (receiver, direct) in [
+            (Receiver::Wrapper { recursive: false }, true),
+            (Receiver::Wrapper { recursive: true }, false),
+            (Receiver::Ambient, false),
+        ] {
+            let (program, label, result) = callback_program(receiver);
+            let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+            let module = plan.encode().unwrap();
+            Validator::new().validate_all(module.as_bytes()).unwrap();
+            assert_eq!(plan.layout.constructor_entry(result), direct, "{receiver:?}");
+            assert_callback_transfers(
+                &module,
+                plan.case_function(plan.label(label).unwrap()),
+                direct,
+            );
+        }
+    }
+
+    fn assert_callback_transfers(module: &WasmModule, receiver: FuncRef, direct: bool) {
+        for case in [1, 2] {
+            let ops = || Fixture::case_ops(module, case);
+            assert_eq!(
+                ops().any(|op| matches!(op, Operator::ReturnCall { function_index } if function_index == receiver.0)),
+                direct
+            );
+            assert_eq!(ops().any(|op| matches!(op, Operator::ReturnCallIndirect { .. })), !direct);
+        }
+    }
+
+    #[test]
+    fn callback_constructor_return_uses_two_stack_words() {
+        let (program, label, result) = callback_program(Receiver::Literal);
         for &strategy in RepresentationStrategy::ALL {
             let plan = ModulePlan::new(&program, strategy).unwrap();
             let module = plan.encode().unwrap();
@@ -1966,6 +2037,11 @@ mod tests {
             let split =
                 matches!(strategy, RepresentationStrategy::Local | RepresentationStrategy::Shared);
             assert_eq!(plan.layout.constructor_entry(result), split);
+            assert_callback_transfers(
+                &module,
+                plan.case_function(plan.label(label).unwrap()),
+                split,
+            );
             for case in [1, 2] {
                 assert_eq!(
                     Fixture::calls(&module, case, HostSections::PUSH_FUNCTION),

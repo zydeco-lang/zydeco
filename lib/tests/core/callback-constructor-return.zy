@@ -16,7 +16,7 @@ begin
   that
 
   ! with_trace {
-    fn mark read _ =>
+    fn mark read reset =>
       -- The success arms come first, opposite to the callback order.
       let ! decode (wide : Int64) : Ret Int =
         do narrowed <- ! numeric/int64/to_int (Ret Narrowed) wide { ret +Overflow() } {
@@ -71,6 +71,73 @@ begin
         | +Invalid() => ! mark 9
         end
       in
+
+      -- Both calls share the producer, but their continuations capture different values.
+      let ! narrow (wide : Int64) : Ret Narrowed =
+        ! numeric/int64/to_int (Ret Narrowed) wide { ret +Overflow() } { fn n => ret +Fits(n) }
+      in
+      let ! twice (offset : Int) : Ret Int =
+        do first <- ! narrow 42;
+        do shifted <-
+          match first
+          | +Fits(n) =>
+            do _ <- ! mark 4;
+            ! numeric/int/sub n offset
+          | +Overflow() => ret 0
+          end;
+        do second <- ! narrow 4611686018427387904;
+        match second
+        | +Overflow() =>
+          do _ <- ! mark 5;
+          ! numeric/int/sub shifted offset
+        | +Fits(n) => ret n
+        end
+      in
+
+      -- The base case and the outermost call return to different matches.
+      let fix unwind (depth : Int) : Ret Narrowed =
+        match depth
+        | 0 => ret +Overflow()
+        | _ =>
+          do next <- ! numeric/int/sub depth 1;
+          do inner <- ! unwind next;
+          match inner
+          | +Overflow() =>
+            do _ <- ! mark depth;
+            ret +Fits(depth)
+          | +Fits(n) =>
+            do _ <- ! mark depth;
+            do value <- ! numeric/int/sub n depth;
+            ret +Fits(value)
+          end
+        end
+      in
+
+      -- Keep selection separate so the calls stay indirect after normalization.
+      let ! choose (value : Int) : Ret (Thk (Ret Narrowed)) =
+        ! numeric/int/eq (Ret (Thk (Ret Narrowed))) value 0 {
+          ret {
+            do _ <- ! mark 8;
+            ret +Overflow()
+          }
+        } {
+          ret {
+            do _ <- ! mark 6;
+            ret +Fits(value)
+          }
+        }
+      in
+      let ! invoke (target : Thk (Ret Narrowed)) (bias : Int) : Ret Int =
+        do result <- ! target;
+        match result
+        | +Fits(n) =>
+          do _ <- ! mark 7;
+          ! numeric/int/add n bias
+        | +Overflow() =>
+          do _ <- ! mark 9;
+          ! numeric/int/sub 0 bias
+        end
+      in
       do zero <- ! decode 0;
       do smile <- ! decode 128578;
       do surrogate <- ! decode 55296;
@@ -83,7 +150,24 @@ begin
       do kept <- ! saved;
       do trace <- ! read;
       match (zero, smile, surrogate, overflow, kept, failed, trace)
-      | (0, 128578, -1, -2, +Fits(-42), +Overflow(), 1123456789) => ret 0
+      | (0, 128578, -1, -2, +Fits(-42), +Overflow(), 1123456789) =>
+        do _ <- ! reset;
+        do nested <- ! unwind 3;
+        do seed <-
+          match nested
+          | +Fits(n) => ret n
+          | +Overflow() => ret 0
+          end;
+        do shared <- ! twice seed;
+        do accept <- ! choose shared;
+        do first <- ! invoke accept seed;
+        do reject <- ! choose zero;
+        do second <- ! invoke reject shared;
+        do effects <- ! read;
+        match (seed, shared, first, second, effects)
+        | (-4, 50, 46, -50, 123456789) => ret 0
+        | _ => ret 2
+        end
       | _ => ret 1
       end
   }

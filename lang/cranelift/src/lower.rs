@@ -615,6 +615,11 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         self.push_temp(arg_word);
         self.eval_stack_words(jump.stack)?;
         let prefix = temp_base..self.temp_vars.len();
+        if let Some(label) = self.plan.layout.direct_return(jump.argument) {
+            self.push_rooted_prefix(prefix);
+            self.temp_vars.truncate(temp_base);
+            return self.return_to_case(label);
+        }
         let target_word = self.emit_word(jump.target)?;
         let target_var = self.push_temp(target_word);
 
@@ -952,9 +957,13 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             return self.emit_jump_to_block(target.block, &target.peeled, jump.stack);
         }
 
-        let &case_index =
-            self.plan.case_labels.get(&jump.label).ok_or(EmitError::MissingLabel(jump.label))?;
         self.emit_stack(jump.stack)?;
+        self.return_to_case(jump.label)
+    }
+
+    fn return_to_case(&mut self, label: DefId) -> Result<(), EmitError> {
+        let &case_index =
+            self.plan.case_labels.get(&label).ok_or(EmitError::MissingLabel(label))?;
         let sp = self.current_sp();
         let fref = self.func_ref(self.symbols.cases[case_index]);
         self.builder.ins().return_call(fref, &[self.vmctx, sp]);

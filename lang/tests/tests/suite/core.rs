@@ -138,6 +138,15 @@ mod normalization {
                 })
                 .count();
             assert_eq!(count, if selected { 2 } else { 0 }, "{second}");
+            // Even with the same constructor patterns, these callers resume different bodies.
+            let mut split_returns = 0;
+            for (_, compu) in arena.compus.iter() {
+                if let Computation::Ext(CompuExt::Jump(jump)) = compu {
+                    assert_eq!(layout.direct_return(jump.argument), None, "{second}");
+                    split_returns += usize::from(layout.jump_argument(jump.argument).0.is_some());
+                }
+            }
+            assert_eq!(split_returns, if selected { 2 } else { 0 }, "{second}");
         }
     }
 

@@ -11,6 +11,7 @@ use zydeco_abi::{
 #[derive(Default)]
 pub(super) struct ConstructorReturns {
     pub(super) producers: IdBitSet<ValueId>,
+    pub(super) direct: FxHashMap<ValueId, DefId>,
     pub(super) entries: IdBitSet<VPatId>,
     pub(super) matches: IdBitSet<ValueId>,
 }
@@ -67,7 +68,7 @@ struct Analysis<'a> {
 #[derive(Default)]
 struct Group {
     returns: Vec<ValueId>,
-    entries: Vec<VPatId>,
+    entries: Vec<(VPatId, DefId)>,
     matches: Vec<ValueId>,
 }
 
@@ -89,8 +90,15 @@ impl ConstructorReturns {
             }
             for result in group.returns {
                 plan.producers.insert(result);
+                // Distinct call sites still need their own continuations even when
+                // their match arms have the same shape.
+                if let [(_, label)] = group.entries.as_slice()
+                    && analysis.unique(*label)
+                {
+                    plan.direct.insert(result, *label);
+                }
             }
-            for result in group.entries {
+            for (result, _) in group.entries {
                 plan.entries.insert(result);
             }
             for scrut in group.matches {
@@ -308,7 +316,7 @@ impl Analysis<'_> {
             return None;
         }
         let before = group.matches.len();
-        group.entries.push(result);
+        group.entries.push((result, label));
         group.matches.push(scrut);
         for arm in arms {
             if !matches!(arena.vpats[arm.binder], ValuePattern::Ctor(_)) {

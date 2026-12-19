@@ -172,6 +172,13 @@ impl<'p> CallLayout<'p> {
         (None, argument.word().1)
     }
 
+    /// The one literal receiver proven for this constructor occurrence. Opening the
+    /// continuation still consumes its code word and restores the residual stack.
+    pub fn direct_return(&self, argument: EntryArgument) -> Option<DefId> {
+        let EntryArgument::Continuation { result } = argument else { return None };
+        self.returns.direct.get(&result).copied()
+    }
+
     pub fn constructor_entry(&self, pattern: VPatId) -> bool {
         self.returns.entries.contains(pattern)
     }

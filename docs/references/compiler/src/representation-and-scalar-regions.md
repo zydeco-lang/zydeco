@@ -157,6 +157,17 @@ The receiver consumes `2 + len(E)` words, leaving `S`.
 A nullary exit supplies the unit word for `v`.
 Neither the callback arguments nor the outer continuation require a new public ABI.
 
+When a selected group has exactly one literal continuation package,
+`direct_return` associates every producer with that block label.
+Both emitters can tail-call it directly.
+The proof covers the opened code variable and its sole use as the jump target.
+Opening still consumes the code word, and restoring the residual stack still supplies the saved environment
+and caller suffix.
+Two or more call sites keep indirect dispatch even if every caller accepts a split result.
+Recursive wrappers, self references and dynamic packages supply no direct target.
+The proof concerns a return edge.
+A callback inside a loop may still have its own literal receiver.
+
 ## Host Control Transfers
 
 The [builtin catalog](../../../../lang/abi/src/builtin.rs) supplies the input arity,
