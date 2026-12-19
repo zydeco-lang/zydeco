@@ -85,6 +85,49 @@ fn partial_annotations_validate_their_arguments_and_target() {
 }
 
 #[test]
+fn callback_payload_and_partial_match_failure_keep_the_callers_stack() {
+    use std::path::PathBuf;
+    use zydeco_cli::{CommandCompiler, ExecutionRunner};
+    use zydeco_stackir::low::{RepresentationStrategy, layout::CallLayout, syntax::*};
+    use zydeco_tests::utils::ExecutionTarget;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("argument.zy");
+    let builtin = root.join("lib/std/builtin.zy");
+    let source = format!(
+        r#"param (/args; /stdio; /process; builtin) : @(import({builtin:?})) in
+        let Input = data | +Missing : Unit | +Present : String end in
+        @[partial]
+        do +Present(text) <- ! args/at (Ret Input) 0 {{ ret +Missing() }} {{ fn s => ret +Present(s) }};
+        ! stdio/write_line text {{ ! process/exit 0 }}"#
+    );
+    std::fs::write(&path, source).unwrap();
+    let compiler = CommandCompiler::default();
+    let program = compiler.lower(&path).unwrap().sps_low;
+    let layout = CallLayout::new(&program, &RepresentationStrategy::Local).unwrap();
+    assert!(program.arena().inner.values.iter().any(|(_, value)| {
+        let Value::Ext(ValueExt::Block(block)) = value else { return false };
+        let EntryParameters::Continuation { result, .. } = block.entry else { return false };
+        layout.constructor_entry(result)
+    }));
+    for target in [ExecutionTarget::Exe, ExecutionTarget::WasmSps] {
+        let runner = ExecutionRunner::new(&compiler, [target], root.join("runtime")).unwrap();
+        let executable = compiler.executable(&path).unwrap();
+        let run = |args: &[String]| {
+            runner.prepare(executable.clone()).unwrap().pop().unwrap().test(args, "").unwrap()
+        };
+        let success = run(&["λ🙂".to_owned()]);
+        assert_eq!(success.code, 0);
+        assert_eq!(success.output, "λ🙂\n");
+        let failure = run(&[]);
+        assert_eq!(failure.code, 1);
+        assert_eq!(failure.output, "");
+        assert!(failure.stderr.contains("pattern match failed"), "{failure:?}");
+    }
+}
+
+#[test]
 fn failed_partial_patterns_are_runtime_errors() {
     for body in [
         "@[partial] let 0 = 1 in ! exit 0",
