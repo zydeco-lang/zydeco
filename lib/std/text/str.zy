@@ -2,6 +2,7 @@ let (/ByteSlice; /byte_slice; /bool; /option; /List; /list) = @(import("../data/
 let search = @(import("../data/byte-search.zy")) in
 let ascii = @(import("../data/byte-ascii.zy")) in
 let valid_utf8 = @(import("validate-utf8.zy")) in
+let parse_int = @(import("parse-int.zy")) in
 let (/uint8) = @(import("../numeric/package.zy")) in
 let (/numeric; /text) = @(import("../primitive/package.zy")) in
 let int = numeric/int in
@@ -25,6 +26,13 @@ let StrSig =
           * (#ends_with :: Thk (Str -> Str -> Ret Bool))
           * (#strip_prefix :: Thk (Str -> Str -> Ret (Option Str)))
           * (#strip_suffix :: Thk (Str -> Str -> Ret (Option Str)))
+          * (#trim_prefix :: Thk (Str -> Str -> Ret Str))
+          * (#trim_suffix :: Thk (Str -> Str -> Ret Str))
+          * (#strip_circumfix :: Thk (Str -> Str -> Str -> Ret (Option Str)))
+          * (#trim_start_matches :: Thk (Str -> Str -> Ret Str))
+          * (#trim_end_matches :: Thk (Str -> Str -> Ret Str))
+          * (#trim_matches :: Thk (Str -> Str -> Ret Str))
+          * (#parse_int :: Thk (Str -> Ret (Option Int)))
           * (#find :: Thk (Str -> Str -> Ret (Option Int)))
           * (#rfind :: Thk (Str -> Str -> Ret (Option Int)))
           * (#contains :: Thk (Str -> Str -> Ret Bool))
@@ -141,6 +149,31 @@ let ! split_at (view : Str) (index : Int) : Ret (Option (Str * Str)) =
   ! bool/if (Ret (Option (Str * Str))) valid {
     ! byte_slice/split_at view index
   } { ret +None() }
+in
+-- Each successful step consumes a nonempty pattern at a scalar boundary.
+let ! trim_run (view : Str) (pattern : Str) (strip : Thk (Str -> Str -> Ret (Option Str))) : Ret Str
+=
+  do empty <- ! is_empty pattern;
+  ! bool/if (Ret Str) empty { ret view } {
+    let fix scan (rest : Str) : Ret Str =
+      do result <- ! strip rest pattern;
+      match result
+      | +None() => ret rest
+      | +Some(next) => ! scan next
+      end
+    in
+    ! scan view
+  }
+in
+let ! trim_start_matches (view : Str) (pattern : Str) : Ret Str =
+  ! trim_run view pattern byte_slice/strip_prefix
+in
+let ! trim_end_matches (view : Str) (pattern : Str) : Ret Str =
+  ! trim_run view pattern byte_slice/strip_suffix
+in
+let ! trim_matches (view : Str) (pattern : Str) : Ret Str =
+  do remaining <- ! trim_start_matches view pattern;
+  ! trim_end_matches remaining pattern
 in
 let ! locate (view : Str) (pattern : Str) (backward : Bool) : Ret (Option Int) =
   do size <- ! byte_length view;
@@ -449,6 +482,13 @@ seal (
     #ends_with = byte_slice/ends_with,
     #strip_prefix = byte_slice/strip_prefix,
     #strip_suffix = byte_slice/strip_suffix,
+    #trim_prefix = byte_slice/trim_prefix,
+    #trim_suffix = byte_slice/trim_suffix,
+    #strip_circumfix = byte_slice/strip_circumfix,
+    = trim_start_matches,
+    = trim_end_matches,
+    = trim_matches,
+    = parse_int,
     = find,
     = rfind,
     = contains,

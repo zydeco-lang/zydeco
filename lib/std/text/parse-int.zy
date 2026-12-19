@@ -1,0 +1,52 @@
+-- Decimal grammar shared with string/parse_int. Accumulate negatively so Int.MIN fits.
+let (/ByteSlice; /byte_slice; /bool) = @(import("../data/package.zy")) in
+let (/uint8) = @(import("../numeric/package.zy")) in
+let (/numeric) = @(import("../primitive/package.zy")) in
+let int = numeric/int in
+let ! parse_int (view : ByteSlice) : Ret (Option Int) =
+  let R = Ret (Option Int) in
+  let invalid : Thk R = { ret +None() } in
+  let ! digits (start : Int) (negative : Bool) : R =
+    do size <- ! byte_slice/length view;
+    ! int/eq R start size invalid {
+      do limit <- ! bool/if (Ret Int) negative { ret -4611686018427387904 } {
+        ret -4611686018427387903
+      };
+      do threshold <- ! int/div limit 10;
+      let fix scan (at : Int) (acc : Int) : R =
+        do item <- ! byte_slice/get view at;
+        match item
+        | +None() =>
+          ! bool/if R negative { ret +Some(acc) } {
+            do result <- ! int/sub 0 acc;
+            ret +Some(result)
+          }
+        | +Some(b) =>
+          ! numeric/uint8/lt R b 48 invalid {
+            ! numeric/uint8/gt R b 57 invalid {
+              ! int/lt R acc threshold invalid {
+                do scaled <- ! int/mul acc 10;
+                do code <- ! uint8/to_int b;
+                do digit <- ! int/sub code 48;
+                do minimum <- ! int/add limit digit;
+                ! int/lt R scaled minimum invalid {
+                  do value <- ! int/sub scaled digit;
+                  do next <- ! int/add at 1;
+                  ! scan next value
+                }
+              }
+            }
+          }
+        end
+      in
+      ! scan start 0
+    }
+  in
+  do head <- ! byte_slice/get view 0;
+  match head
+  | +Some(45) => ! digits 1 bool/true
+  | +Some(43) => ! digits 1 bool/false
+  | _ => ! digits 0 bool/false
+  end
+in
+parse_int

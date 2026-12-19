@@ -111,5 +111,43 @@ in
 let ! strip_suffix (view : ByteSlice) (pattern : ByteSlice) : Ret (Option ByteSlice) =
   ! strip view pattern +True()
 in
-(= is_empty, = first, = last, = split_first, = split_last, = split_at, = eq, = contains,
-  = starts_with, = ends_with, = strip_prefix, = strip_suffix)
+let ! trim_once (view : ByteSlice) (pattern : ByteSlice) (suffix : Bool) : Ret ByteSlice =
+  do result <- ! strip view pattern suffix;
+  match result
+  | +Some(rest) => ret rest
+  | +None() => ret view
+  end
+in
+let ! trim_prefix (view : ByteSlice) (pattern : ByteSlice) : Ret ByteSlice =
+  ! trim_once view pattern +False()
+in
+let ! trim_suffix (view : ByteSlice) (pattern : ByteSlice) : Ret ByteSlice =
+  ! trim_once view pattern +True()
+in
+-- Match the suffix on the remainder so the two affixes cannot overlap.
+let ! strip_circumfix (view : ByteSlice) (prefix : ByteSlice) (suffix : ByteSlice) : Ret (
+  Option ByteSlice
+) =
+  do first <- ! strip_prefix view prefix;
+  match first
+  | +None() => ret +None()
+  | +Some(rest) => ! strip_suffix rest suffix
+  end
+in
+(
+  = is_empty,
+  = first,
+  = last,
+  = split_first,
+  = split_last,
+  = split_at,
+  = eq,
+  = contains,
+  = starts_with,
+  = ends_with,
+  = strip_prefix,
+  = strip_suffix,
+  = trim_prefix,
+  = trim_suffix,
+  = strip_circumfix
+)
