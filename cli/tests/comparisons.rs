@@ -169,7 +169,8 @@ fn comparisons_emit_instructions_without_host_imports() {
         let zero = if ty.starts_with("Float") { "0.0" } else { "0" };
         let fixture =
             Fixture::new(&Fixture::probe(ty, &[(zero, zero, 1)], "! process/exit 0".into()));
-        for plan in [SpsPlan::Default, SpsPlan::None, "normalize,normalize".parse().unwrap()] {
+        for plan in ["normalize,localize", "none", "normalize,normalize"] {
+            let plan: SpsPlan = plan.parse().unwrap();
             let backend =
                 CommandCompiler::default().with_sps_passes(plan).lower(&fixture.source).unwrap();
             let low = backend.render_sps_low();
@@ -217,6 +218,7 @@ fn comparisons_emit_instructions_without_host_imports() {
                 .collect::<std::collections::BTreeSet<_>>();
             assert!(imports.iter().all(|name| !Fixture::is_comparison_import(name)), "{imports:?}");
         }
+        fixture.execute_all();
     }
 }
 
@@ -241,16 +243,22 @@ fn constant_comparisons_and_literal_patterns_eliminate_the_unused_branch() {
 fn direct_comparisons_inline_branches_and_keep_one_shared_continuation() {
     let fixture = Fixture::new(
         "let fix probe (x : Int) : OS =
-        do result <- ! numeric/int/lt (Ret Int) x 4 { ret 17 } { ret 23 };
+        do result <- ! numeric/int/lt (Ret Int) x 4 { ret 0 } { ret 23 };
         ! process/exit result in ! probe 3",
     );
-    let low = CommandCompiler::default().lower(&fixture.source).unwrap().render_sps_low();
+    let plan = "normalize".parse().unwrap();
+    let low = CommandCompiler::default()
+        .with_sps_passes(plan)
+        .lower(&fixture.source)
+        .unwrap()
+        .render_sps_low();
     assert!(low.contains("compare int/lt"), "{low}");
     assert!(
         !low.contains("open-closure "),
         "known comparison branches must not dispatch through thunks: {low}"
     );
     assert_eq!(low.matches("pack-continuation(").count(), 1, "one shared continuation: {low}");
+    fixture.execute_all();
 }
 
 #[test]
