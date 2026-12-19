@@ -13,7 +13,8 @@ as current behavior.
 
 | Proposal | Remaining work | Implemented starting point |
 | --- | --- | --- |
-| [UTF-8 text](utf8-text.md) | Whole-string algorithms and multi-range construction | [Text views](../references/library/src/memory/views-and-buffers.md#utf-8-text-views) and [single-view materialization](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string) |
+| [Text and byte library roadmap](text-and-byte-apis.md) | API batches, dependencies and verification | [Shared text and byte views](../references/library/src/memory/views-and-buffers.md#managed-byte-slices) |
+| [UTF-8 text](utf8-text.md) | Whole-string algorithms and additional constructors | [Text views](../references/library/src/memory/views-and-buffers.md#utf-8-text-views) and [materialization](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string) |
 | [Constructor-aware normalization](constructor-normalization.md) | Producer splitting for non-variable payloads and unobserved-payload dispatch elision | [Local reductions](../references/compiler/src/sps/normalization-and-demand.md#local-reductions) and [sharing](../references/compiler/src/sps/normalization-and-demand.md#sharing-and-discardability) |
 | [Join-point optimization](join-point-optimization.md) | General stack abstraction, selective non-stream procedure expansion, and mutually recursive join groups | [Continuation contification and Case-of-Join](../references/compiler/src/sps/normalization-and-demand.md#continuation-contification-and-case-of-join) and the short-circuit fixtures |
 | [Procedure environment sharing](procedure-environments.md) | Proven same-activation native entries without repeated capture transport | [Procedure labels](../references/compiler/src/closure-conversion.md#correspondence-with-sps_l) and [native preparation](../references/compiler/src/native-emission.md) |

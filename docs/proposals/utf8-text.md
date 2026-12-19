@@ -7,6 +7,7 @@ The [read-only text view](../references/library/src/memory/views-and-buffers.md#
 already supports both tasks.
 This proposal builds on it to move whole-string algorithms into Zydeco source.
 Construction and copy-on-write belong to separate libraries.
+The [library roadmap](text-and-byte-apis.md) tracks API batches and their dependencies.
 
 This is a design draft. The
 [current scalar-indexed contract](../references/language/src/primitives-and-capabilities.md#text-and-raw-scalar-storage)
