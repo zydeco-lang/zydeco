@@ -1,0 +1,30 @@
+[workload]
+id = "memory-functors/mandelbrot"
+tier = "memory-functors"
+summary = "Float64 escape iterations on a square Mandelbrot grid with a selectable viewport"
+numeric_contract = "ieee-float64"
+
+[scales.smoke]
+args = ["16", "0", "12"]
+expected_stdout = "256\n1347\n836666939\n"
+
+[scales.standard]
+args = ["128", "1", "48"]
+expected_stdout = "16384\n594946\n191853689\n"
+
+[scales.large]
+args = ["256", "0", "80"]
+expected_stdout = "65536\n1151620\n381488825\n"
+
+[[implementations]]
+name = "zydeco"
+language = "zydeco"
+source = "main.zy"
+role = "canonical"
+
+[[implementations]]
+name = "rustc"
+language = "rust"
+source = "main.rs"
+role = "reference-ceiling"
+numeric_note = "Binary64 arithmetic without contraction. Output is the pixel count, iteration sum and row-major digest."

@@ -1,0 +1,65 @@
+param (/OS; builtin) : @(import("../../../../lib/std/builtin.zy")) in
+let (/run; /report) = builtin |> (@(import("../../../support/three.zy"))) in
+let (/numeric) = @(import("../../../../lib/std/primitive/package.zy")) in
+let int = numeric/int in
+let f = numeric/float64 in
+begin
+  -- Convert the grid size once, outside the loop over pixels.
+  def fix dimension (n : Int) (acc : Float64) : Ret Float64 =
+    ! int/eq (Ret Float64) n 0 { ret acc } {
+      do rest <- ! int/sub n 1;
+      do next <- ! f/add acc 1.0;
+      ! dimension rest next
+    }
+  that
+  def fix escape (x : Float64) (y : Float64) (a : Float64) (b : Float64) (k : Int) (cap : Int) : Ret
+    Int =
+    ! int/eq (Ret Int) k cap { ret cap } {
+      do aa <- ! f/mul a a;
+      do bb <- ! f/mul b b;
+      do radius <- ! f/add aa bb;
+      ! f/gt (Ret Int) radius 4.0 { ret k } {
+        do delta <- ! f/sub aa bb;
+        do real <- ! f/add delta x;
+        do ab <- ! f/mul a b;
+        do doubled <- ! f/add ab ab;
+        do imag <- ! f/add doubled y;
+        do next <- ! int/add k 1;
+        ! escape x y real imag next cap
+      }
+    }
+  that
+  ! run {
+    fn n view cap =>
+      ! int/eq OS n 0 { ! report 0 0 0 } {
+        do side <- ! dimension n 0.0;
+        do x0 <- ! int/eq (Ret Float64) view 0 { ret -2.0 } { ret -1.25 };
+        do y0 <- ! int/eq (Ret Float64) view 0 { ret -1.5 } { ret -0.5 };
+        do span <- ! int/eq (Ret Float64) view 0 { ret 3.0 } { ret 1.0 };
+        do stride <- ! f/div span side;
+        let fix grid (i : Int) (j : Int) (x : Float64) (y : Float64) (iters : Int) (digest : Int) :
+          OS =
+            ! int/eq OS i n {
+              do pixels <- ! int/mul n n;
+              ! report pixels iters digest
+            } {
+              ! int/eq OS j n {
+                do ni <- ! int/add i 1;
+                do ny <- ! f/add y stride;
+                ! grid ni 0 x0 ny iters digest
+              } {
+                do k <- ! escape x y 0.0 0.0 0 cap;
+                do total <- ! int/add iters k;
+                do p <- ! int/mul digest 257;
+                do s <- ! int/add p k;
+                do h <- ! int/mod s 1000000007;
+                do nj <- ! int/add j 1;
+                do nx <- ! f/add x stride;
+                ! grid i nj nx y total h
+              }
+            }
+        in
+        ! grid 0 0 x0 y0 0 0
+      }
+  }
+end

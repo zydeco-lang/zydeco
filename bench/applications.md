@@ -31,3 +31,16 @@ The first passes queue operations as arguments. The second calls them directly.
 For `n > 0`, the traversal requests `n - 1` pushes after seeding the root and `n + 1` pops including the empty check.
 Inspect the loop with `zydeco build -t zir` to see which calls remain after lowering.
 The result gives visited nodes, an order-sensitive base-257 checksum modulo 1,000,000,007 and peak queue length.
+
+## Mandelbrot escape counts
+
+[memory-functors/mandelbrot](suites/memory-functors/mandelbrot/bench.toml) takes square side length,
+viewport and iteration cap.
+Zero selects a square of width 3 starting at `(-2, -1.5)`.
+Other values select width 1 starting at `(-1.25, -0.5)`.
+The fixtures use power-of-two sides, so grid steps are exact binary fractions.
+Iterate from zero until squared magnitude exceeds four or the cap is reached.
+Both implementations use binary64 without fused arithmetic.
+Check pixel count, total iterations and a row-major checksum of each escape count. Compare `boxed` and `local`
+with `cargo bench-zydeco ablate --workload memory-functors/mandelbrot --representations boxed,local --include-wasm`.
+Wall time divided by total iterations includes startup and grid traversal.
