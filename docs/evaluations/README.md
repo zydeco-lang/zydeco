@@ -27,6 +27,7 @@ in [ideas](../ideas/README.md).
 | 2026-12-18 | [Contification after the recursive exit fix](2026-12-18-contify-cost/README.md) | Paired runtime and allocation measurements across the nine workloads, with independent map controls. |
 | 2026-12-18 | [Wasm memory limits and stack reuse](2026-12-18-wasm-memory/README.md) | Five allocation failures, input thresholds, stack and heap attribution, and validation of reusable frames. |
 | 2026-12-18 | [Saved continuation environments in Wasm](2026-12-18-call-layout/README.md) | Capture allocations, 8 MiB Collatz and the 108-run matrix after sharing call layouts. |
+| 2026-12-18 | [Six applications and four benchmark controls](2026-12-18-application-benchmarks/README.md) | Paired implementations, standard timings, event counts and the 216-run Wasm matrix. |
 
 Two earlier studies, the 2026-10-21 cleanup audit and the 2026-10-25 size analysis, were retired on 2026-11-05.
 The resulting six-phase architecture refactor has since landed

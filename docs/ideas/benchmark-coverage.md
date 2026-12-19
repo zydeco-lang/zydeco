@@ -12,9 +12,13 @@ The query can run on already decoded integers, so it can expose the cost of choo
 at runtime without parsing in the loop.
 A third program, an expression evaluator, tests whether the same conclusions hold for recursive computations.
 
-This agenda covers the [nine current workloads](#current-suite-and-the-next-comparison),
+This agenda covers the [nine original workloads](#current-suite-and-the-next-comparison),
 the [first eight applications](#first-eight-applications)
 and [33 further candidates](#further-candidates-by-application-domain).
+The [first evaluation](../evaluations/2026-12-18-application-benchmarks/README.md) implements
+all ten entries marked **Low** below.
+Four extend the original comparisons and six add [new applications](../../bench/applications.md).
+The tables preserve the original priorities and estimates.
 The [archived Wasm check](../evaluations/2026-12-18-call-layout/README.md#measurements) covered 108 executions
 of 12 Zydeco implementations across three stack-passing style (SPS) fragments and three input scales.
 Those implementations represent nine workloads.
