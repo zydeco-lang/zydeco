@@ -1,0 +1,279 @@
+diff --git a/lang/cranelift/src/lower.rs b/lang/cranelift/src/lower.rs
+index f41529be..d6a914cd 100644
+--- a/lang/cranelift/src/lower.rs
++++ b/lang/cranelift/src/lower.rs
+@@ -125,7 +125,22 @@ pub(crate) fn emit_case(
+         if let sps::EntryParameters::Continuation { result, .. } = entry
+             && plan.layout.constructor_entry(result)
+         {
+-            emitter.constructor_tag = Some(emitter.pop_sps_word());
++            emitter.count_path(3);
++            if !plan.layout.one() {
++                let mut tag = emitter.pop_sps_word();
++                if plan.layout.skip() {
++                    let sp = emitter.current_sp();
++                    let sp = emitter.builder.ins().iadd_imm_s(sp, -8 * plan.layout.extra() as i64);
++                    emitter.set_sp(sp);
++                } else {
++                    for _ in 0..plan.layout.extra() {
++                        let copy = emitter.pop_sps_word();
++                        tag = emitter.builder.ins().bor(tag, copy);
++                    }
++                }
++                emitter.count_path(4);
++                emitter.constructor_tag = Some(tag);
++            }
+         }
+         for (_, pat) in plan.layout.entry(entry) {
+             let word = emitter.pop_sps_word();
+@@ -604,12 +619,26 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
+         Ok(self.pop_sps_word())
+     }
+
++    fn count_path(&mut self, n: i64) {
++        if !self.plan.layout.counting() {
++            return;
++        }
++        let role = zydeco_syntax::HostOp::Builtin(zydeco_syntax::BuiltinValueRole::WriteInt);
++        let f = self.func_ref(self.symbols.hosts[&role]);
++        let index = self.builder.ins().iconst(types::I64, n);
++        let flag = self.builder.ins().iconst(types::I64, 0);
++        self.builder.ins().call(f, &[self.vmctx, index, flag]);
++    }
++
+     fn emit_jump(&mut self, jump: sps::Jump) -> Result<(), EmitError> {
+         let temp_base = self.temp_vars.len();
+         let (tag, argument) = self.plan.layout.jump_argument(jump.argument);
+         if let Some(idx) = tag {
+             let tag = self.builder.ins().iconst(types::I64, RuntimeWord::index(idx)? as i64);
+-            self.push_temp(tag);
++            self.count_path(1);
++            for _ in 0..=self.plan.layout.extra() {
++                self.push_temp(tag);
++            }
+         }
+         let arg_word = self.emit_word(argument)?;
+         self.push_temp(arg_word);
+@@ -622,6 +651,18 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
+         let next_sp = self.current_sp();
+         let target_code = self.builder.use_var(target_var);
+         self.temp_vars.truncate(temp_base);
++        if self.plan.layout.selected(jump.argument) {
++            if let Some(label) = self.plan.layout.only_target(jump.argument) {
++                self.count_path(6);
++                if self.plan.layout.direct() {
++                    let f = self.func_ref(self.symbols.cases[self.plan.case_labels[&label]]);
++                    self.count_path(7);
++                    self.builder.ins().return_call(f, &[self.vmctx, next_sp]);
++                    return Ok(());
++                }
++            }
++            self.count_path(2);
++        }
+         let tail_sig = self.tail_sig_ref();
+         self.builder.ins().return_call_indirect(tail_sig, target_code, &[self.vmctx, next_sp]);
+         Ok(())
+@@ -977,7 +1018,11 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
+             return self.emit_compu(*tail);
+         }
+
+-        let (raw_idx, is_inline) = if self.plan.layout.constructor_match(scrut) {
++        let selected = self.plan.layout.constructor_match(scrut);
++        if selected {
++            self.count_path(5);
++        }
++        let (raw_idx, is_inline) = if selected && !self.plan.layout.one() {
+             let tag = self.constructor_tag.expect("constructor match requires an entry tag");
+             (self.builder.ins().ushr_imm_u(tag, 1), None)
+         } else {
+diff --git a/lang/stackir/src/low/layout.rs b/lang/stackir/src/low/layout.rs
+index 3e55ca6f..f4130677 100644
+--- a/lang/stackir/src/low/layout.rs
++++ b/lang/stackir/src/low/layout.rs
+@@ -161,9 +161,38 @@ impl<'p> CallLayout<'p> {
+         Ok(Self { arena, unboxing, returns })
+     }
+
++    pub fn only_target(&self, arg: EntryArgument) -> Option<DefId> {
++        self.returns.unique.get(&arg.word().1).copied()
++    }
++
++    pub fn counting(&self) -> bool {
++        std::env::var_os("COUNT_PATH").is_some()
++    }
++
++    pub fn extra(&self) -> usize {
++        std::env::var("EXTRA_TAGS").map_or(0, |s| s.parse().unwrap())
++    }
++
++    pub fn skip(&self) -> bool {
++        std::env::var_os("SKIP_TAGS").is_some()
++    }
++
++    pub fn direct(&self) -> bool {
++        std::env::var_os("DIRECT_RETURN").is_some()
++    }
++
++    pub fn one(&self) -> bool {
++        std::env::var_os("ONE_WORD").is_some()
++    }
++
++    pub fn selected(&self, arg: EntryArgument) -> bool {
++        self.returns.producers.contains(arg.word().1)
++    }
++
+     /// Optional leading tag and ordinary value word in stack consumption order.
+     pub fn jump_argument(&self, argument: EntryArgument) -> (Option<usize>, ValueId) {
+         if let EntryArgument::Continuation { result } = argument
++            && !self.one()
+             && self.returns.producers.contains(result)
+             && let Value::Ctor(Ctor(ref tag, payload)) = self.arena.values[result]
+         {
+diff --git a/lang/stackir/src/low/layout/returns.rs b/lang/stackir/src/low/layout/returns.rs
+index 9441f70c..49f85866 100644
+--- a/lang/stackir/src/low/layout/returns.rs
++++ b/lang/stackir/src/low/layout/returns.rs
+@@ -11,6 +11,7 @@ use zydeco_abi::{
+ #[derive(Default)]
+ pub(super) struct ConstructorReturns {
+     pub(super) producers: IdBitSet<ValueId>,
++    pub(super) unique: FxHashMap<ValueId, DefId>,
+     pub(super) entries: IdBitSet<VPatId>,
+     pub(super) matches: IdBitSet<ValueId>,
+ }
+@@ -68,6 +69,7 @@ struct Analysis<'a> {
+ struct Group {
+     returns: Vec<ValueId>,
+     entries: Vec<VPatId>,
++    labels: Vec<DefId>,
+     matches: Vec<ValueId>,
+ }
+
+@@ -89,6 +91,9 @@ impl ConstructorReturns {
+             }
+             for result in group.returns {
+                 plan.producers.insert(result);
++                if let [label] = group.labels.as_slice() {
++                    plan.unique.insert(result, *label);
++                }
+             }
+             for result in group.entries {
+                 plan.entries.insert(result);
+@@ -309,6 +314,7 @@ impl Analysis<'_> {
+         }
+         let before = group.matches.len();
+         group.entries.push(result);
++        group.labels.push(label);
+         group.matches.push(scrut);
+         for arm in arms {
+             if !matches!(arena.vpats[arm.binder], ValuePattern::Ctor(_)) {
+diff --git a/lang/wasm-sps/src/emit.rs b/lang/wasm-sps/src/emit.rs
+index 3bb24a1b..1162c3c2 100644
+--- a/lang/wasm-sps/src/emit.rs
++++ b/lang/wasm-sps/src/emit.rs
+@@ -713,9 +713,30 @@ impl<'a> CaseEncoder<'a> {
+             Self { plan, symbols, locals, function, depth: 0, local_labels: HashMap::new() };
+         if let Some(entry) = case.entry {
+             if let Some(tag) = encoder.locals.constructor_tag {
+-                encoder.function.instruction(&WasmInstruction::LocalGet(0));
+-                encoder.pop_frame();
+-                encoder.function.instruction(&WasmInstruction::LocalSet(tag));
++                encoder.count_path(3);
++                if !plan.layout.one() {
++                    encoder.function.instruction(&WasmInstruction::LocalGet(0));
++                    if plan.layout.skip() {
++                        // Encode only the redundant tail of this pop for the batch helper.
++                        let extra = plan.layout.extra() as i64;
++                        encoder.function.instruction(&WasmInstruction::I64Const(extra << 32));
++                        encoder.function.instruction(&WasmInstruction::I64Or);
++                        encoder.function.call(HostSections::POP_FUNCTION);
++                        encoder.function.instruction(&WasmInstruction::LocalGet(0));
++                        encoder.function.instruction(&WasmInstruction::I64Const(extra + 1));
++                        encoder.function.instruction(&WasmInstruction::I64Sub);
++                        encoder.function.instruction(&WasmInstruction::LocalSet(0));
++                    } else {
++                        encoder.pop_frame();
++                        for _ in 0..plan.layout.extra() {
++                            encoder.function.instruction(&WasmInstruction::LocalGet(0));
++                            encoder.pop_frame();
++                            encoder.function.instruction(&WasmInstruction::I64Or);
++                        }
++                    }
++                    encoder.function.instruction(&WasmInstruction::LocalSet(tag));
++                    encoder.count_path(4);
++                }
+             }
+             for (_, pattern) in plan.layout.entry(entry) {
+                 encoder.function.instruction(&WasmInstruction::LocalGet(0));
+@@ -737,6 +758,17 @@ impl<'a> CaseEncoder<'a> {
+
+     // Consume the depth on the operand stack. Leave the head there and bind the
+     // residual depth as the new ambient stack in local 0.
++    fn count_path(&mut self, n: i64) {
++        if !self.plan.layout.counting() {
++            return;
++        }
++        let role = zydeco_syntax::HostOp::Builtin(zydeco_syntax::BuiltinValueRole::WriteInt);
++        self.function.instruction(&WasmInstruction::I64Const(n));
++        self.function.instruction(&WasmInstruction::I64Const(0));
++        self.function.call(self.plan.host(role).unwrap().function);
++        self.function.instruction(&WasmInstruction::Drop);
++    }
++
+     fn pop_frame(&mut self) {
+         self.function.instruction(&WasmInstruction::LocalTee(0));
+         self.function.call(HostSections::POP_FUNCTION);
+@@ -858,17 +890,36 @@ impl<'a> CaseEncoder<'a> {
+                     })) => {
+                         let (tag, value) = self.plan.layout.jump_argument(argument);
+                         if let Some(index) = tag {
+-                            self.function.instruction(&WasmInstruction::I64Const(
+-                                RuntimeWord::index(index)? as i64,
+-                            ));
++                            self.count_path(1);
++                            for _ in 0..=self.plan.layout.extra() {
++                                self.function.instruction(&WasmInstruction::I64Const(
++                                    RuntimeWord::index(index)? as i64,
++                                ));
++                            }
+                         }
+                         self.emit_value(value)?;
+                         self.emit_stack(stack)?;
+                         self.function.call(HostSections::PUSH_FUNCTION);
+                         if tag.is_some() {
+-                            self.function.call(HostSections::PUSH_FUNCTION);
++                            for _ in 0..=self.plan.layout.extra() {
++                                self.function.call(HostSections::PUSH_FUNCTION);
++                            }
+                         }
+                         self.emit_value(target)?;
++                        if self.plan.layout.selected(argument) {
++                            if let Some(label) = self.plan.layout.only_target(argument) {
++                                self.count_path(6);
++                                if self.plan.layout.direct() {
++                                    self.function.instruction(&WasmInstruction::Drop);
++                                    self.count_path(7);
++                                    self.function.return_call(
++                                        self.plan.case_function(self.plan.label(label)?),
++                                    );
++                                    break;
++                                }
++                            }
++                            self.count_path(2);
++                        }
+                         self.emit_indirect_tail_call();
+                         break;
+                     }
+@@ -997,7 +1048,11 @@ impl<'a> CaseEncoder<'a> {
+     fn constructor_fields(
+         &mut self, scrut: ValueId, scrut_local: u32,
+     ) -> Result<(u32, u32), EmitError> {
+-        if self.plan.layout.constructor_match(scrut) {
++        let selected = self.plan.layout.constructor_match(scrut);
++        if selected {
++            self.count_path(5);
++        }
++        if selected && !self.plan.layout.one() {
+             let tag = self.locals.constructor_tag.expect("constructor match in its continuation");
+             return Ok((tag, scrut_local));
+         }

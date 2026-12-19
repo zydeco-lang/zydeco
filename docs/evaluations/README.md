@@ -34,6 +34,7 @@ in [ideas](../ideas/README.md).
 | 2026-12-19 | [Single managed initialization](2026-12-19-managed-init/README.md) | Checked publication, moving GC, custom allocator behavior and a paired comparison with bulk copies. |
 | 2026-12-19 | [Allocation sites in scans and splits](2026-12-19-allocation-sites/README.md) | Four-way site census, static closure records and paired Native and Wasm measurements. |
 | 2026-12-19 | [Constructor returns across callbacks](2026-12-19-callback-returns/README.md) | Matched tag and payload transport, failure checks and paired Native and Wasm measurements. |
+| 2026-12-19 | [Return stack costs and the Wasm append control](2026-12-19-return-costs/README.md) | Dynamic stack counts, marginal push and pop costs, indirect dispatch and an append replication. |
 
 Two earlier studies, the 2026-10-21 cleanup audit and the 2026-10-25 size analysis, were retired on 2026-11-05.
 The resulting six-phase architecture refactor has since landed
