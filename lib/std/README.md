@@ -526,8 +526,10 @@ and release the original allocation before reading the result.
 
 Use `byte_slice/from_byte_array` from `std/data` or `std` to view a whole array.
 `byte_slice/slice view start size` selects a checked subrange relative to the current window.
+`split_at`, `split_first` and `split_last` return shared windows.
+`contains` tests one byte. Use `eq`, `starts_with`, `ends_with`, `strip_prefix` and `strip_suffix` for byte patterns.
 The [ByteSlice contract](../../docs/references/library/src/memory/views-and-buffers.md#managed-byte-slices)
-covers indexing, nesting, retention and `fold_left`.
+covers endpoints, indexing, nesting, retention and `fold_left`.
 
 `Bytes` is an abstract source-defined immutable sequence of octets with no encoding attached.
 [text/bytes.zy](text/bytes.zy) supplies the type and algorithms using explicitly retained memory;

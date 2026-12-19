@@ -1,0 +1,115 @@
+-- These operations need only the sealed view and its checked window operations.
+let (/ByteSlice; /byte_slice) = @(import("byte-slice.zy")) in
+let search = @(import("byte-search.zy")) in
+let (/numeric) = @(import("../primitive/package.zy")) in
+let int = numeric/int in
+let ! is_empty (view : ByteSlice) : Ret Bool =
+  do size <- ! byte_slice/length view;
+  ! int/eq (Ret Bool) size 0 { ret +True() } { ret +False() }
+in
+let ! first (view : ByteSlice) : Ret (Option UInt8) = ! byte_slice/get view 0 in
+let ! last (view : ByteSlice) : Ret (Option UInt8) =
+  do size <- ! byte_slice/length view;
+  do index <- ! int/sub size 1;
+  ! byte_slice/get view index
+in
+let ! split_first (view : ByteSlice) : Ret (Option (UInt8 * ByteSlice)) =
+  do item <- ! first view;
+  match item
+  | +None() => ret +None()
+  | +Some(byte) =>
+    do size <- ! byte_slice/length view;
+    do count <- ! int/sub size 1;
+    @[partial]
+    do +Some(rest) <- ! byte_slice/slice view 1 count;
+    ret +Some(byte, rest)
+  end
+in
+let ! split_last (view : ByteSlice) : Ret (Option (UInt8 * ByteSlice)) =
+  do item <- ! last view;
+  match item
+  | +None() => ret +None()
+  | +Some(byte) =>
+    do size <- ! byte_slice/length view;
+    do count <- ! int/sub size 1;
+    @[partial]
+    do +Some(rest) <- ! byte_slice/slice view 0 count;
+    ret +Some(byte, rest)
+  end
+in
+let ! split_at (view : ByteSlice) (index : Int) : Ret (Option (ByteSlice * ByteSlice)) =
+  do prefix <- ! byte_slice/slice view 0 index;
+  match prefix
+  | +None() => ret +None()
+  | +Some(left) =>
+    do size <- ! byte_slice/length view;
+    do count <- ! int/sub size index;
+    @[partial]
+    do +Some(right) <- ! byte_slice/slice view index count;
+    ret +Some(left, right)
+  end
+in
+let ! contains (view : ByteSlice) (byte : UInt8) : Ret Bool =
+  let fix loop (index : Int) : Ret Bool =
+    do item <- ! byte_slice/get view index;
+    match item
+    | +None() => ret +False()
+    | +Some(actual) =>
+      ! numeric/uint8/eq (Ret Bool) actual byte { ret +True() } {
+        do next <- ! int/add index 1;
+        ! loop next
+      }
+    end
+  in
+  ! loop 0
+in
+-- A search window exactly as wide as the pattern has only one candidate.
+let ! affix (view : ByteSlice) (pattern : ByteSlice) (suffix : Bool) : Ret Bool =
+  do width <- ! byte_slice/length pattern;
+  do size <- ! byte_slice/length view;
+  do (lo, hi) <-
+    match suffix
+    | +False() => ret (0, width)
+    | +True() =>
+      do start <- ! int/sub size width;
+      ret (start, size)
+    end;
+  do found <- ! search/locate view pattern lo hi +False();
+  match found
+  | +None() => ret +False()
+  | +Some(_) => ret +True()
+  end
+in
+let ! starts_with (view : ByteSlice) (pattern : ByteSlice) : Ret Bool =
+  ! affix view pattern +False()
+in
+let ! ends_with (view : ByteSlice) (pattern : ByteSlice) : Ret Bool =
+  ! affix view pattern +True()
+in
+let ! eq (left : ByteSlice) (right : ByteSlice) : Ret Bool =
+  do a <- ! byte_slice/length left;
+  do b <- ! byte_slice/length right;
+  ! int/eq (Ret Bool) a b { ! starts_with left right } { ret +False() }
+in
+let ! strip (view : ByteSlice) (pattern : ByteSlice) (suffix : Bool) : Ret (Option ByteSlice) =
+  do found <- ! affix view pattern suffix;
+  match found
+  | +False() => ret +None()
+  | +True() =>
+    do width <- ! byte_slice/length pattern;
+    do size <- ! byte_slice/length view;
+    do count <- ! int/sub size width;
+    match suffix
+    | +False() => ! byte_slice/slice view width count
+    | +True() => ! byte_slice/slice view 0 count
+    end
+  end
+in
+let ! strip_prefix (view : ByteSlice) (pattern : ByteSlice) : Ret (Option ByteSlice) =
+  ! strip view pattern +False()
+in
+let ! strip_suffix (view : ByteSlice) (pattern : ByteSlice) : Ret (Option ByteSlice) =
+  ! strip view pattern +True()
+in
+(= is_empty, = first, = last, = split_first, = split_last, = split_at, = eq, = contains,
+  = starts_with, = ends_with, = strip_prefix, = strip_suffix)

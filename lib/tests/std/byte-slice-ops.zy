@@ -1,0 +1,127 @@
+-- stage: run
+-- backends: all
+@[package(test(of(/std)))]
+param (/process; builtin) : @(import(/std/builtin)) in
+let (/bytes; /byte_slice; /string) = builtin |> (@(import(/std))) in
+let (/byte_slice = pure) = @(import(/std/data)) in
+-- The visible binary window is FF 00 80. Sentinel bytes on both sides must stay invisible.
+do raw <- ! bytes/from_list +Cons(1, +Cons(255, +Cons(0, +Cons(128, +Cons(2, +Nil())))));
+@[partial]
+do +Some(array) <- ! bytes/to_byte_array raw;
+do all <- ! pure/from_byte_array array;
+@[partial]
+do +Some(inner) <- ! pure/slice all 1 4;
+@[partial]
+do +Some(view) <- ! pure/slice inner 0 3;
+@[partial]
+do +False() <- ! pure/is_empty view;
+@[partial]
+do +Some(255) <- ! byte_slice/first view;
+@[partial]
+do +Some(128) <- ! pure/last view;
+@[partial]
+do +True() <- ! pure/contains view 0;
+@[partial]
+do +True() <- ! byte_slice/contains view 128;
+@[partial]
+do +False() <- ! pure/contains view 2;
+@[partial]
+do +False() <- ! pure/contains view 1;
+@[partial]
+do +Some(255, tail) <- ! pure/split_first view;
+@[partial]
+do +Some(128, prefix) <- ! byte_slice/split_last view;
+@[partial]
+do +Some(0) <- ! pure/first tail;
+@[partial]
+do +Some(0) <- ! byte_slice/last prefix;
+@[partial]
+do +False() <- ! pure/eq prefix tail;
+@[partial]
+do +False() <- ! pure/eq view prefix;
+@[partial]
+do +Some(left, right) <- ! byte_slice/split_at view 2;
+@[partial]
+do +True() <- ! byte_slice/eq left prefix;
+@[partial]
+do +Some(128, zero) <- ! pure/split_first right;
+@[partial]
+do +Some(128, blank) <- ! pure/split_last right;
+@[partial]
+do +True() <- ! pure/is_empty zero;
+@[partial]
+do +True() <- ! pure/eq zero blank;
+@[partial]
+do +Some(front, whole) <- ! pure/split_at view 0;
+@[partial]
+do +Some(full, back) <- ! pure/split_at view 3;
+@[partial]
+do +True() <- ! pure/eq front back;
+@[partial]
+do +True() <- ! pure/eq full whole;
+@[partial]
+do +None() <- ! pure/split_at view -1;
+@[partial]
+do +None() <- ! pure/split_at view 4;
+@[partial]
+do +None() <- ! pure/split_at view 4611686018427387903;
+@[partial]
+do +None() <- ! pure/first zero;
+@[partial]
+do +None() <- ! pure/last zero;
+@[partial]
+do +None() <- ! pure/split_first zero;
+@[partial]
+do +None() <- ! pure/split_last zero;
+@[partial]
+do +False() <- ! pure/contains zero 0;
+@[partial]
+do +True() <- ! pure/starts_with view prefix;
+@[partial]
+do +True() <- ! pure/ends_with view tail;
+@[partial]
+do +False() <- ! byte_slice/starts_with view tail;
+@[partial]
+do +False() <- ! byte_slice/ends_with view prefix;
+@[partial]
+do +Some(suffix) <- ! pure/strip_prefix view prefix;
+@[partial]
+do +True() <- ! pure/eq suffix right;
+@[partial]
+do +Some(head) <- ! pure/strip_suffix view tail;
+@[partial]
+do +Some(255, _) <- ! pure/split_last head;
+@[partial]
+do +None() <- ! pure/strip_prefix view inner;
+@[partial]
+do +None() <- ! pure/strip_suffix view inner;
+@[partial]
+do +None() <- ! pure/strip_prefix view tail;
+@[partial]
+do +None() <- ! pure/strip_suffix view prefix;
+@[partial]
+do +Some(rest) <- ! pure/strip_prefix view zero;
+@[partial]
+do +True() <- ! pure/eq view rest;
+@[partial]
+do +Some(rest) <- ! pure/strip_suffix view zero;
+@[partial]
+do +True() <- ! pure/eq view rest;
+@[partial]
+do +Some(rest) <- ! pure/strip_prefix view view;
+@[partial]
+do +True() <- ! pure/is_empty rest;
+-- Splitting inside a scalar is valid for ByteSlice.
+do array <- ! string/as_byte_array "é";
+do pair <- ! byte_slice/from_byte_array array;
+@[partial]
+do +Some(a, b) <- ! pure/split_at pair 1;
+@[partial]
+do +Some(195) <- ! pure/first a;
+@[partial]
+do +Some(169) <- ! pure/last b;
+@[partial]
+do +Some(b2) <- ! byte_slice/strip_prefix pair a;
+@[partial]
+do +True() <- ! pure/eq b b2;
+! process/exit 0

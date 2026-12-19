@@ -108,6 +108,23 @@ It returns `None` otherwise.
 Checking the remaining length before addition avoids overflow and permits empty slices at the end.
 Offsets may split a UTF-8 encoding.
 
+The [read-only operations](../../../../../lib/std/data/byte-slice-ops.zy) use the same checked windows.
+`is_empty` tests for zero bytes. `first` and `last` return `Option UInt8`.
+`split_first` and `split_last` both return the selected byte first and the remaining window second,
+or `None` for empty input.
+`split_at view index` returns `Some(left, right)` for offsets from zero
+through the byte length inclusive, and `None` otherwise.
+These endpoint operations take constant time.
+
+`eq` compares visible bytes. `contains view byte` looks for one `UInt8`.
+`starts_with` and `ends_with` accept another `ByteSlice`.
+`strip_prefix` and `strip_suffix` remove one matching prefix or suffix and return `Some`
+with the shared remainder, or `None` on mismatch.
+Empty patterns match at both ends and leave the content unchanged.
+All comparisons stop at the first decisive byte and never inspect bytes outside either window.
+The [binary tests](../../../../../lib/tests/std/byte-slice-ops.zy) cover nested ranges, embedded zero,
+invalid UTF-8, empty results and out-of-range offsets.
+
 `fold_left B view initial combine` visits the window in increasing index order.
 Each call to `combine` receives the accumulator of type `B` and the current `UInt8`,
 and returns the next accumulator through `Ret B`.
