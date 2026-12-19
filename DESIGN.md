@@ -553,6 +553,8 @@ It also preserves and checks
 through normalization, including scoped type parameters, instantiated recursive codata, and returned thunks. Both
 emitters share [call layouts](docs/references/compiler/src/representation-and-scalar-regions.md#shared-call-layout) and
 scalar regions over SPSLow. Cranelift also applies general product, closure and constructor unboxing.
+[Backend design directions](docs/ideas/backend-boundaries.md) explain when to share a decision and how to evaluate
+further representation and memory-management work.
 
 | Responsibility | Owning reference | Implementation |
 | --- | --- | --- |

@@ -8,10 +8,9 @@ alternatives, and validation criteria.
 Keep observed implementation discrepancies in [todos](../todos/README.md).
 Dated experimental reports and their evidence live in [evaluations](../evaluations/README.md).
 
-The one developed idea has its own document:
-[CBPV as a universal FFI](cbpv-universal-ffi.md) asks whether typed CBPV adapters can compose foreign data
-and control protocols in either direction.
-The remaining questions are short enough to live here.
+- [CBPV as a universal FFI](cbpv-universal-ffi.md) explores typed adapters for foreign data and control protocols.
+- [Where should the backends diverge?](backend-boundaries.md) separates shared compiler evidence
+  from target decisions and sets out how to investigate stream allocation.
 
 ## Language
 
@@ -176,7 +175,7 @@ A stricter baseline would need additional controls.
   with the [native nursery](../references/compiler/src/native-runtime.md#managed-allocation)
   under identical root and allocation contracts.
   This needs runtime support. Separate executable startup from parked library instances,
-  and measure [Wasm](../references/compiler/src/webassembly.md) independently because its persistent stack
+  and measure [Wasm](../references/compiler/src/webassembly.md) independently because its reusable stack
   and non-collecting arena change both allocation and reclamation.
 
 For compiler timings,
