@@ -1,5 +1,6 @@
 -- Only these private writers see the scratch address. Both result types share the release protocol.
 let (/List; /list; /option; /ByteSlice; /byte_slice) = @(import("../data/package.zy")) in
+let (/copy_to) = @(import("../data/byte-slice.zy")) in
 let (/Str; /str; /string; /byte_slice = text_slice) = @(import("package.zy")) in
 let (/numeric) = @(import("../primitive/package.zy")) in
 let ascii = @(import("../data/byte-ascii.zy")) in
@@ -25,7 +26,7 @@ begin
     }
   ) in
   let ! build (A : VType) (R : CType) (allocator : Alloc) ((empty, publish) : Output A)
-    (size : Int) (fill : Thk (Addr -> Ret Int))
+    (size : Int) (fill : Thk (Addr -> Ret (Option Int)))
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
   : R =
       ! int/eq R size 0 {
@@ -40,10 +41,14 @@ begin
             let ! failed (fault : Fault) : R =
               ! release +Some(fault) { ! no fault }
             in
-            do written <- ! fill base;
-            ! int/eq R written size {
-              ! publish R base size failed { fn result => ! release +None() { ! yes result } }
-            } { ! failed +Bounds() }
+            do result <- ! fill base;
+            match result
+            | +None() => ! failed +Bounds()
+            | +Some(written) =>
+              ! int/eq R written size {
+                ! publish R base size failed { fn value => ! release +None() { ! yes value } }
+              } { ! failed +Bounds() }
+            end
         }
       }
   in
@@ -64,20 +69,27 @@ begin
       ret result
   in
   let MapByte = Thk (UInt8 -> Ret UInt8) in
-  let unchanged : MapByte = { fn byte => ret byte } in
   let ! store (base : Addr) (index : Int) (value : UInt8) : Ret Int =
     do target <- ! unsafe/offset base index;
     ! unsafe/store_u8 (Ret Int) target value { ! int/add index 1 }
   in
-  let ! write (base : Addr) (start : Int) (view : ByteSlice) (convert : MapByte) : Ret Int =
-    ! byte_slice/fold_left Int view start {
-      fn index byte =>
-        do value <- ! convert byte;
-        ! store base index value
-    }
+  let ! write (base : Addr) (cursor : Option Int) (view : ByteSlice) : Ret (Option Int) =
+    match cursor
+    | +None() => ret +None()
+    | +Some(start) =>
+      do count <- ! byte_slice/length view;
+      ! int/eq (Ret (Option Int)) count 0 { ret cursor } {
+        do target <- ! unsafe/offset base start;
+        ! copy_to Addr (Ret (Option Int)) view target memory/copy_from_byte_array
+          { fn _ => ret +None() } {
+          do next <- ! int/add start count;
+          ret +Some(next)
+        }
+      }
+    end
   in
   let ! copy (A : VType) (R : CType) (allocator : Alloc) (output : Output A)
-    (view : ByteSlice) (count : Int) (convert : MapByte)
+    (view : ByteSlice) (count : Int)
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
   : R =
       do width <- ! byte_slice/length view;
@@ -88,13 +100,17 @@ begin
       | +Right(size) =>
         ! build A R allocator output size {
           fn base =>
-            let fix loop (index : Int) (remaining : Int) : Ret Int =
+            let fix loop (index : Int) (remaining : Int) : Ret (Option Int) =
               match remaining
-              | 0 => ret index
+              | 0 => ret +Some(index)
               | _ =>
-                do next <- ! write base index view convert;
-                do rest <- ! int/sub remaining 1;
-                ! loop next rest
+                do written <- ! write base +Some(index) view;
+                match written
+                | +None() => ret +None()
+                | +Some(next) =>
+                  do rest <- ! int/sub remaining 1;
+                  ! loop next rest
+                end
               end
             in
             ! loop 0 count
@@ -109,16 +125,30 @@ begin
         (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
       : R =
           do bytes <- ! window view;
-          ! copy A R allocator output bytes count unchanged no cleanup yes
+          ! copy A R allocator output bytes count no cleanup yes
       in
       let ! repeat (view : View) (count : Int) : Ret A =
         ! require A { ! try_repeat (Result A) heap view count }
       in
-      let ! try_to_ascii_lowercase (R : CType) (allocator : Alloc) (view : View)
+      let ! map_ascii (convert : MapByte) (R : CType) (allocator : Alloc) (view : View)
         (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
       : R =
           do bytes <- ! window view;
-          ! copy A R allocator output bytes 1 ascii/lowercase no cleanup yes
+          do width <- ! byte_slice/length bytes;
+          ! build A R allocator output width {
+            fn base =>
+              do written <- ! byte_slice/fold_left Int bytes 0 {
+                fn index byte =>
+                  do value <- ! convert byte;
+                  ! store base index value
+              };
+              ret +Some(written)
+          } no cleanup yes
+      in
+      let ! try_to_ascii_lowercase (R : CType) (allocator : Alloc) (view : View)
+        (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
+      : R =
+          ! map_ascii ascii/lowercase R allocator view no cleanup yes
       in
       let ! to_ascii_lowercase (view : View) : Ret A =
         ! require A { ! try_to_ascii_lowercase (Result A) heap view }
@@ -126,8 +156,7 @@ begin
       let ! try_to_ascii_uppercase (R : CType) (allocator : Alloc) (view : View)
         (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (A -> R))
       : R =
-          do bytes <- ! window view;
-          ! copy A R allocator output bytes 1 ascii/uppercase no cleanup yes
+          ! map_ascii ascii/uppercase R allocator view no cleanup yes
       in
       let ! to_ascii_uppercase (view : View) : Ret A =
         ! require A { ! try_to_ascii_uppercase (Result A) heap view }
@@ -143,14 +172,14 @@ begin
       yes : Thk (ByteArray -> R)
     )
   : R =
-      ! copy ByteArray R allocator array_output view 1 unchanged no cleanup yes
+      ! copy ByteArray R allocator array_output view 1 no cleanup yes
   in
   let ! to_byte_array (view : ByteSlice) : Ret ByteArray =
     ! require ByteArray { ! try_to_byte_array (Result ByteArray) heap view }
   in
-  let ! write_text (base : Addr) (start : Int) (view : Str) : Ret Int =
+  let ! write_text (base : Addr) (start : Option Int) (view : Str) : Ret (Option Int) =
     do bytes <- ! str/as_byte_slice view;
-    ! write base start bytes unchanged
+    ! write base start bytes
   in
   let ! try_append (R : CType) (allocator : Alloc) (left : String) (right : String)
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (String -> R))
@@ -163,10 +192,14 @@ begin
       | +Right(size) =>
         ! build String R allocator text_output size {
           fn base =>
-            do first <- ! string/as_str left;
-            do second <- ! string/as_str right;
-            do next <- ! write_text base 0 first;
-            ! write_text base next second
+            do first <- ! string/as_byte_array left;
+            do second <- ! string/as_byte_array right;
+            let R = Ret (Option Int) in
+            let failed : Thk (Int -> R) = { fn _ => ret +None() } in
+            ! memory/copy_from_byte_array R first 0 base a failed {
+              do tail <- ! unsafe/offset base a;
+              ! memory/copy_from_byte_array R second 0 tail b failed { ret +Some(size) }
+            }
         } no cleanup yes
       end
   in
@@ -181,9 +214,10 @@ begin
         | +Nil() =>
           ! build String R allocator text_output total {
             fn base =>
-              ! list/fold_left Char Int chars 0 {
+              do written <- ! list/fold_left Char Int chars 0 {
                 fn index ch => ! encode/write ch index { ! store base }
-              }
+              };
+              ret +Some(written)
           } no cleanup yes
         | +Cons(ch, tail) =>
           do count <- ! encode/size ch;
@@ -204,7 +238,7 @@ begin
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R)) (yes : Thk (String -> R))
   : R =
       do bytes <- ! str/as_byte_slice view;
-      ! copy String R allocator text_output bytes 1 unchanged no cleanup yes
+      ! copy String R allocator text_output bytes 1 no cleanup yes
   in
   let ! try_many (R : CType) (allocator : Alloc) (separator : Option Str) (views : List Str)
     (no : Thk (Fault -> R)) (cleanup : Thk (Option Fault -> Fault -> R))
@@ -219,11 +253,11 @@ begin
           fn size =>
             ! build String R allocator text_output size {
               fn base =>
-                do start <- ! write_text base 0 first;
+                do start <- ! write_text base +Some(0) first;
                 match separator
-                | +None() => ! list/fold_left Str Int rest start { ! write_text base }
+                | +None() => ! list/fold_left Str (Option Int) rest start { ! write_text base }
                 | +Some(sep) =>
-                  ! list/fold_left Str Int rest start {
+                  ! list/fold_left Str (Option Int) rest start {
                     fn index view =>
                       do after <- ! write_text base index sep;
                       ! write_text base after view
@@ -252,11 +286,14 @@ begin
       | +Some(size) =>
         ! build String R allocator text_output size {
           fn base =>
-            ! replace_ops/walk (Ret Int) view pattern replacement limit {
+            ! replace_ops/walk (Ret (Option Int)) view pattern replacement limit {
               fn index piece next =>
-                do written <- ! write base index piece unchanged;
-                ! next written
-            } { fn count => ret count }
+                do written <- ! write base +Some(index) piece;
+                match written
+                | +None() => ret +None()
+                | +Some(pos) => ! next pos
+                end
+            } { fn count => ret +Some(count) }
         } no cleanup yes
       end
   in

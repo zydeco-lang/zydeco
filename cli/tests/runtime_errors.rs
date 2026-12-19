@@ -87,6 +87,7 @@ let denied : @(import({contract:?})) = (
     #free = memory/free,
     #retain = memory/retain,
     #copy = memory/copy,
+    #copy_from_byte_array = memory/copy_from_byte_array,
     #fill = memory/fill,
     #load_addr = memory/load_addr,
     #store_addr = memory/store_addr,

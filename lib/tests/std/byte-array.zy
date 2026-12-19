@@ -28,6 +28,42 @@ let ! check_window (next : Thk OS) : OS =
       }
   }
 in
+-- Reject invalid managed ranges before the first write, even on 32-bit targets.
+let ! ranges (array : ByteArray) (next : Thk OS) : OS =
+  do zero <- ! memory/null;
+  ! memory/copy_from_byte_array OS array 9 zero 0 fault {
+    ! memory/allocate OS 3 1 fault {
+      fn p =>
+        let ! reject (at : Int) (n : Int) (done : Thk OS) : OS =
+          ! memory/copy_from_byte_array OS array at p n {
+            fn code => ! int/eq OS code 0 done fail
+          } fail
+        in
+        let ! copy_last =
+          do target <- ! memory/offset p 1;
+          ! memory/copy_from_byte_array OS array 7 target 2 fault {
+            ! memory/to_byte_array OS p 3 fault {
+              fn output =>
+                ! memory/free OS p 3 1 fault {
+                  ! expect output 0 42 { ! expect output 1 0 { ! expect output 2 128 next } }
+                }
+            }
+          }
+        in
+        ! memory/fill OS p 3 42 {
+          ! reject -1 1 {
+            ! reject 8 2 {
+              ! reject 10 0 {
+                ! reject 0 -1 {
+                  ! reject 4294967296 1 { ! reject 1 4294967296 copy_last }
+                }
+              }
+            }
+          }
+        }
+    }
+  }
+in
 let ! check_snapshot (array : ByteArray) : OS =
   do size <- ! raw/length array;
   ! int/eq OS size 9 {
@@ -36,7 +72,7 @@ let ! check_snapshot (array : ByteArray) : OS =
         ! expect array 8 128 {
           ! absent array -1 {
             ! absent array 9 {
-              ! absent array 4294967296 { ! process/exit 0 }
+              ! absent array 4294967296 { ! ranges array { ! process/exit 0 } }
             }
           }
         }

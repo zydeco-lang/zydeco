@@ -24,7 +24,9 @@ use zydeco_machine::{
 };
 
 use crate::{
-    bytes::{borrow_heap_bytes, checked_bytes, heap_bytes_words, write_heap_bytes},
+    bytes::{
+        borrow_heap_bytes, checked_bytes, copy_from_byte_array, heap_bytes_words, write_heap_bytes,
+    },
     io::{HostIoError, HostIoRuntime, LineInput, ReaderHandle, WriterHandle},
     random::random_signed_int,
     string::{borrow_heap_str, parse_signed_int},
@@ -423,6 +425,21 @@ pub extern "C" fn zydeco_memory_retain(
         .and_then(|layout| unsafe { host.retained.retain(address_from_word(address), layout) })
         .map(|()| None);
     host.transfer_memory_result(result, error, success)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zydeco_memory_copy_from_byte_array(
+    source: u64, offset: u64, destination: u64, count: u64, error: u64, success: u64,
+) -> *const HostTransfer<u64> {
+    let result = unsafe {
+        copy_from_byte_array(
+            borrow_heap_bytes(source as usize),
+            decode_signed(offset),
+            address_from_word(destination),
+            decode_signed(count),
+        )
+    };
+    state().transfer_memory_result(result.map(|()| None), error, success)
 }
 
 #[unsafe(no_mangle)]

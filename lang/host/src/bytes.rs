@@ -11,6 +11,24 @@ pub fn byte_at(bytes: &[u8], index: i64) -> Option<u8> {
     bytes.get(usize::try_from(index).ok()?).copied()
 }
 
+/// Copy one window synchronously. Reject an invalid source before touching the destination.
+///
+/// # Safety
+/// For a valid nonempty range the destination must be live, writable for `count` bytes and
+/// disjoint from the immutable owner. No managed pointer may escape the call.
+pub unsafe fn copy_from_byte_array(
+    bytes: &[u8], offset: i64, destination: Address, count: i64,
+) -> Result<(), MemoryError> {
+    let offset = usize::try_from(offset).map_err(|_| MemoryError::InvalidLayout)?;
+    let count = usize::try_from(count).map_err(|_| MemoryError::InvalidLayout)?;
+    let source =
+        bytes.get(offset..).and_then(|tail| tail.get(..count)).ok_or(MemoryError::InvalidLayout)?;
+    if !source.is_empty() {
+        unsafe { ptr::copy_nonoverlapping(source.as_ptr(), destination.pointer(), source.len()) };
+    }
+    Ok(())
+}
+
 /// Check the count before borrowing the source of a managed byte array.
 ///
 /// # Safety
@@ -61,6 +79,35 @@ pub unsafe fn borrow_heap_bytes<'a>(raw: Word) -> &'a [u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_checks_the_whole_range_before_writing() {
+        let bytes = &[0, 0xff, 0x80];
+        let mut out = [42; 4];
+        let target = Address::from_pointer(out.as_mut_ptr()).offset(1);
+        for (start, count) in [
+            (-1, 1),
+            (0, -1),
+            (3, 1),
+            (4, 0),
+            (2, 2),
+            (1 << 32, 1),
+            (1, 1 << 32),
+            (i64::MAX, i64::MAX),
+        ] {
+            assert_eq!(
+                unsafe { copy_from_byte_array(bytes, start, target, count) },
+                Err(MemoryError::InvalidLayout)
+            );
+            assert_eq!(out, [42; 4]);
+        }
+        unsafe {
+            copy_from_byte_array(&[], 0, Address::NULL, 0).unwrap();
+            copy_from_byte_array(bytes, 3, Address::NULL, 0).unwrap();
+            copy_from_byte_array(bytes, 1, target, 2).unwrap();
+        }
+        assert_eq!(out, [42, 0xff, 0x80, 42]);
+    }
 
     #[test]
     fn managed_bytes_copy_binary_data_and_check_indices() {

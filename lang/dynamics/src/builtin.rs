@@ -109,6 +109,7 @@ impl BuiltinRuntime {
                     }
                 },
                 | Role::MemoryCopy
+                | Role::MemoryCopyFromByteArray
                 | Role::MemoryFill
                 | Role::MemoryNull
                 | Role::MemoryAllocate

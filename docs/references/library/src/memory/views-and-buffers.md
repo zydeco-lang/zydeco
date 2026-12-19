@@ -474,8 +474,11 @@ A total of zero returns `""` without scratch space.
 For a positive total `n`, all three operations request exactly `n` bytes at alignment 1
 from the [allocator](manual-memory.md#allocation-and-release) once, even for a single whole-string view.
 The second pass writes the views and any separators directly into that allocation in output order.
-It builds no intermediate strings or list of interleaved views.
-Only a completed store advances the initialized prefix.
+It builds no intermediate strings or list of interleaved views. Each nonempty view contributes one
+[checked range copy](../../../language/src/primitives-and-capabilities.md#managed-byte-arrays).
+The private writer retains the exact base and count of a nested slice.
+Only a successful copy advances the initialized prefix.
+A rejected range stops further writes, skips publication and follows the `Bounds` release path.
 Once the prefix equals `n`, one call to `memory/to_string` validates UTF-8 and copies the bytes into a managed string.
 The result preserves embedded NUL bytes and has no dependency on the source or the scratch address.
 The caller owns no manual allocation.
@@ -489,7 +492,7 @@ and `str/try_join R allocator separator views no cleanup yes` share the followin
 | Empty input or successful import and release | `yes result` |
 | Total length exceeds `Int` | `no Overflow` before allocation |
 | Reservation rejected | `no fault`, without a release |
-| Missing byte or rejected import, followed by successful release | `no fault` with `Bounds` or the import fault |
+| Rejected range or import, followed by successful release | `no fault` with `Bounds` or the import fault |
 | Release failed after successful import | `cleanup None release_fault` |
 | Release failed after an earlier error | `cleanup (Some fault) release_fault` |
 
@@ -531,6 +534,8 @@ Multiplication beyond `Int.MAX` selects `no Overflow`.
 Both checks precede allocation. Zero repetitions and empty inputs produce empty results without scratch storage.
 
 Every positive result uses one exact-size scratch allocation at alignment 1 and a single managed import.
+Snapshots and repetition copy complete ranges.
+Case conversion visits each byte because the mapping can change it.
 Text uses `memory/to_string` and binary output uses `memory/to_byte_array`.
 Release precedes delivery, including on import failure.
 Convenience operations use the heap and stop on resource failure.

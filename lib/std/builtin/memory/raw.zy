@@ -37,6 +37,12 @@ begin
       )
     )
   * (
+      @[builtin(memory_copy_from_byte_array)] (
+        #copy_from_byte_array :: Thk (
+          forall (R : CType) . ByteArray -> Int -> Addr -> Int -> Thk (Int -> R) -> Thk R -> R)
+      )
+    )
+  * (
       @[builtin(memory_fill)] (
         #fill :: Thk (
           forall (R : CType) . Addr -> Int -> UInt8 -> Thk R -> R)

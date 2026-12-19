@@ -1,7 +1,10 @@
 //! Portable raw memory helpers for native Cranelift targets.
 
 use super::clif::ClifRuntimeInstance;
-use zydeco_host::{bytes::checked_bytes, string::borrow_heap_str};
+use zydeco_host::{
+    bytes::{borrow_heap_bytes, checked_bytes, copy_from_byte_array},
+    string::borrow_heap_str,
+};
 use zydeco_machine::{
     clif::ClifVmCtxHeader,
     memory::{Address, MemoryError, MemoryLayout},
@@ -70,6 +73,24 @@ pub extern "C" fn zydeco_clif_memory_retain(
     })
     .map(|()| None);
     finish_memory_branch(instance, result, error, success);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zydeco_clif_memory_copy_from_byte_array(
+    vmctx: *mut ClifVmCtxHeader, source: Word, offset: Word, destination: Word, count: Word,
+    error: Word, success: Word,
+) {
+    let instance = unsafe { ClifRuntimeInstance::from_vmctx(vmctx) };
+    // No allocation or continuation transfer while the managed payload is borrowed.
+    let result = unsafe {
+        copy_from_byte_array(
+            borrow_heap_bytes(source),
+            Immediate::decode_signed(offset),
+            Address::from_exposed(destination),
+            Immediate::decode_signed(count),
+        )
+    };
+    finish_memory_branch(instance, result.map(|()| None), error, success);
 }
 
 #[unsafe(no_mangle)]

@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn builtin_catalog_is_complete_unique_and_consistent() {
         let all: alloc::vec::Vec<_> = BuiltinValueRole::all().collect();
-        assert_eq!(all.len(), 10 * 2 + 2 * 2 + 34);
+        assert_eq!(all.len(), 10 * 2 + 2 * 2 + 35);
         for removed in ["int_add", "float64_add", "str_append", "char_codepoint", "int64_from_int"]
         {
             assert_eq!(BuiltinValueRole::from_source_name(removed), None);

@@ -90,6 +90,17 @@ initialized bytes that stay live and unchanged throughout the copy.
 The caller retains ownership and may overwrite or release writable storage after success.
 Every byte pattern is valid. Managed allocation exhaustion follows the target runtime policy.
 
+`memory/copy_from_byte_array R array start destination count error success` writes a managed byte range
+into caller-owned storage.
+It accepts exactly `0 <= start <= length` and `0 <= count <= length - start`.
+A rejected range selects `error` with `InvalidLayout` (code 0) before writing anything.
+The runtime checks both full-width arguments before narrowing on Wasm.
+Zero bytes permit a null destination.
+Otherwise the caller guarantees a writable, live span of `count` bytes disjoint from the managed object.
+The operation invokes `success` without an argument after the copy.
+It borrows the owner synchronously, exposes no managed pointer and performs no managed allocation
+while the payload is borrowed.
+
 ## Text and Raw Scalar Storage
 
 The `text` group of `std/primitive/ops` has four operations.

@@ -69,6 +69,20 @@ impl MemoryRuntime {
                 unsafe { Self::address(&args[0]).store_address(Self::address(&args[1])) };
                 return Ok(Self::resume(&args[2], []));
             }
+            | Role::MemoryCopyFromByteArray => {
+                let SemValue::Host(HostValue::ByteArray(bytes)) = &args[0] else {
+                    unreachable!("typed ByteArray")
+                };
+                unsafe {
+                    zydeco_host::bytes::copy_from_byte_array(
+                        bytes,
+                        Self::integer(&args[1]),
+                        Self::address(&args[2]),
+                        Self::integer(&args[3]),
+                    )
+                }
+                .map(|()| vec![])
+            }
             | Role::MemoryCopy => {
                 let count = Self::integer(&args[2]) as usize;
                 if count != 0 {

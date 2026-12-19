@@ -2,18 +2,29 @@ let (/numeric; /byte_array) = @(import("../primitive/package.zy")) in
 let int = numeric/int in
 let ByteSliceSig =
   exists (= ByteSlice : VType) .
-    (
-      #byte_slice ::
-        (#from_byte_array :: Thk (ByteArray -> Ret ByteSlice))
-      * (#length :: Thk (ByteSlice -> Ret Int))
-      * (#get :: Thk (ByteSlice -> Int -> Ret (Option UInt8)))
-      * (#slice :: Thk (ByteSlice -> Int -> Int -> Ret (Option ByteSlice)))
-      * (
-          #fold_left :: Thk (
-            forall (B : VType) . ByteSlice -> B -> Thk (B -> UInt8 -> Ret B) -> Ret B
+      (
+        #byte_slice ::
+          (#from_byte_array :: Thk (ByteArray -> Ret ByteSlice))
+        * (#length :: Thk (ByteSlice -> Ret Int))
+        * (#get :: Thk (ByteSlice -> Int -> Ret (Option UInt8)))
+        * (#slice :: Thk (ByteSlice -> Int -> Int -> Ret (Option ByteSlice)))
+        * (
+            #fold_left :: Thk (
+              forall (B : VType) . ByteSlice -> B -> Thk (B -> UInt8 -> Ret B) -> Ret B
+            )
           )
+      )
+    * (
+        #copy_to :: Thk (
+          forall (Addr : VType) (R : CType) .
+               ByteSlice -> Addr
+            -> Thk (
+                 forall (C : CType) .
+                   ByteArray -> Int -> Addr -> Int -> Thk (Int -> C) -> Thk C -> C
+               )
+            -> Thk (Int -> R) -> Thk R -> R
         )
-    )
+      )
 in
 -- The absolute base and count satisfy 0 <= base <= base + count <= array length.
 let ByteSlice = ByteArray * Int * Int in
@@ -67,8 +78,19 @@ let ! fold_left (B : VType)
     in
     ! loop base initial
 in
+-- The internal writer receives the exact absolute range. Public views keep their representation sealed.
+let ! copy_to (Addr : VType) (R : CType) ((array, base, count) : ByteSlice) (target : Addr)
+  (
+    copy : Thk (
+      forall (C : CType) . ByteArray -> Int -> Addr -> Int -> Thk (Int -> C) -> Thk C -> C
+    )
+  )
+  (no : Thk (Int -> R)) (yes : Thk R)
+: R =
+    ! copy R array base target count no yes
+in
 seal
   (
     = ByteSlice,
-    #byte_slice = (= from_byte_array, = length, = get, = slice, = fold_left)
+    #byte_slice = (= from_byte_array, = length, = get, = slice, = fold_left), = copy_to
   ) : ByteSliceSig

@@ -666,6 +666,7 @@ macro_rules! define_builtins {
 define_builtins! {
     (MemoryNull, "memory_null", "memory_null", 0, Returning, None, BuiltinOperationAbi::pure([], Atom::Addr)),
     (MemoryCopy, "memory_copy", "memory_copy", 4, Control, None, BuiltinOperationAbi::memory_success([Atom::Addr, Atom::Addr, INT], None)),
+    (MemoryCopyFromByteArray, "memory_copy_from_byte_array", "memory_copy_from_byte_array", 6, Control, None, BuiltinOperationAbi::memory_operation([Atom::ByteArray, INT, Atom::Addr, INT], None)),
     (MemoryFill, "memory_fill", "memory_fill", 4, Control, None, BuiltinOperationAbi::memory_success([Atom::Addr, INT, Atom::Integer(IntegerType::UInt8)], None)),
     (MemoryAllocate, "memory_allocate", "memory_allocate", 4, Control, None, BuiltinOperationAbi::memory_operation([INT, INT], Some(Atom::Addr))),
     (MemoryFree, "memory_free", "memory_free", 5, Control, None, BuiltinOperationAbi::memory_operation([Atom::Addr, INT, INT], None)),

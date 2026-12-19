@@ -45,7 +45,7 @@ do +Some(left, tail) <- ! str/split_at view 2;
 do +Some(nul, right) <- ! str/split_at tail 1;
 let pieces : List Str = +Cons(empty, +Cons(left, +Cons(nul, +Cons(empty, +Cons(right, +Nil()))))) in
 -- Simulate an import error by asking the real importer to stop inside the last scalar.
-let truncated : Memory = (
+let val truncated (reject : Bool) : Memory = (
   = Addr,
   #memory = (
     #null = memory/null,
@@ -54,6 +54,16 @@ let truncated : Memory = (
     #free = memory/free,
     #retain = memory/retain,
     #copy = memory/copy,
+    #copy_from_byte_array = {
+      fn R source start destination count error success =>
+        let forward = {
+          ! memory/copy_from_byte_array R source start destination count error success
+        } in
+        match reject
+        | +False() => ! forward
+        | +True() => ! numeric/int/eq R count 5 { ! error 0 } forward
+        end
+    },
     #fill = memory/fill,
     #load_addr = memory/load_addr,
     #store_addr = memory/store_addr,
@@ -70,9 +80,11 @@ let truncated : Memory = (
 ) in
 let (/whole) = provider |> (@(import("../../std/text/materialize.zy"))) in
 do chars <- ! string/to_chars expected;
-let (/str = broken; /byte_slice = broken_slice; /whole = corrupt) = truncated |> (
+let (/str = broken; /byte_slice = broken_slice; /whole = corrupt) = truncated +False() |> (
   @(import("../../std/text/materialize.zy"))
 ) in
+-- Reject the second range only, after writing the two-byte prefix.
+let (/whole = rejected) = truncated +True() |> (@(import("../../std/text/materialize.zy"))) in
 do window <- ! str/as_byte_slice view;
 -- The event byte must move from 0 to 1 on allocation and from 1 to 2 on release.
 ! heap/allocate OS 1 1 no {
@@ -202,9 +214,23 @@ do window <- ! str/as_byte_slice view;
           ! bool/if OS same bad_free fail
         }
     } in
+    let ! rejected_copy = ! rejected/try_append OS normal "é" "\0🙂" {
+      fn fault =>
+        @[partial]
+        let +Bounds() = fault in
+        ! released copied
+    } cleanup unexpected in
+    let ! rejected_both = ! rejected/try_append OS faulty "é" "\0🙂" no {
+      fn prior fault =>
+        @[partial]
+        let +Some(+Bounds()) = prior in
+        @[partial]
+        let +InvalidLayout() = fault in
+        ! released rejected_copy
+    } unexpected in
     let ! appended = ! exercise
       { fn alloc => ! whole/try_append OS alloc "é" "\0🙂" }
-      { fn alloc => ! corrupt/try_append OS alloc "é" "\0🙂" } copied in
+      { fn alloc => ! corrupt/try_append OS alloc "é" "\0🙂" } rejected_both in
     let ! encoded = ! exercise
       { fn alloc => ! whole/try_from_chars OS alloc chars }
       { fn alloc => ! corrupt/try_from_chars OS alloc chars } appended in
