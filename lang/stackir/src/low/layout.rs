@@ -8,8 +8,11 @@ use super::{
 };
 use rustc_hash::FxHashMap;
 
+mod returns;
 #[cfg(test)]
 mod tests;
+
+use returns::ConstructorReturns;
 
 /// A single word of the explicit stack prefix, in consumption order.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -144,6 +147,7 @@ impl CaptureLayouts {
 pub struct CallLayout<'p> {
     arena: &'p SpsLowInnerArena,
     unboxing: LocalUnboxing,
+    returns: ConstructorReturns,
 }
 
 impl<'p> CallLayout<'p> {
@@ -153,7 +157,27 @@ impl<'p> CallLayout<'p> {
         let arena = &program.arena().inner;
         let unboxing = LocalUnboxing::with_policy(program, policy);
         unboxing.captures.check(arena)?;
-        Ok(Self { arena, unboxing })
+        let returns = ConstructorReturns::select(program, policy);
+        Ok(Self { arena, unboxing, returns })
+    }
+
+    /// Optional leading tag and ordinary value word in stack consumption order.
+    pub fn jump_argument(&self, argument: EntryArgument) -> (Option<usize>, ValueId) {
+        if let EntryArgument::Continuation { result } = argument
+            && self.returns.producers.contains(result)
+            && let Value::Ctor(Ctor(ref tag, payload)) = self.arena.values[result]
+        {
+            return (Some(tag.idx), payload);
+        }
+        (None, argument.word().1)
+    }
+
+    pub fn constructor_entry(&self, pattern: VPatId) -> bool {
+        self.returns.entries.contains(pattern)
+    }
+
+    pub fn constructor_match(&self, scrut: ValueId) -> bool {
+        self.returns.matches.contains(scrut)
     }
 
     pub fn unboxing(&self) -> &LocalUnboxing {

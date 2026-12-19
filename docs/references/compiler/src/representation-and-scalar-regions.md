@@ -80,7 +80,8 @@ The entry consumes `1 + len(E)` words and leaves exactly `S`.
 In the ordinary case it matches a single environment word.
 In the expanded case field `i` meets the pattern that would have projected field `i`.
 An empty environment has no bindings.
-A result or a closure environment always travels in one word.
+A closure environment always travels in one word. A result normally does too.
+[Constructor results from callbacks](#constructor-results-from-callbacks) can use a second word.
 
 | Saved environment | Words in `E` | Entry bindings after `r` |
 | --- | --- | --- |
@@ -119,6 +120,42 @@ A `JumpLabel` supplies no administrative word.
 The [layout tests](../../../../lang/stackir/src/low/layout/tests.rs) check both views and deliberately corrupt a row.
 The [space measurements](../../../evaluations/2026-12-18-call-layout/README.md) separate eliminated tuple allocations
 from peak live stack depth.
+
+### Constructor Results from Callbacks
+
+A branch operation can pass control to a thunk that returns a constructor to a waiting match.
+`Local` and `Shared` can keep the tag and payload separate on this private return path.
+Both emitters use [the same proof](../../../../lang/stackir/src/low/layout/returns.rs) for the whole group.
+`Boxed` and `Direct` keep the ordinary result word.
+
+The ABI classifier must quantify over the branch result computation.
+Every callback must consume its declared arguments and return a constructor with unit
+or variable payload to the ambient continuation.
+A literal callback or its single-use binding supplies the code.
+Self references and indirect targets disqualify it.
+A nonrecursive label can wrap the operation if all its paths consume the same argument count
+and return this way, including direct constructor exits.
+Every call must supply a compatible literal continuation.
+
+The continuation must match the result with constructor patterns.
+Stack bindings before the match stay in place.
+An empty rematch in a failure arm still fails there.
+Any other use of the result, including a capture, rules out the change for every member of the group.
+Unit-only groups keep their immediate representation.
+
+`jump_argument` supplies a tagged constructor index and the ordinary payload word in consumption order.
+The receiver saves the extra tag locally before `entry` binds the payload in the original result slot.
+The payload remains a normal GC root.
+The match dispatches on the saved tag and binds the payload directly.
+Opening and installing continuations still follow the same protocol.
+
+```text
+resume(k, C(v), E ++ S) = enter(k, [index(C), v] ++ E ++ S)
+```
+
+The receiver consumes `2 + len(E)` words, leaving `S`.
+A nullary exit supplies the unit word for `v`.
+Neither the callback arguments nor the outer continuation require a new public ABI.
 
 ## Host Control Transfers
 

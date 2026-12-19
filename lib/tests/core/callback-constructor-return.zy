@@ -1,0 +1,90 @@
+param (/OS = _; builtin) : @(import("../../std/builtin.zy")) in
+let (/numeric; /text) = @(import("../../std/primitive/package.zy")) in
+let (/with_trace) = builtin |> (@(import("../effects/effect-test-basis.zy"))) in
+begin
+  let Narrowed =
+    data
+    | +Overflow : Unit
+    | +Fits : Int
+    end
+  that
+  let Scalar =
+    data
+    | +Invalid : Unit
+    | +Decoded : Char
+    end
+  that
+
+  ! with_trace {
+    fn mark read _ =>
+      -- The success arms come first, opposite to the callback order.
+      let ! decode (wide : Int64) : Ret Int =
+        do narrowed <- ! numeric/int64/to_int (Ret Narrowed) wide { ret +Overflow() } {
+          fn n => ret +Fits(n)
+        };
+        match narrowed
+        | +Fits(code) =>
+          do scalar <- ! text/char/from_codepoint (Ret Scalar) code { ret +Invalid() } {
+            fn ch => ret +Decoded(ch)
+          };
+          match scalar
+          | +Decoded(ch) =>
+            do _ <- ! mark 1;
+            ! text/char/codepoint ch
+          | +Invalid() =>
+            do _ <- ! mark 2;
+            ret -1
+          end
+        | +Overflow() =>
+          do _ <- ! mark 3;
+          ret -2
+        end
+      in
+
+      -- Same callbacks as decode, but each thunk retains the whole matched value.
+      let ! save (wide : Int64) : Ret (Thk (Ret Narrowed)) =
+        do whole <- ! numeric/int64/to_int (Ret Narrowed) wide { ret +Overflow() } {
+          fn n => ret +Fits(n)
+        };
+        match whole
+        | +Fits(_) =>
+          do _ <- ! mark 4;
+          ret { ret whole }
+        | +Overflow() =>
+          do _ <- ! mark 5;
+          ret { ret whole }
+        end
+      in
+
+      -- Only the chosen callback may run, and its effect must precede the match arm.
+      let ! observe (code : Int) : Ret Unit =
+        do scalar <- ! text/char/from_codepoint (Ret Scalar) code {
+          do _ <- ! mark 8;
+          ret +Invalid()
+        } {
+          fn ch =>
+            do _ <- ! mark 6;
+            ret +Decoded(ch)
+        };
+        match scalar
+        | +Decoded(_) => ! mark 7
+        | +Invalid() => ! mark 9
+        end
+      in
+      do zero <- ! decode 0;
+      do smile <- ! decode 128578;
+      do surrogate <- ! decode 55296;
+      do overflow <- ! decode 4611686018427387904;
+      do saved <- ! save -42;
+      do rejected <- ! save -4611686018427387905;
+      do _ <- ! observe smile;
+      do _ <- ! observe surrogate;
+      do failed <- ! rejected;
+      do kept <- ! saved;
+      do trace <- ! read;
+      match (zero, smile, surrogate, overflow, kept, failed, trace)
+      | (0, 128578, -1, -2, +Fits(-42), +Overflow(), 1123456789) => ret 0
+      | _ => ret 1
+      end
+  }
+end

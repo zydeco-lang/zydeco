@@ -102,6 +102,8 @@ struct LocalPlan {
     variables: HashMap<DefId, u32>,
     values: HashMap<ValueId, u32>,
     patterns: HashMap<VPatId, u32>,
+    // A continuation may need its tag after intervening code has reused the scratch locals.
+    constructor_tag: Option<u32>,
     scratch_word: u32,
     scratch_payload: u32,
     result: u32,
@@ -141,6 +143,14 @@ impl LocalPlan {
         patterns.sort_unstable();
         let patterns = Self::assign(patterns, &mut next, "SPS pattern count")?;
 
+        let constructor_tag = match case.entry {
+            | Some(sps::EntryParameters::Continuation { result, .. })
+                if plan.layout.constructor_entry(result) =>
+            {
+                Some(Self::take(&mut next, "SPS local count")?)
+            }
+            | _ => None,
+        };
         let scratch_word = Self::take(&mut next, "SPS local count")?;
         let scratch_payload = Self::take(&mut next, "SPS local count")?;
         let result = Self::take(&mut next, "SPS local count")?;
@@ -156,6 +166,7 @@ impl LocalPlan {
             variables,
             values,
             patterns,
+            constructor_tag,
             scratch_word,
             scratch_payload,
             result,
@@ -257,7 +268,7 @@ impl CaseNodeCollector<'_> {
                     self.visit_stack(*stack);
                 }
                 | Computation::Ext(sps::CompuExt::Jump(sps::Jump { target, argument, stack })) => {
-                    self.visit_value(argument.word().1);
+                    self.visit_value(self.plan.layout.jump_argument(*argument).1);
                     self.visit_stack(*stack);
                     self.visit_value(*target);
                 }
@@ -701,6 +712,11 @@ impl<'a> CaseEncoder<'a> {
         let mut encoder =
             Self { plan, symbols, locals, function, depth: 0, local_labels: HashMap::new() };
         if let Some(entry) = case.entry {
+            if let Some(tag) = encoder.locals.constructor_tag {
+                encoder.function.instruction(&WasmInstruction::LocalGet(0));
+                encoder.pop_frame();
+                encoder.function.instruction(&WasmInstruction::LocalSet(tag));
+            }
             for (_, pattern) in plan.layout.entry(entry) {
                 encoder.function.instruction(&WasmInstruction::LocalGet(0));
                 encoder.consume_argument(pattern)?;
@@ -840,9 +856,18 @@ impl<'a> CaseEncoder<'a> {
                         argument,
                         stack,
                     })) => {
-                        self.emit_value(argument.word().1)?;
+                        let (tag, value) = self.plan.layout.jump_argument(argument);
+                        if let Some(index) = tag {
+                            self.function.instruction(&WasmInstruction::I64Const(
+                                RuntimeWord::index(index)? as i64,
+                            ));
+                        }
+                        self.emit_value(value)?;
                         self.emit_stack(stack)?;
                         self.function.call(HostSections::PUSH_FUNCTION);
+                        if tag.is_some() {
+                            self.function.call(HostSections::PUSH_FUNCTION);
+                        }
                         self.emit_value(target)?;
                         self.emit_indirect_tail_call();
                         break;
@@ -969,6 +994,36 @@ impl<'a> CaseEncoder<'a> {
         })
     }
 
+    fn constructor_fields(
+        &mut self, scrut: ValueId, scrut_local: u32,
+    ) -> Result<(u32, u32), EmitError> {
+        if self.plan.layout.constructor_match(scrut) {
+            let tag = self.locals.constructor_tag.expect("constructor match in its continuation");
+            return Ok((tag, scrut_local));
+        }
+
+        // Immediate nullary constructors encode `RuntimeWord::index(tag)` with low bit 1;
+        // non-nullary constructors are 8-byte aligned heap pointers with low bit 0.
+        let tag_local = self.locals.scratch_word;
+        let payload_local = self.locals.scratch_payload;
+        self.function.instruction(&WasmInstruction::LocalGet(scrut_local));
+        self.function.instruction(&WasmInstruction::I64Const(1));
+        self.function.instruction(&WasmInstruction::I64And);
+        self.function.instruction(&WasmInstruction::I64Eqz);
+        self.function.instruction(&WasmInstruction::If(BlockType::Empty));
+        self.load_local_word(scrut_local, 0);
+        self.function.instruction(&WasmInstruction::LocalSet(tag_local));
+        self.load_local_word(scrut_local, 1);
+        self.function.instruction(&WasmInstruction::LocalSet(payload_local));
+        self.function.instruction(&WasmInstruction::Else);
+        self.function.instruction(&WasmInstruction::LocalGet(scrut_local));
+        self.function.instruction(&WasmInstruction::LocalSet(tag_local));
+        self.function.instruction(&WasmInstruction::I64Const(RuntimeWord::index(0)? as i64));
+        self.function.instruction(&WasmInstruction::LocalSet(payload_local));
+        self.function.instruction(&WasmInstruction::End);
+        Ok((tag_local, payload_local))
+    }
+
     fn emit_coprod_match(
         &mut self, scrut: ValueId, arms: Vec<sps::Matcher<VPatId, CompuId>>,
     ) -> Result<(), EmitError> {
@@ -979,26 +1034,7 @@ impl<'a> CaseEncoder<'a> {
             .iter()
             .all(|arm| matches!(self.plan.arena.vpats[&arm.binder], ValuePattern::Ctor(_)));
         if constructors {
-            // Immediate nullary constructors encode `RuntimeWord::index(tag)` with low bit 1;
-            // non-nullary constructors are 8-byte aligned heap pointers with low bit 0.
-            let tag_local = self.locals.scratch_word;
-            let payload_local = self.locals.scratch_payload;
-            self.function.instruction(&WasmInstruction::LocalGet(scrut_local));
-            self.function.instruction(&WasmInstruction::I64Const(1));
-            self.function.instruction(&WasmInstruction::I64And);
-            self.function.instruction(&WasmInstruction::I64Eqz);
-            self.function.instruction(&WasmInstruction::If(BlockType::Empty));
-            self.load_local_word(scrut_local, 0);
-            self.function.instruction(&WasmInstruction::LocalSet(tag_local));
-            self.load_local_word(scrut_local, 1);
-            self.function.instruction(&WasmInstruction::LocalSet(payload_local));
-            self.function.instruction(&WasmInstruction::Else);
-            self.function.instruction(&WasmInstruction::LocalGet(scrut_local));
-            self.function.instruction(&WasmInstruction::LocalSet(tag_local));
-            self.function.instruction(&WasmInstruction::I64Const(RuntimeWord::index(0)? as i64));
-            self.function.instruction(&WasmInstruction::LocalSet(payload_local));
-            self.function.instruction(&WasmInstruction::End);
-
+            let (tag_local, payload_local) = self.constructor_fields(scrut, scrut_local)?;
             for sps::Matcher { binder, tail } in arms {
                 let ValuePattern::Ctor(sps::Ctor(ctor, body)) =
                     self.plan.arena.vpats[&binder].clone()
@@ -1852,6 +1888,100 @@ mod tests {
                 .map(|pattern| callee.pattern(pattern).unwrap())
                 .collect();
             assert_eq!(bindings, expected);
+        }
+    }
+
+    #[test]
+    fn callback_constructor_return_uses_two_stack_words() {
+        use sps::*;
+        let mut arena = SpsLowArena::default();
+        let ctors =
+            [CtorIdx { idx: 0, name: "Left".into() }, CtorIdx { idx: 1, name: "Right".into() }];
+        let [none, some] = ctors.clone().map(|ctor| {
+            let [label, k, x] = std::array::from_fn(|_| arena.admin.fresh_def());
+            let has_arg = ctor.idx == 1;
+            let payload: ValueId =
+                if has_arg { x.build(&mut arena, None) } else { Triv.build(&mut arena, None) };
+            let result = Ctor(ctor, payload).build(&mut arena, None);
+            let body = Jump {
+                target: k.build(&mut arena, None),
+                argument: EntryArgument::Continuation { result },
+                stack: StackVar.build(&mut arena, None),
+            }
+            .build(&mut arena, None);
+            let mut body = OpenContinuation {
+                package: StackVar.build(&mut arena, None),
+                code: k.build(&mut arena, None),
+                body,
+            }
+            .build(&mut arena, None);
+            if has_arg {
+                body = LetArg {
+                    binder: Cons(x.build(&mut arena, None), StackVar),
+                    bindee: StackVar.build(&mut arena, None),
+                    tail: body,
+                }
+                .build(&mut arena, None);
+            }
+            let entry = EntryParameters::Closure { environment: Triv.build(&mut arena, None) };
+            let code = Block { label, entry, body }.build(&mut arena, None);
+            ClosurePackage { code, environment: Triv.build(&mut arena, None) }
+                .build(&mut arena, None)
+        });
+        let label = arena.admin.fresh_def();
+        let r = arena.admin.fresh_def();
+        let result = r.build(&mut arena, None);
+        let entry =
+            EntryParameters::Continuation { result, environment: Hole.build(&mut arena, None) };
+        let arms = ctors.map(|ctor| {
+            let tail = if ctor.idx == 0 {
+                // An empty re-match must fail without dereferencing the payload.
+                SCoprodMatch { scrut: r.build(&mut arena, None), arms: vec![] }
+                    .build(&mut arena, None)
+            } else {
+                SHole(StackVar.build(&mut arena, None)).build(&mut arena, None)
+            };
+            Matcher {
+                binder: Ctor(ctor, Hole.build(&mut arena, None)).build(&mut arena, None),
+                tail,
+            }
+        });
+        let body = SCoprodMatch { scrut: r.build(&mut arena, None), arms: arms.into() }
+            .build(&mut arena, None);
+        let code = Block { label, entry, body }.build(&mut arena, None);
+        let saved: ValueId = Literal::Integer(IntegerLiteral::Int(9)).build(&mut arena, None);
+        let residual = Cons(saved, StackVar.build(&mut arena, None)).build(&mut arena, None);
+        let mut stack = ContinuationPackage { code, residual }.build(&mut arena, None);
+        let scalar = Literal::Integer(IntegerLiteral::Int(65)).build(&mut arena, None);
+        for arg in [some, none, scalar] {
+            stack = Cons(arg, stack).build(&mut arena, None);
+        }
+        let function = ExternalFunction::Host(HostOp::Intrinsic(IntrinsicOp::CharFromCodepoint));
+        let root = ExternCall { function, stack }.build(&mut arena, None);
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::Duplicating).unwrap();
+        for &strategy in RepresentationStrategy::ALL {
+            let plan = ModulePlan::new(&program, strategy).unwrap();
+            let module = plan.encode().unwrap();
+            Validator::new().validate_all(module.as_bytes()).unwrap();
+            let split =
+                matches!(strategy, RepresentationStrategy::Local | RepresentationStrategy::Shared);
+            assert_eq!(plan.layout.constructor_entry(result), split);
+            for case in [1, 2] {
+                assert_eq!(
+                    Fixture::calls(&module, case, HostSections::PUSH_FUNCTION),
+                    1 + usize::from(split)
+                );
+            }
+            assert_eq!(Fixture::calls(&module, 2, plan.pair_function()), usize::from(!split));
+            assert_eq!(Fixture::calls(&module, 3, WasmRuntimeFailure::FUNCTION), 2);
+            assert_eq!(
+                Fixture::calls(&module, 3, HostSections::POP_FUNCTION),
+                2 + usize::from(split)
+            );
+            assert_eq!(
+                Fixture::case_ops(&module, 3).any(|op| matches!(op, Operator::I64Load { .. })),
+                !split
+            );
         }
     }
 

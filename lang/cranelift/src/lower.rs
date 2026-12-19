@@ -72,6 +72,8 @@ pub(crate) struct CaseEmitter<'a, 'b> {
     pub(crate) raw_scalars: RawScalarPlan,
     pub(crate) vmctx: ClifValue,
     sps_sp: Variable,
+    // The immediate tag dominates this case. Only the payload needs a movable binding.
+    constructor_tag: Option<ClifValue>,
     current_compu: CompuId,
     def_vars: HashMap<DefId, Vec<Variable>>,
     defined_defs: HashSet<DefId>,
@@ -107,6 +109,7 @@ pub(crate) fn emit_case(
         raw_scalars: RawScalarPlan::analyze(plan, case),
         vmctx,
         sps_sp,
+        constructor_tag: None,
         current_compu: case.body,
         def_vars: HashMap::new(),
         defined_defs: HashSet::new(),
@@ -119,6 +122,11 @@ pub(crate) fn emit_case(
     };
 
     if let Some(entry) = case.entry {
+        if let sps::EntryParameters::Continuation { result, .. } = entry
+            && plan.layout.constructor_entry(result)
+        {
+            emitter.constructor_tag = Some(emitter.pop_sps_word());
+        }
         for (_, pat) in plan.layout.entry(entry) {
             let word = emitter.pop_sps_word();
             emitter.bind_pattern(pat, EvalValue::Word(word))?;
@@ -598,7 +606,12 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
 
     fn emit_jump(&mut self, jump: sps::Jump) -> Result<(), EmitError> {
         let temp_base = self.temp_vars.len();
-        let arg_word = self.emit_word(jump.argument.word().1)?;
+        let (tag, argument) = self.plan.layout.jump_argument(jump.argument);
+        if let Some(idx) = tag {
+            let tag = self.builder.ins().iconst(types::I64, RuntimeWord::index(idx)? as i64);
+            self.push_temp(tag);
+        }
+        let arg_word = self.emit_word(argument)?;
         self.push_temp(arg_word);
         self.eval_stack_words(jump.stack)?;
         let prefix = temp_base..self.temp_vars.len();
@@ -964,7 +977,13 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             return self.emit_compu(*tail);
         }
 
-        let (raw_idx, is_inline) = self.decode_ctor_tag(scrut_val);
+        let (raw_idx, is_inline) = if self.plan.layout.constructor_match(scrut) {
+            let tag = self.constructor_tag.expect("constructor match requires an entry tag");
+            (self.builder.ins().ushr_imm_u(tag, 1), None)
+        } else {
+            let (idx, inline) = self.decode_ctor_tag(scrut_val);
+            (idx, Some(inline))
+        };
         let fail_block = self.builder.create_block();
         self.builder.set_cold_block(fail_block);
         let saved_defined = self.save_defined_defs();
@@ -993,7 +1012,11 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             self.restore_defined_defs(saved_defined.clone());
             self.builder.switch_to_block(arm_block);
             self.current_compu = tail;
-            self.bind_ctor_payload(scrut_val, is_inline, body)?;
+            if let Some(inline) = is_inline {
+                self.bind_ctor_payload(scrut_val, inline, body)?;
+            } else {
+                self.bind_pattern(body, EvalValue::Word(scrut_val))?;
+            }
             self.emit_compu(tail)?;
         }
         Ok(())

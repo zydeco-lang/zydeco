@@ -1,6 +1,7 @@
 use zydeco_tests::{check_source, e2e_sources};
 
 e2e_sources!({
+    callback_constructor_return => "tests/core/callback-constructor-return.zy",
     comatch => "tests/core/comatch.zy",
     r#const => "tests/core/const.zy",
     direct_closure => "tests/core/direct-closure.zy",
@@ -69,7 +70,7 @@ mod normalization {
                 .collect::<Vec<_>>()
                 .join("\n")
         }
-        fn sps_source(body: &str) -> String {
+        fn lower_source(body: &str) -> zydeco_cli::BackendProgram {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("program.zy");
             let std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/std");
@@ -87,11 +88,56 @@ mod normalization {
             CommandCompiler::default()
                 .lower(&path)
                 .unwrap_or_else(|error| panic!("inline fixture: {error}"))
+        }
+        fn sps_source(body: &str) -> String {
+            Self::lower_source(body)
                 .render_sps_low()
                 .lines()
                 .filter(|line| !line.starts_with("[function:"))
                 .collect::<Vec<_>>()
                 .join("\n")
+        }
+    }
+
+    #[test]
+    fn shared_callback_returns_require_every_caller_to_match() {
+        use zydeco_stackir::low::{RepresentationStrategy, layout::CallLayout, syntax::*};
+
+        for (second, selected) in [
+            ("+Good(y) => ! process/exit y", true),
+            (
+                "+Good(_) => match b | +Bad() => ! process/exit 3 | +Good(y) => ! process/exit y end",
+                false,
+            ),
+        ] {
+            let body = format!(
+                r#"let Result = data | +Bad : Unit | +Good : Int end that
+                let ! read (n : Int64) : Ret Result =
+                  ! numeric/int64/to_int (Ret Result) n {{ ret +Bad() }} {{ fn x => ret +Good(x) }}
+                in
+                do a <- ! read 1;
+                match a
+                | +Bad() => ! process/exit 1
+                | +Good(x) =>
+                  do b <- ! read 2;
+                  match b | +Bad() => ! process/exit 2 | {second} end
+                end"#,
+            );
+            let program = Fixture::lower_source(&body).sps_low;
+            let arena = &program.arena().inner;
+            let layout = CallLayout::new(&program, &RepresentationStrategy::Local).unwrap();
+            let count = arena
+                .values
+                .iter()
+                .filter(|(_, value)| {
+                    let Value::Ext(ValueExt::Block(block)) = value else { return false };
+                    let EntryParameters::Continuation { result, .. } = block.entry else {
+                        return false;
+                    };
+                    layout.constructor_entry(result)
+                })
+                .count();
+            assert_eq!(count, if selected { 2 } else { 0 }, "{second}");
         }
     }
 

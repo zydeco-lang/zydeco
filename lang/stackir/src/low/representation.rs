@@ -11,6 +11,7 @@ pub enum UnboxingReason {
     DirectProduct,
     DirectClosure,
     ProjectedVariable,
+    ConstructorReturn,
     SharedClosure,
 }
 
