@@ -31,12 +31,13 @@ The Builtin contract exposes these surface names:
 | Unsigned integers | `UInt8`, `UInt16`, `UInt32`, `UInt64`, `UInt` |
 | Floating point | `Float32`, `Float64` |
 | Text | `Char`, `String` |
+| Binary data | `ByteArray` |
 | Capabilities | `Addr`, `Reader`, `Writer`, `OS` |
 
 Runtime host operations live under `memory_ops` (`memory` and `scalar`) and `system` (`io`,
 `fs`, `stdio`, `args`, `random`, and `process`), and field search descends through them:
 `param (/stdio; /process) : @(import(/std/builtin)) in` selects two groups from `system` without naming it.
-Pure computational primitive operations (`numeric` and `text`) live separately
+Pure computational primitive operations (`numeric`, `text`, and `byte_array`) live separately
 in [`primitive/package.zy`](primitive/package.zy) (`std/primitive/ops`).
 The [integer example](../tests/std/minimal.zy) takes `Int` and `Ret` from the core prelude,
 then uses the assembled standard-library value for arithmetic.
@@ -164,11 +165,11 @@ builtin/memory/*.zy        raw memory operations and little-endian scalar access
 builtin/system.zy          isolated system capability (Reader, Writer, OS, fs, stdio, args, random, process)
 builtin/system/*.zy        I/O, filesystem, streams, arguments, randomness, process
 primitive.zy               provider-independent canonical kinds and types
-primitive/package.zy       concrete std/primitive/ops pure numeric, char, and string operations
+primitive/package.zy       concrete std/primitive/ops pure numeric, text, and byte array operations
 prelude.zy                 closed core vocabulary used by the implicit default
 std.zy                     wiring for the public packed value
 
-data/package.zy            concrete Bool, Option, Either, List, and derived operations
+data/package.zy            concrete Bool, Option, Either, List, and operations including ByteArray lookup
 data/either.zy             shared binary sum for data, effects, I/O, and memory APIs
 
 numeric/{integer,float}.zy module contracts and explicitly polymorphic make builders
@@ -240,10 +241,10 @@ The complete Builtin signature begins with manifest fields for the CBPV kinds, c
 and fixed-representation types, followed by abstract witnesses for runtime-owned capabilities.
 Its value payload groups only host capabilities:
 
-- Surface: `VType`, `CType`, `Thk`, `Ret`, `Unit`, the twelve numeric types, `Char`,
-  `String`, then abstract `Addr`, `Reader`, `Writer`, and `OS`.
-- `memory_ops`: checked `memory` operations (`allocate`, `null`, `offset`, `copy`,
-  `fill`, `free`) and raw `scalar` `store_le`/`load_le` accesses over `Addr`.
+- Surface: `VType`, `CType`, `Thk`, `Ret`, `Unit`, the twelve numeric types, `Char`, `String`, `ByteArray`,
+  then abstract `Addr`, `Reader`, `Writer`, and `OS`.
+- `memory_ops` groups allocation, address arithmetic, copying, retention and imports such
+  as `memory/to_byte_array` with raw `scalar` `store_le`/`load_le` accesses over `Addr`.
 - `system`: the re-exposed capabilities (`Addr`, `Reader`, `Writer`, `OS`) plus `io`, `fs`, `stdio`, `args`,
   `random`, and `process` operations.
 
@@ -251,8 +252,8 @@ Because `Builtin` discloses `#Addr` inside `#system`
 and exports `#memory_ops` using the same underlying `SystemAddr` witness,
 a consumer holding an opened `Builtin` bridges directly to `MemoryBuiltin`
 with `let memory_builtin : @(import("builtin/memory.zy")) = (= Addr, memory_ops) in`.
-Pure arithmetic, conversions, character helpers, and string operations instead live
-in [primitive/package.zy](primitive/package.zy) (`numeric` and `text`), built directly over `@(intrinsic(...))`.
+Arithmetic, conversions, text operations and byte array reads live in [primitive/package.zy](primitive/package.zy),
+built directly over `@(intrinsic(...))`.
 
 Each public name is unique across the complete packed value, so one field search reaches kinds, types,
 operations, and capabilities alike, and every selection shares the contract's identities.
@@ -487,12 +488,19 @@ A `Char` is one Unicode scalar value.
 `char/codepoint` returns its integer value, and `char/from_codepoint` rejects negative numbers,
 surrogate code points, and values above the Unicode range with `none`.
 
+`ByteArray` holds a managed, immutable snapshot of arbitrary bytes, including `0x00` and `0xFF`.
+Read it through `byte_array` from `std/data` or the assembled `std`.
+The [primitive contract](../../docs/references/language/src/primitives-and-capabilities.md#managed-byte-arrays)
+describes bounds and the raw import requirements.
+Use `bytes/to_byte_array` to copy just the current `Bytes` window.
+The [three-backend test](../tests/std/byte-array.zy) also demonstrates how to take a snapshot of raw memory
+and release the original allocation before reading the result.
+
 `Bytes` is an abstract source-defined immutable sequence of octets with no encoding attached.
 [text/bytes.zy](text/bytes.zy) supplies the type and algorithms using explicitly retained memory;
 [the owning design](../../docs/references/library/src/memory/views-and-buffers.md#immutable-owners-and-source-bytes)
 specifies publication and retention, and [source-bytes.zy](../tests/std/source-bytes.zy) exercises slicing,
 bounds, UTF-8, copying, and retention.
-The compiler has no byte-sequence type or operation family.
 Positions and lengths count octets, not scalars, and `bytes/get` reports one octet as a `UInt8`.
 `bytes/slice value start length` returns the window `[start, start + length)`.
 It shares the immutable allocation on every backend.
@@ -614,6 +622,9 @@ string/get          : String -> Int -> Ret (Option Char)
 string/split_at     : String -> Int -> Ret (Option (String * String))
 string/parse_int    : String -> Ret (Option Int)
 char/from_codepoint : Int -> Ret (Option Char)
+byte_array/length   : ByteArray -> Ret Int
+byte_array/get      : ByteArray -> Int -> Ret (Option UInt8)
+bytes/to_byte_array : Bytes -> Ret (Option ByteArray)
 bytes/get           : Bytes -> Int -> Ret (Option UInt8)
 bytes/slice         : Bytes -> Int -> Int -> Ret (Option Bytes)
 list/get            : forall (A : VType) . List A -> Int -> Ret (Option A)
@@ -732,6 +743,7 @@ when operations must be dynamically selectable.
 - `float32` and `float64`: IEEE-754 arithmetic, comparisons, negation, and string rendering.
 - `char`: UTF-8 text rendering and checked Unicode codepoint conversion.
 - `string`: scalar-aware observation, safe decomposition, character-list conversion, concatenation, and parsing.
+- `byte_array` provides byte length and safe zero-based indexing of a managed snapshot.
 - `bytes`: immutable octet buffers with indexed access, sharing slices, singleton construction,
   structural equality, lexicographic order, list conversion, concatenation, UTF-8 encoding, and checked UTF-8 decoding.
 - `io`: shared byte-stream reads and writes, flushing, closing, and structured I/O errors.

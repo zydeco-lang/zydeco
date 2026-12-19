@@ -31,6 +31,7 @@ The default vocabulary is fixed:
 | `Int8`, `Int16`, `Int32`, `Int64`, `Int` | Manifest signed primitive value types |
 | `UInt8`, `UInt16`, `UInt32`, `UInt64`, `UInt` | Manifest unsigned primitive value types |
 | `Float32`, `Float64`, `Char`, `String` | Manifest floating-point and text primitive value types |
+| `ByteArray` | Manifest [managed byte array](../primitives-and-capabilities.md#managed-byte-arrays) type |
 | `Bool`, `Option`, `Either` | Manifest re-exports of the transparent data definitions, with kinds `VType`, `VType -> VType`, and `VType -> VType -> VType` |
 
 Authored lexical and block-wide bindings take precedence over the default names.

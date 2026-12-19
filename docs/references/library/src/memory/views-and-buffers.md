@@ -96,6 +96,13 @@ Copying and slicing share storage without per-copy reference counting; a small s
 Text conversion and I/O reads import their results into that retained storage.
 No mutable operation is available through the immutable content interface.
 
+`bytes/to_byte_array` copies the visible window
+into a [managed byte array](../../../language/src/primitives-and-capabilities.md#managed-byte-arrays).
+The assembled interface returns `Option ByteArray`, selecting `None` if the target cannot represent the size.
+The snapshot has no dependency on the source address.
+Taking it leaves the original retention unchanged.
+For temporary unmanaged input, `memory/to_byte_array` avoids first creating a retained allocation.
+
 `bytes/unsafe/build R count alignment fill no yes` allocates a private destination.
 The fill callback receives its address, a failure successor, and completion.
 It must initialize every published byte and invoke exactly one successor.

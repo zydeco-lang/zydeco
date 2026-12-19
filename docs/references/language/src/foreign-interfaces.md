@@ -162,8 +162,8 @@ Preparation accepts a closed value or one leading value function over a validate
 applies that provider statically, and checks the resulting value, captures, and reachable computations for readiness.
 An initializer materializes the value without forcing its exported thunks.
 
-The initial interface profile supports `Unit`, the supported integers, `Float32`, `Float64`, `Char`, `String`,
-named value types, n-ary products, and `Thk B`, where `B` consists of arrows and `Ret`.
+The initial interface profile supports `Unit`, the supported integers, `Float32`, `Float64`, `Char`,
+`String`, `ByteArray`, named value types, n-ary products, and `Thk B`, where `B` consists of arrows and `Ret`.
 These forms can nest, so an exported function may accept a thunk or return a capturing thunk.
 Product order, nesting, names, scalar widths, and all argument/result classifiers remain in the interface.
 Nominal data, codata, abstract types and capabilities, universals, existentials, witness-dependent arrows,

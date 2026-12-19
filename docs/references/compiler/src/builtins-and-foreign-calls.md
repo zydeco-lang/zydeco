@@ -33,7 +33,11 @@ The interpreter shares scalar evaluation with constant folding.
 Strings are immutable UTF-8 text. `Bytes` is a source-defined abstraction
 whose [owning design](../../library/src/memory/views-and-buffers.md#immutable-owners-and-source-bytes)
 specifies its representation and operations.
-The compiler and host recognize general memory capabilities, without a byte-sequence type or operation family.
+The [managed `ByteArray`](../../language/src/primitives-and-capabilities.md#managed-byte-arrays)
+has its own primitive identity.
+The interpreter shares immutable byte slices.
+Native and Wasm share [length-prefixed storage](../../../../lang/host/src/bytes.rs) with strings.
+Only text operations may assume UTF-8.
 
 [Manual memory](../../../../lang/machine/src/memory.rs) is shared by the interpreter,
 the native host, and the [WASI host](../../../../lang/host/src/wasm.rs).

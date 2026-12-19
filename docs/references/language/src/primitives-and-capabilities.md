@@ -18,9 +18,8 @@ and `memory_ops` (`memory` plus `scalar` `store_le`/`load_le`) without an `OS` w
 while [system Builtin](../../../../lib/std/builtin/system.zy) exposes `Reader`, `Writer`, `OS`, and host I/O,
 filesystem, standard stream, argument, randomness, and process operations without memory capabilities.
 Pure computational operations on canonical primitive values live outside `Builtin`:
-compiler primitive intrinsics (`@(intrinsic(int/add))` through `@(intrinsic(string/append))`) are grouped
-by [std/primitive/ops](../../../../lib/std/primitive/package.zy) (`numeric` and `text`) with no provider dependency,
-while `memory_ops` and `system` remain capability-bearing groups.
+compiler primitive intrinsics are grouped by [std/primitive/ops](../../../../lib/std/primitive/package.zy) (`numeric`,
+`text`, and `byte_array`) with no provider dependency, while `memory_ops` and `system` remain capability-bearing groups.
 Opening a composite `Builtin` value supplies `Addr` and `memory_ops`,
 which construct a matching `std/builtin/memory` value `(= Addr, memory_ops)`
 while forwarding the provider's `OS` capabilities.
@@ -37,6 +36,7 @@ of constructing those types.
 | `Float32`, `Float64` | IEEE 754 arithmetic at the chosen width |
 | `Char` | One Unicode scalar, excluding surrogates |
 | `String` | Immutable valid UTF-8; indexed operations count Unicode scalars |
+| `ByteArray` | Immutable, runtime-managed sequence of arbitrary octets |
 
 ## Scalar Ranges and Conversions
 
@@ -63,6 +63,24 @@ by `-1` wraps, with remainder zero.
 Integer parsing rejects values outside the `Int` range through its failure continuation;
 random integers range over that same domain.
 Float rendering uses the selected width's Rust Display spelling, including signed zero, `inf`, `-inf`, and `NaN`.
+
+## Managed Byte Arrays
+
+`ByteArray` has canonical type identity `@(intrinsic(byte_array))` independent of any memory provider.
+It has no implicit conversion to `String`, `Bytes`, or `Addr`.
+The `byte_array/length` intrinsic returns the byte count as `Int`.
+`byte_array/get R array index no yes` selects `yes` with one `UInt8` exactly
+when the zero-based index is nonnegative and below that count.
+All other indices select `no` without truncation to the target pointer width.
+Both operations take constant time and expose no mutable access.
+
+`memory/to_byte_array R address count error success` copies an initialized unmanaged span into a new value.
+A negative count or a size that cannot fit the target layout selects `error`
+with `InvalidLayout` (code 0) before reading memory.
+A zero count accepts the null address. For a representable nonempty span, the caller must supply readable,
+initialized bytes that stay live and unchanged throughout the copy.
+The caller retains ownership and may overwrite or release writable storage after success.
+Every byte pattern is valid. Managed allocation exhaustion follows the target runtime policy.
 
 ## Text and Raw Scalar Storage
 

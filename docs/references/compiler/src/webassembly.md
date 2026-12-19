@@ -61,6 +61,10 @@ and host functions from `"env"`, linked statically with `zydeco-host::wasm`:
 Static string literals are packed at 8-byte-aligned offsets
 in `.rodata.strings` using the same `(byte_len: u64, utf8_bytes...)` header as heap-allocated Wasm strings
 and referenced via relocatable `i32.const` (`R_WASM_MEMORY_ADDR_SLEB`) extended with `i64.extend_i32_u`.
+`ByteArray` snapshots use the same length prefix in the Wasm arena and permit any byte contents.
+Their storage lasts until arena teardown.
+Array indexing checks the full signed index before narrowing to `wasm32`.
+
 The transfer pointer is 32 bits wide even though each record field occupies eight bytes.
 Stack pushes can grow the host vector while the transfer record stays in the same slot.
 Spare boxes belong to the module’s allocation protocol.

@@ -84,8 +84,12 @@ This avoids relying on overflow detection after wrapping arithmetic.
 
 ## Reading managed storage
 
-The [native representation](../../lang/host/src/string.rs) already provides a byte count and contiguous UTF-8.
-Keep the managed or static object intact.
+The [shared representation](../../lang/host/src/bytes.rs) already provides a byte count and contiguous storage.
+[`ByteArray`](../references/language/src/primitives-and-capabilities.md#managed-byte-arrays)
+now provides the checked load for arbitrary binary data.
+A read-only `String` projection to `ByteArray` could reuse that operation without copying
+if the interpreter can also share storage.
+The types remain distinct today. Keep the managed or static object intact.
 The [native collector](../references/compiler/src/native-runtime.md#safepoint-roots-and-control-stack)
 relocates managed objects through payload bases.
 An interior address cannot serve as the root for a substring.
@@ -325,8 +329,8 @@ The reusable part is allocation, initialization and immutable publication.
 Today the GC object header, length prefix, static literal representation and Wasm arena all belong to the backend.
 Casting a raw allocation to `String` would bypass them.
 Keep the final checked text import specialized.
-Consider a general managed byte allocation operation only when another immutable payload needs it
-and there is a protocol for rooting, exclusive initialization and final validation.
+`memory/to_byte_array` now copies an initialized span into an immutable managed value.
+Direct initialization still needs a protocol for rooting, exclusive writes and final validation.
 Avoid a public operation accepting an arbitrary result type or exposing uninitialized managed storage.
 
 ### A runnable check of the existing boundary

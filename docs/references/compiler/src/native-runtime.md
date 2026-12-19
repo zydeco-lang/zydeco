@@ -149,6 +149,9 @@ Semispace buffers are heap-allocated, avoiding multi-megabyte stack frames on C 
 Static string literals are emitted into 8-byte-aligned `.rodata` as `(byte_len: u64 LE, utf8_bytes...)`;
 dynamic strings allocate opaque GC-managed blocks using the same layout
 so Cheney GC reclaims unreachable strings automatically.
+`ByteArray` uses the same [opaque layout](../../../../lang/host/src/bytes.rs) with arbitrary payload bytes.
+The memory import roots its success continuation across allocation.
+The collector moves live arrays as whole objects without interpreting the data as pointers.
 
 ## Safepoint Roots and Control Stack
 
