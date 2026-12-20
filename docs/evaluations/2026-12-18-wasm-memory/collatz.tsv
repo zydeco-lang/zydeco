@@ -1,4 +1,0 @@
-fragment	input	limit_mib	runner	result	stdout
-br	1000000	2	wasmtime	ok	131434424
-dup	1000000	2	wasmtime	ok	131434424
-full	1000000	32	wasmtime	ok	131434424

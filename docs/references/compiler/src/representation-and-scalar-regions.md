@@ -118,8 +118,8 @@ Reverse only the physical pushes. For example, installing `k` with two captures 
 pushes `y, x, k`, and on resumption binds `r, x, y`.
 A `JumpLabel` supplies no administrative word.
 The [layout tests](../../../../lang/stackir/src/low/layout/tests.rs) check both views and deliberately corrupt a row.
-The [space measurements](../../../evaluations/2026-12-18-call-layout/README.md) separate eliminated tuple allocations
-from peak live stack depth.
+The [space measurements](../../../evaluations/2026-12-18-sps-compiler-audit/README.md#wasm-stack-and-heap)
+separate eliminated tuple allocations from peak live stack depth.
 
 ### Constructor Results from Callbacks
 

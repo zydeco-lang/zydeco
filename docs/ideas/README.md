@@ -9,10 +9,7 @@ Keep observed implementation discrepancies in [todos](../todos/README.md).
 Dated experimental reports and their evidence live in [evaluations](../evaluations/README.md).
 
 - [CBPV as a universal FFI](cbpv-universal-ffi.md) explores typed adapters for foreign data and control protocols.
-- [Where should the backends diverge?](backend-boundaries.md) separates shared compiler evidence
-  from target decisions and sets out how to investigate stream allocation.
-- [Which applications should Zydeco benchmark next?](benchmark-coverage.md) ranks proposed workloads
-  and identifies the inputs, correctness checks and optimization comparisons for each one.
+- [Where should the backends diverge?](backend-boundaries.md) pairs shared lowering decisions with benchmark questions.
 
 ## Language
 
@@ -146,50 +143,27 @@ own the implemented library.
 
 ### Controlled CBPV and CBV comparisons
 
-Which costs come from the evaluation strategy, and which come from the optimizations each program exposes?
-Compare a hand-written call-by-push-value (CBPV) program with the result of elaborating an equivalent
-[call-by-value block](../references/language/src/translations/call-by-value-and-call-by-name.md) (`@[cbv]`).
-Compare the residual [core programs](../../lang/ir/src/syntax.rs) before attributing a difference to the backend.
-If both reach the same residual term, measure the cost of translation during checking separately.
-For external compilers, match the integer width and overflow behavior, effects, input and output oracle.
-Record runtime startup, allocation, collection, object size, and time separately.
+The [SPS audit](../evaluations/2026-12-18-sps-compiler-audit/README.md#what-crosses-a-branch) compared two sources
+after the [CBV checker](../references/language/src/translations/call-by-value-and-call-by-name.md)
+had already introduced CBPV.
+For a direct comparison, share typing and argument grouping before generating `Ret`, `Bind` and `Force`.
+Translate the same closed monomorphic functions, sums and `let` bindings to A-normal form
+with value joins and to CBPV with SPS.
+Let both routes share code across branches.
 
-Start with the branch-join fragment, `--sps-passes none` and `--representation boxed`.
-Vary the [fragment](../references/compiler/src/sps.md#correspondence-with-sps) with the plan fixed,
+Start with a returned function applied to a known value.
+Can both routes share the output code and eliminate the function closure?
+Check [grouped and curried effects](../../lib/tests/cbv/multi-argument-effects.zy),
+escaping functions and failure order.
+Count copies, calls, closure sites and arguments to joins on nested splits.
+Hold the calling convention and backend fixed and account for adapters separately.
+
+Use `--sps-passes none` to isolate [stack placement](../references/compiler/src/sps.md#correspondence-with-sps),
 then add one pass at a time with the fragment fixed.
-[Stream allocation](../evaluations/2026-12-16-native-performance/README.md#stream-allocation-by-sps-fragment)
-shows why an identical pass list can perform different work.
-A stricter baseline would need additional controls.
-
-- Isolate beta and eta reductions and dead-code elimination from multi-use inlining,
-  constructor recovery and field-sensitive demand pruning.
-  Separate branch contraction and small-capture lifting
-  within [localization](../references/compiler/src/sps/normalization-and-demand.md#second-class-procedures).
-  Pair a pull stream eligible for fusion with a producer that changes the shape of the yielded payload.
-- Hold
-  [label placement and capture transport](../references/compiler/src/closure-conversion.md#correspondence-with-sps_l)
-  fixed when comparing layouts.
-  Separate constructor payload packing, continuation flattening, scalar regions, and raw scalar promotion.
-  Even [boxed emission](../references/compiler/src/representation-and-scalar-regions.md#policy-selection) retains
-  primitive plans, local label argument peeling, and constant arithmetic rewrites.
-  [Cranelift](../../lang/cranelift/src/target.rs) also optimizes for speed in every configuration.
-- Compare a single-generation collector
-  with the [native nursery](../references/compiler/src/native-runtime.md#managed-allocation)
-  under identical root and allocation contracts.
-  This needs runtime support. Separate executable startup from parked library instances,
-  and measure [Wasm](../references/compiler/src/webassembly.md) independently because its reusable stack
-  and non-collecting arena change both allocation and reclamation.
-
-For compiler timings,
-separate [source analysis](../references/compiler/src/sessions-and-queries.md#query-and-checker-ownership),
-[static elimination](../references/compiler/src/elaboration-and-validation.md#static-elimination), lowering,
-validation, and [runtime preparation and linking](../todos/README.md#work-that-needs-a-new-baseline).
-Measure the cost
-of the [entry and protocol checks](../references/compiler/src/closure-conversion/word-contracts-and-protocols.md)
-independently from carrying protocol evidence
-into [native scalar promotion](../references/compiler/src/native-emission.md#activation-lifetime).
-Vary package projection, witness opening, static functor application and monadic translation in separate inputs.
-Keep interpreter FFI, raw memory, editor recovery and completion out of a pure core comparison.
+`full` skips specialization and contification.
+Even [boxed](../references/compiler/src/representation-and-scalar-regions.md#policy-selection)
+permits label argument peeling and constant arithmetic.
+Separate checking, lowering, validation, linking and startup from runtime.
 
 ### Residual code sharing
 

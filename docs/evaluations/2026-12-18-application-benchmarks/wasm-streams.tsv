@@ -1,9 +1,0 @@
-plan	source	items	answer	allocated_bytes	collections	wasm_allocations
-base	codata	500	188500	-	-	4259
-base	codata	250000	46875500000	-	-	2125009
-base	cps	500	188500	-	-	6
-base	cps	250000	46875500000	-	-	6
-specialize	codata	500	188500	-	-	6
-specialize	codata	250000	46875500000	-	-	6
-specialize	cps	500	188500	-	-	6
-specialize	cps	250000	46875500000	-	-	6

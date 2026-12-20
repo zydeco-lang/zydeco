@@ -15,9 +15,9 @@ the later bounded memory evidence for both prototypes.
 
 The [source harness](../references/compiler/src/validation-and-extending.md#source-fixtures-and-runtime-oracles)
 supports declared stdin, captured output and expected exits.
-The [Wasm memory study](../evaluations/2026-12-18-wasm-memory/README.md) covers all three SPS fragments
-and the switch to reusable stack storage.
-It distinguishes peak stack depth from heap allocation, which can still exhaust linear memory in long-running programs.
+The [Wasm stack measurements](../evaluations/2026-12-18-sps-compiler-audit/README.md#wasm-stack-and-heap)
+cover all three fragments.
+Reusing stack slots leaves ordinary values in the arena, which can still exhaust linear memory.
 The [argument regressions](../../lang/tests/tests/suite/builtin.rs) cover argument passing,
 and the [runner tests](../../cli/src/execution.rs) check the Node.js WASI fallback.
 The [fragment suite](../../lang/tests/tests/suite/sps_fragments.rs) exercises local procedures, nested patterns,

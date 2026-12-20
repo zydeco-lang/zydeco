@@ -206,9 +206,11 @@ The following differences matter when consolidating the implementations.
 
 [C8](../references/compiler/src/sps/normalization-and-demand.md#second-class-procedures) includes continuations
 in the cross-boundary capture policy.
-At `edd09facecb4`,
-[the three capture cases](../evaluations/2026-12-18-sps-compiler-audit/maintenance.md#capture-policy-check) show
-that [localization](../../lang/stackir/src/high/localize.rs) counts closure and fixed-point barriers
+At `edd09facecb4` with `br` and `localize` alone, a helper capturing three values became a closed label
+with three lifted arguments when called inside a continuation.
+Inside a wrapper passed as a value, it remained a closure with three captures and became a closed label with two.
+See `capture.zy` in the [archived audit](../evaluations/2026-12-18-sps-compiler-audit/README.md#original-studies).
+[Localization](../../lang/stackir/src/high/localize.rs) counts closure and fixed-point barriers
 while [placement](../../lang/stackir/src/low/convert/procedures.rs) also treats continuations as separate frames.
 
 - [ ] Reconcile the two-capture policy with continuation calls.

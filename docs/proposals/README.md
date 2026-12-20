@@ -13,7 +13,6 @@ as current behavior.
 
 | Proposal | Remaining work | Implemented starting point |
 | --- | --- | --- |
-| [Text and byte library roadmap](text-and-byte-apis.md) | API batches, dependencies and verification | [Shared text and byte views](../references/library/src/memory/views-and-buffers.md#managed-byte-slices) |
 | [UTF-8 text](utf8-text.md) | Direct construction, ownership and traversal costs | [Whole-string algorithms](../references/library/src/memory/views-and-buffers.md#whole-string-operations) and [materialization](../references/library/src/memory/views-and-buffers.md#materializing-an-independent-string) |
 | [Constructor-aware normalization](constructor-normalization.md) | Producer splitting for non-variable payloads and unobserved-payload dispatch elision | [Local reductions](../references/compiler/src/sps/normalization-and-demand.md#local-reductions) and [sharing](../references/compiler/src/sps/normalization-and-demand.md#sharing-and-discardability) |
 | [Join-point optimization](join-point-optimization.md) | General stack abstraction, selective non-stream procedure expansion, and mutually recursive join groups | [Continuation contification and Case-of-Join](../references/compiler/src/sps/normalization-and-demand.md#continuation-contification-and-case-of-join) and the short-circuit fixtures |
