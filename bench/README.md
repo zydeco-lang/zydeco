@@ -84,8 +84,8 @@ Use the normal compiler for timing.
 
 Run `python3 bench/collatz.py "$probe"` for the [Collatz comparison](collatz.py) on both implementations,
 all scales and the `boxed` and `local` representations under `full`.
-The diagnostic build reuses the [capture probe](../docs/evaluations/2026-12-18-call-layout/README.md#measurements)
-to count saved tuples and bytes separately from peak live SPS words.
+The [capture probe](wasm-captures.patch) instruments the diagnostic build to count saved tuples
+and bytes separately from peak live SPS words.
 Rebuild the probe after changing compiler or runtime sources.
 
 ## Telemetry and Reproducibility
