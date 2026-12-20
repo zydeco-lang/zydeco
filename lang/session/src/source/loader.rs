@@ -5,7 +5,9 @@ use crate::source::{
 };
 use std::{
     collections::HashMap,
+    ffi::OsString,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 use zydeco_foundation::{
@@ -28,6 +30,15 @@ pub(crate) trait SourceProvider {
     ) -> Result<Option<Arc<SourceTemplate>>, SourceLoadError>;
 }
 
+// The selected term carries the key space of its parsed template. A declaration selection
+// can also override the lexical name at one annotation.
+#[derive(PartialEq, Eq, Hash)]
+struct ScopeKey {
+    root: t::TermId,
+    context: super::PackageContext,
+    selected: Option<(t::TermId, super::PackageNamespace)>,
+}
+
 pub(crate) struct SourceGraphLoader<Provider> {
     sources: ArenaDense<SourceGraphScope, SourceId>,
     imports: ArenaDense<SourceGraphScope, SourceImportId>,
@@ -37,6 +48,8 @@ pub(crate) struct SourceGraphLoader<Provider> {
     errors: Vec<SourceLoadError>,
     provider: Provider,
     prelude: PathBuf,
+    paths: HashMap<OsString, PathBuf>,
+    scopes: HashMap<ScopeKey, Rc<super::PackageScope>>,
     templates: HashMap<PathBuf, TemplateState>,
     definitions: Vec<super::Definition>,
     indexed: std::collections::HashSet<(PathBuf, super::PackageContext)>,
@@ -177,6 +190,8 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
             errors: Vec::new(),
             provider,
             prelude,
+            paths: HashMap::new(),
+            scopes: HashMap::new(),
             templates: HashMap::new(),
             definitions: Vec::new(),
             indexed: Default::default(),
@@ -240,7 +255,7 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
         &mut self, path: &Path, package: Option<&super::PackagePath>,
         context: super::PackageContext,
     ) -> Result<SourceId, LoadFailure> {
-        let path = Self::canonical(path)?;
+        let path = self.canonical(path)?;
         let template = self.template(&path, false)?.expect("required root");
         if package.is_none() || !self.indexed.iter().any(|(path, _)| path == &template.path) {
             self.index(template.clone(), context.clone())?;
@@ -295,7 +310,7 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
         &mut self, project: &super::Project, context: super::PackageContext,
     ) -> Result<(), LoadFailure> {
         for path in &project.sources {
-            let path = Self::canonical(path)?;
+            let path = self.canonical(path)?;
             let template = self.template(&path, false)?.expect("project source");
             self.index(template, context.clone())?;
         }
@@ -312,11 +327,17 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
         Ok(())
     }
 
-    fn canonical(path: &Path) -> Result<PathBuf, SourceLoadError> {
-        SourcePath::identity(path).map_err(|source| SourceLoadError::Read {
+    fn canonical(&mut self, path: &Path) -> Result<PathBuf, SourceLoadError> {
+        // Path equality normalizes some spellings before the filesystem sees them.
+        if let Some(found) = self.paths.get(path.as_os_str()) {
+            return Ok(found.clone());
+        }
+        let canonical = SourcePath::identity(path).map_err(|source| SourceLoadError::Read {
             path: path.to_path_buf(),
             source: source.into(),
-        })
+        })?;
+        self.paths.insert(path.as_os_str().to_owned(), canonical.clone());
+        Ok(canonical)
     }
 
     fn report(&mut self, error: LoadFailure) {
@@ -348,6 +369,39 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
         result.map_err(Into::into)
     }
 
+    // Discovery is speculative. Leave failures to the first required import and its span.
+    fn discover(&mut self, path: &Path) -> Option<Arc<SourceTemplate>> {
+        if let Some(TemplateState::Complete(template)) = self.templates.get(path) {
+            return Some(template.clone());
+        }
+        let template = self.provider.load(path).ok()?;
+        self.templates.insert(path.to_owned(), TemplateState::Complete(template.clone()));
+        Some(template)
+    }
+
+    fn scope(
+        &mut self, template: &Arc<SourceTemplate>, root: t::TermId,
+        context: &super::PackageContext, selected: Option<(t::TermId, super::PackageNamespace)>,
+    ) -> Result<Rc<super::PackageScope>, SourceLoadError> {
+        let key = ScopeKey { root, context: context.clone(), selected };
+        if let Some(scope) = self.scopes.get(&key) {
+            return Ok(scope.clone());
+        }
+        let before = self.next_opaque;
+        let scope = Rc::new(super::PackageScope::scan(
+            template,
+            root,
+            context.clone(),
+            key.selected.clone(),
+            &mut self.next_opaque,
+        )?);
+        // Anonymous names belong to this occurrence, including during discovery.
+        if before == self.next_opaque {
+            self.scopes.insert(key, scope.clone());
+        }
+        Ok(scope)
+    }
+
     fn index(
         &mut self, template: Arc<SourceTemplate>, context: super::PackageContext,
     ) -> Result<(), LoadFailure> {
@@ -367,45 +421,31 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
                 | super::NamespaceComponent::Name(_) => None,
             })
             .collect::<std::collections::HashSet<_>>();
-        let scope = super::PackageScope::scan(
-            &template,
-            template.unit.root,
-            context,
-            None,
-            &mut self.next_opaque,
-        )
-        .map_err(SourceLoadError::from)?;
+        let known = |component: &super::NamespaceComponent| match component {
+            | super::NamespaceComponent::Name(_) => true,
+            | super::NamespaceComponent::Opaque(name) => known_opaque.contains(name),
+        };
+        let scope = self.scope(&template, template.unit.root, &context, None)?;
         self.register(
             scope
                 .definitions
-                .into_iter()
-                .map(|mut definition| {
-                    definition.reachable = false;
-                    definition
-                })
-                .filter(|definition| {
-                    definition.namespace.components.iter().all(|component| match component {
-                        | super::NamespaceComponent::Name(_) => true,
-                        | super::NamespaceComponent::Opaque(name) => known_opaque.contains(name),
-                    })
-                })
-                .collect(),
+                .iter()
+                .filter(|definition| definition.namespace.components.iter().all(known)),
             None,
         );
         // Discover definitions through quoted-file routes before selecting package imports.
         // Required loading attaches provider failures to the original import occurrence.
-        for site in &template.import_sites {
+        for site in &scope.imports {
             let ImportTarget::Source(super::SourceReference::Path(path)) = &site.directive.target
             else {
                 continue;
             };
-            let Some(context) = scope.contexts.get(&site.term) else {
+            let context = &scope.contexts[&site.term];
+            if !context.package.components.iter().all(known) {
                 continue;
-            };
-            if context.package.components.iter().any(|component| matches!(component, super::NamespaceComponent::Opaque(name) if !known_opaque.contains(name))) { continue; }
-            let path = Self::canonical(&template.path.parent().unwrap().join(path))?;
-            if let Ok(imported) = self.provider.load(&path) {
-                self.templates.insert(path, TemplateState::Complete(imported.clone()));
+            }
+            let path = self.canonical(&template.path.parent().unwrap().join(path))?;
+            if let Some(imported) = self.discover(&path) {
                 self.index(imported, context.clone())?;
             }
         }
@@ -413,15 +453,13 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
         Ok(())
     }
 
-    fn register(
-        &mut self, definitions: Vec<super::Definition>, source: Option<(t::TermId, SourceId)>,
+    fn register<'a>(
+        &mut self, definitions: impl Iterator<Item = &'a super::Definition>,
+        source: Option<(t::TermId, SourceId)>,
     ) {
-        for mut definition in definitions {
-            if let Some((root, id)) = source
-                && root == definition.site.term
-            {
-                definition.source = Some(id);
-            }
+        for definition in definitions {
+            let selected =
+                source.and_then(|(root, id)| (root == definition.site.term).then_some(id));
             let existing = self.definitions.iter_mut().find(|existing| {
                 existing.namespace == definition.namespace
                     && existing.template.path == definition.template.path
@@ -429,12 +467,14 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
                     && existing.enclosing == definition.enclosing
             });
             if let Some(existing) = existing {
-                existing.reachable |= definition.reachable;
-                if existing.source.is_none() {
-                    existing.source = definition.source;
-                }
+                existing.reachable |= source.is_some();
+                existing.source = existing.source.or(selected);
             } else {
-                self.definitions.push(definition);
+                self.definitions.push(super::Definition {
+                    reachable: source.is_some(),
+                    source: selected,
+                    ..definition.clone()
+                });
             }
         }
     }
@@ -470,15 +510,7 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
         {
             return Ok(*source);
         }
-        let scope = super::PackageScope::scan(
-            &template,
-            root,
-            context.clone(),
-            selected,
-            &mut self.next_opaque,
-        )
-        .map_err(SourceLoadError::from)?;
-        let sites = template.code_sites(root);
+        let scope = self.scope(&template, root, &context, selected)?;
         let source = self.sources.alloc(SourceFile {
             template: template.clone(),
             root,
@@ -486,30 +518,28 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
             signature: None,
             prelude: None,
             context,
-            contexts: scope.contexts,
+            contexts: scope.contexts.clone(),
             instances: Vec::new(),
         });
-        self.register(scope.definitions, Some((root, source)));
+        self.register(scope.definitions.iter(), Some((root, source)));
         self.active.insert(key.clone(), source);
         let previous_routes =
             if file_route { None } else { Some(std::mem::take(&mut self.file_routes)) };
         self.file_routes.push((template.path.clone(), root, source));
         // Make sibling file declarations available before choosing any named import.
-        for site in &sites {
+        for site in &scope.imports {
             if let ImportTarget::Source(super::SourceReference::Path(path)) = &site.directive.target
             {
                 let context = self.sources[&source].contexts[&site.term].clone();
-                let path = Self::canonical(&template.path.parent().unwrap().join(path))?;
-                // Loading reports failures at the import occurrence below.
-                if let Ok(imported) = self.provider.load(&path) {
-                    self.templates.insert(path.clone(), TemplateState::Complete(imported.clone()));
-                    if let Err(error) = self.index(imported, context) {
-                        self.report(error);
-                    }
+                let path = self.canonical(&template.path.parent().unwrap().join(path))?;
+                if let Some(imported) = self.discover(&path)
+                    && let Err(error) = self.index(imported, context)
+                {
+                    self.report(error);
                 }
             }
         }
-        for site in sites {
+        for site in &scope.imports {
             match self.load_import(source, &template.path, site) {
                 | Ok(import) => self.sources[&source].imports.push(import),
                 | Err(error) => self.report(error),
@@ -528,7 +558,7 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
             && let Some(path) = SourceKind::companion(&template.path)
         {
             let result = (|| {
-                let path = Self::canonical(&path)?;
+                let path = self.canonical(&path)?;
                 let Some(signature) = self.template(&path, true)? else {
                     return Ok(None);
                 };
@@ -555,13 +585,13 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
     }
 
     fn load_import(
-        &mut self, importer: SourceId, importer_path: &Path, site: ImportSite,
+        &mut self, importer: SourceId, importer_path: &Path, site: &ImportSite,
     ) -> Result<SourceImportId, LoadFailure> {
         let parent = importer_path.parent().expect("source parent");
         let context = self.sources[&importer].contexts[&site.term].clone();
-        let target = site.directive.target;
+        let target = &site.directive.target;
         let result = (|| {
-            let path = match &target {
+            let path = match target {
                 | ImportTarget::Source(super::SourceReference::Package(path)) => {
                     let namespace = context
                         .resolve(path)
@@ -576,7 +606,7 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
                 | ImportTarget::Source(super::SourceReference::Path(path)) => parent.join(path),
                 | ImportTarget::Input(number) => number.overlay_path(parent),
             };
-            let path = Self::canonical(&path)?;
+            let path = self.canonical(&path)?;
             let template = self.template(&path, false)?.expect("required import");
             self.load_template(template.clone(), template.unit.root, context, None, true)
         })();
@@ -584,7 +614,7 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
             let LoadFailure::Unreported(error) = error else {
                 return error;
             };
-            LoadFailure::Unreported(match (&target, error) {
+            LoadFailure::Unreported(match (target, error) {
                 | (
                     ImportTarget::Source(super::SourceReference::Path(path)),
                     SourceLoadError::Read { source, .. },
@@ -618,5 +648,47 @@ impl<Provider: SourceProvider> SourceGraphLoader<Provider> {
             term: site.term,
             span: site.directive.span,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct SingleReadProvider(HashMap<PathBuf, String>);
+
+    impl SourceProvider for SingleReadProvider {
+        fn load(&mut self, path: &Path) -> Result<Arc<SourceTemplate>, SourceLoadError> {
+            let text = self.0.remove(path).expect("each template should be requested once");
+            Ok(Arc::new(SourceTemplate::parse(path.to_owned(), text)?))
+        }
+
+        fn load_optional(
+            &mut self, _: &Path,
+        ) -> Result<Option<Arc<SourceTemplate>>, SourceLoadError> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn discovery_and_required_imports_share_templates_but_keep_both_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("main.zy");
+        let provider = SingleReadProvider(HashMap::from([
+            (
+                root.clone(),
+                r#"@[prelude(none)] (@(import("copy.zy")), @(import("./copy.zy")))"#.into(),
+            ),
+            (base.join("copy.zy"), "@[prelude(none)] 42".into()),
+        ]));
+        let loader = SourceGraphLoader::with_provider(provider, base.join("prelude.zy"));
+        let graph = loader.load_root(&root, None, Arc::default()).unwrap();
+        assert_eq!(graph.inputs.len(), 2);
+        assert_eq!(graph.instances.len(), 3);
+        let routes = &graph.instances[graph.root_instance.0].imports;
+        let [a, b] = [0, 1].map(|i| &graph.instances[routes[i].1.0]);
+        assert!(Arc::ptr_eq(&a.template, &b.template));
+        assert_eq!(a.source, b.source);
     }
 }

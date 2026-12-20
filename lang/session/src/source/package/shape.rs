@@ -38,14 +38,37 @@ struct Shape {
     children: Vec<ShapeId>,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct ResolvedRoot {
+    root: t::TermId,
+    imports: Vec<(t::TermId, SourceId)>,
+}
+
 #[derive(Default)]
 pub(super) struct Shapes {
     shapes: HashMap<Shape, ShapeId>,
+    resolved: HashMap<ResolvedRoot, ShapeId>,
 }
 
 impl Shapes {
-    /// Postorder over the shared textual child relation keeps this stack-safe.
     pub(super) fn source(
+        &mut self, source: &SourceFile, imports: Vec<(t::TermId, SourceId)>,
+    ) -> Result<ShapeId, SourceLoadError> {
+        // Relationship targets also depend on lexical context, even with identical imports.
+        if source.package_sites.iter().any(|site| !site.relations.is_empty()) {
+            return self.compute(source, &imports.into_iter().collect());
+        }
+        let key = ResolvedRoot { root: source.root, imports };
+        if let Some(shape) = self.resolved.get(&key) {
+            return Ok(*shape);
+        }
+        let shape = self.compute(source, &key.imports.iter().copied().collect())?;
+        self.resolved.insert(key, shape);
+        Ok(shape)
+    }
+
+    /// Postorder over the shared textual child relation keeps this stack-safe.
+    fn compute(
         &mut self, source: &SourceFile, imports: &HashMap<t::TermId, SourceId>,
     ) -> Result<ShapeId, SourceLoadError> {
         let arena = &source.arena;

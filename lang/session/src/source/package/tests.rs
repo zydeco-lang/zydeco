@@ -164,6 +164,63 @@ fn different_resolved_dependencies_keep_copies_and_semantic_identities_distinct(
 }
 
 #[test]
+fn repeated_anonymous_declarations_keep_their_own_names_and_origins() {
+    let f = Fixture::new();
+    f.write("copy.zy", "@[package(library)] 1");
+    f.write("main.zy", r#"(@(import("copy.zy")), @(import("copy.zy")))"#);
+    let graph = f.load("main.zy", f.project(&[])).unwrap();
+    let [(_, first), (_, second)] = graph.instances[graph.root_instance.0].imports[..] else {
+        panic!("expected two routes");
+    };
+    assert_ne!(first, second);
+    let [a, b] = [first, second].map(|id| &graph.instances[id.0]);
+    assert_eq!(a.source, b.source);
+    assert_eq!(a.context, b.context);
+    let site = &a.template.package_sites[0];
+    let names = [a, b].map(|instance| &instance.contexts[&site.annotation].package);
+    assert_ne!(names[0], names[1]);
+    for name in names {
+        assert!(matches!(name.components.as_slice(), [NamespaceComponent::Opaque(_)]));
+        let package = graph.package_at(name).unwrap();
+        assert_eq!(package.origin.path(), a.template.path);
+        assert_eq!(package.origin.range(), &site.span.range());
+    }
+}
+
+#[test]
+fn repeated_templates_merge_only_for_equal_resolved_relationships() {
+    let f = Fixture::new();
+    let root = f.write(
+        "main.zy",
+        r#"(
+        @[package(library, name(a))] @(import("copy.zy")),
+        @[package(library, name(b))] @(import("copy.zy"))
+    )"#,
+    );
+    let mut session = CompilerSession::default();
+    for (target, merge) in [("../subject", false), ("/subject", true)] {
+        session
+            .set_overlay(
+                f.path("copy.zy"),
+                format!("@[package(test(of({target})), name(check))] 42"),
+            )
+            .unwrap();
+        let graph = session.graph(&root).unwrap();
+        let routes = &graph.instances[graph.root_instance.0].imports;
+        let [a, b] = [0, 1].map(|i| &graph.instances[routes[i].1.0]);
+        assert_ne!(a.context, b.context);
+        assert_eq!(a.source == b.source, merge);
+        for instance in [a, b] {
+            let context = &instance.contexts[&instance.template.package_sites[0].annotation];
+            let package = graph.package_at(&context.package).unwrap();
+            let path = if merge { "/subject" } else { "subject" };
+            let subject = instance.context.resolve(&path.parse().unwrap()).unwrap();
+            assert_eq!(package.relations[0].target, ResolvedPackageReference::Package(subject));
+        }
+    }
+}
+
+#[test]
 fn equal_definitions_share_a_binding_and_conflicts_retain_both_origins() {
     let f = Fixture::new();
     f.write("first.zy", "@[package(library, name(value))] 42");

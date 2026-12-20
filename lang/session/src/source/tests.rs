@@ -545,6 +545,24 @@ fn source_graph_deduplicates_files_but_preserves_import_occurrences() {
     assert_eq!(imported, [library, library]);
     assert_ne!(root_imports[0], root_imports[1]);
     assert_ne!(graph.imports[&root_imports[0]].term, graph.imports[&root_imports[1]].term);
+
+    let routes = &graph.instances[graph.root_instance.0].imports;
+    let [first, second] = [0, 1].map(|i| routes[i].1);
+    assert_ne!(first, second);
+    let mut file = graph.sources[&library].clone();
+    assert_eq!(file.instances.len(), 2);
+    assert!(file.instances.contains(&first) && file.instances.contains(&second));
+    let mut instance = graph.instances[first.0].clone();
+    let other = &graph.instances[second.0];
+    assert_eq!(instance.contexts, other.contexts);
+    assert_eq!(file.contexts, other.contexts);
+    // Both public fields still support direct HashMap replacement and mutation.
+    file.contexts.remove(&file.root).unwrap();
+    instance.contexts.remove(&instance.root).unwrap();
+    file.contexts = std::collections::HashMap::new();
+    instance.contexts = std::collections::HashMap::new();
+    assert!(other.contexts.contains_key(&other.root));
+    assert!(graph.sources[&library].contexts.contains_key(&file.root));
 }
 
 #[cfg(unix)]
@@ -606,6 +624,55 @@ fn source_graph_rejects_cycles_with_every_import_site() {
         [("first.zy".into(), "second.zy".into()), ("second.zy".into(), "first.zy".into()),]
     );
     assert!(cycle.steps.iter().all(|step| !step.span.is_dummy()));
+}
+
+#[test]
+fn repeated_routes_keep_both_cycles_and_the_first_missing_import_across_edits() {
+    let fixture = SourceFixture::new();
+    let root = fixture.write("main.zy", r#"(@(import("copy.zy")), @(import("copy.zy")))"#);
+    let back = r#"@(import("copy.zy"))"#;
+    let next = fixture.write("next.zy", back).canonicalize().unwrap();
+    let copy = next.with_file_name("copy.zy");
+    let missing = next.with_file_name("missing.zy");
+    let mut session = CompilerSession::default();
+    for prefix in ["", "-- shifted λ\n"] {
+        let forward = r#"@(import("next.zy"))"#;
+        let absent = r#"@(import("missing.zy"))"#;
+        let text = format!("{prefix}({forward}, {absent}, {absent})");
+        let start = text.find(absent).unwrap();
+        session.set_overlay(&copy, text).unwrap();
+        let errors = session.graph(&root).unwrap_err();
+        let mut cycles = Vec::new();
+        let mut failures = 0;
+        for error in errors.iter() {
+            let site = error.diagnostic_site().unwrap();
+            assert_eq!(site.path(), copy);
+            match error {
+                | SourceLoadError::Cycle(cycle) => {
+                    let [outward, inward] = &cycle.steps[..] else { panic!("{cycle:?}") };
+                    assert_eq!((&outward.dependent, &outward.dependency), (&copy, &next));
+                    assert_eq!((&inward.dependent, &inward.dependency), (&next, &copy));
+                    let offset = prefix.len() + 1;
+                    assert_eq!(outward.span.range(), offset..offset + forward.len());
+                    assert_eq!(site.range(), &outward.span.range());
+                    assert_eq!(inward.span.range(), 0..back.len());
+                    cycles.push(outward.kind);
+                }
+                | SourceLoadError::ImportPath { requested, .. } => {
+                    assert_eq!(requested, &missing);
+                    assert_eq!(site.range(), &(start..start + absent.len()));
+                    failures += 1;
+                }
+                | _ => panic!("{error:?}"),
+            }
+        }
+        assert_eq!(failures, 1);
+        assert_eq!(cycles.len(), 2);
+        assert_ne!(cycles[0], cycles[1]);
+    }
+    session.set_overlay(next, "1".into()).unwrap();
+    session.set_overlay(missing, "2".into()).unwrap();
+    assert!(session.analyze(root).unwrap().outcome().root().is_some());
 }
 
 #[test]

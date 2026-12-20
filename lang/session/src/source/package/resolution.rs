@@ -89,6 +89,7 @@ impl Definition {
 pub(crate) struct PackageScope {
     pub contexts: HashMap<t::TermId, PackageContext>,
     pub definitions: Vec<Definition>,
+    pub imports: Vec<ImportSite>,
 }
 
 impl PackageScope {
@@ -146,7 +147,14 @@ impl PackageScope {
                     .map(|child| (child, context.clone())),
             );
         }
-        Ok(Self { contexts, definitions })
+        // The walk already visited precisely the terms reachable from this selection.
+        let imports = template
+            .import_sites
+            .iter()
+            .filter(|site| contexts.contains_key(&site.term))
+            .cloned()
+            .collect();
+        Ok(Self { contexts, definitions, imports })
     }
 }
 
@@ -203,7 +211,7 @@ impl SourceGraph {
                     (edge.term, merged[&edge.imported])
                 })
                 .collect();
-            let shape = shapes.source(file, &targets)?;
+            let shape = shapes.source(file, targets)?;
             let signature = file.signature.map(|id| merged[&id]);
             let prelude = file.prelude.map(|id| merged[&id]);
             let key =
@@ -287,15 +295,18 @@ impl SourceGraph {
         if let Some(errors) = crate::source::SourceLoadErrors::with_errors(errors) {
             return Err(errors);
         }
+        // Move each owned context map into its route. Only merged representatives need
+        // another copy to keep both public HashMap fields independently mutable.
         self.instances = self
             .sources
-            .iter()
+            .into_inner()
+            .into_iter()
             .map(|(id, file)| PackageInstance {
                 source: merged[&id],
-                template: file.template.clone(),
+                template: file.template,
                 root: file.root,
-                context: file.context.clone(),
-                contexts: file.contexts.clone(),
+                context: file.context,
+                contexts: file.contexts,
                 imports: file
                     .imports
                     .iter()
