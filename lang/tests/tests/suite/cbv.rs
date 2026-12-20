@@ -1122,6 +1122,40 @@ fn translates_a_match() {
     CbvCase::accept_with_data("@[cbv] (fn (x : Flag) => match x | +Off(_) => 0 | +On(n) => n end)");
 }
 
+/// Without an expected type, each arm synthesizes independently. The join
+/// reports a disagreement at the body that introduced it.
+#[test]
+fn reports_a_match_result_mismatch_at_the_conflicting_arm_body() {
+    for (first, accepted, rejected) in
+        [("0", "1", "()"), ("()", "()", "42"), ("(0, 1)", "(2, 3)", "(2, ())")]
+    {
+        let source = |second: &str| {
+            format!(
+                "@[cbv] (fn (x : Flag) => match x | +Off(_) => {first} | +On(_) => {second} end)"
+            )
+        };
+        CbvCase::accept_with_data(&source(accepted));
+        SourceCase::assert_rejected_at(
+            CbvCase::check(&CbvCase::declaring(&DATA, &source(rejected))),
+            TyckDiagnosticCode::TypeMismatch,
+            rejected,
+        );
+    }
+}
+
+#[test]
+fn reports_a_witness_escaping_a_match_arm_at_its_body() {
+    CbvCase::accept_with_exists("@[cbv] (param p : Boxed that match p | (X, v) => (1, 0) end)");
+    SourceCase::assert_rejected_at(
+        CbvCase::check(&CbvCase::declaring(
+            &EXISTS,
+            "@[cbv] (param p : Boxed that match p | (X, v) => (v, 0) end)",
+        )),
+        TyckDiagnosticCode::EscapingExistential,
+        "(v, 0)",
+    );
+}
+
 /// An empty match has no arm to synthesize from.
 #[test]
 fn rejects_an_empty_match_without_an_expected_type() {

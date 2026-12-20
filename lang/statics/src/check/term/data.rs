@@ -125,14 +125,14 @@ impl TermChecker<'_> {
                         | TermAnnId::Value(_, ty) | TermAnnId::Compu(_, ty) => ty,
                         | _ => tycker.err(TyckError::SortMismatch)?,
                     };
-                    let joined = tycker.guarded(|tycker| {
-                        tycker.tasks.push(TyckTask::Term(source_tail, switch));
-                        binding.close_scope(tycker, ty)?;
-                        match result_type {
-                            | Some(previous) => Lub::lub(previous, ty, tycker),
-                            | None => Ok(ty),
-                        }
-                    })?;
+                    let joined = Self::join_match_arm(
+                        tycker,
+                        &binding,
+                        source_tail,
+                        switch,
+                        result_type,
+                        ty,
+                    )?;
                     result_type = Some(joined);
                     Ok((binder, tail))
                 })
@@ -168,6 +168,22 @@ impl TermChecker<'_> {
                     .collect();
                 let id = Alloc::alloc(tycker, ss::Match { scrut, arms }, ty, &());
                 TermAnnId::Compu(id, ty)
+            }
+        })
+    }
+
+    /// The body has already been checked. Restore its diagnostic context for
+    /// escaping witnesses and conflicts with the result of earlier arms.
+    pub(super) fn join_match_arm(
+        tycker: &mut Tycker<'_>, binding: &CheckedPattern, tail: su::TermId, switch: Switch<AnnId>,
+        result: Option<ss::TypeId>, arm_ty: ss::TypeId,
+    ) -> Result<ss::TypeId> {
+        tycker.guarded(|tycker| {
+            tycker.tasks.push(TyckTask::Term(tail, switch));
+            binding.close_scope(tycker, arm_ty)?;
+            match result {
+                | Some(previous) => Lub::lub(previous, arm_ty, tycker),
+                | None => Ok(arm_ty),
             }
         })
     }

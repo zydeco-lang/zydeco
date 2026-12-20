@@ -671,12 +671,8 @@ impl TermChecker<'_> {
             let defs = self.cbv_pattern_bindings(tycker, arm_binder);
             let arm_scope = scope.binding(bound.info.clone(), defs);
             let (arm_tail, arm_ty) = self.cbv_term(tycker, &arm_scope, tail, expected)?;
-            // A witness opened by the arm's binder may not outlive the arm.
-            bound.close_scope(tycker, arm_ty)?;
-            result = Some(match result {
-                | Some(previous) => Lub::lub(previous, arm_ty, tycker)?,
-                | None => arm_ty,
-            });
+            let joined = Self::join_match_arm(tycker, &bound, tail, Switch::Syn, result, arm_ty)?;
+            result = Some(joined);
             matchers.push(ss::Matcher { binder: arm_binder, tail: arm_tail });
         }
         let Some(returner) = result else { tycker.err(TyckError::MissingAnnotation)? };
