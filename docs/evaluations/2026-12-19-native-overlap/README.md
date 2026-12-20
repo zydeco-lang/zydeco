@@ -6,6 +6,11 @@ while promoting only eight objects (192 bytes).
 The saving available from sharing is in capture traffic and root visits.
 The collector already preserves object identity.
 
+These results support keeping `br/local` as the default.
+Sharing captures could reduce repeated saves when several continuations need the same bindings.
+The AVL sample showed no duplicate destinations among updated stack slots,
+and the timings do not establish a speedup from sharing.
+
 ## Which source programs reach the case?
 
 The [generator](measure.py) nests 32 `do` expressions in `dive`.
