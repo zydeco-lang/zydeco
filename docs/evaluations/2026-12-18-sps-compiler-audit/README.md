@@ -13,7 +13,7 @@ Two programs selected a function and applied it to `7`. Under `br`,
 Hand-written CBPV shared `arg(7) :: k` itself.
 Under `dup`, copying the call and print site into each arm let normalization eliminate both closures.
 Both routes used SPS,
-leaving the [direct CBV comparison](../../ideas/README.md#controlled-cbpv-and-cbv-comparisons) open.
+leaving the [direct CBV comparison](../../ideas/README.md#lowering-cbv-and-cbpv-to-cranelift) open.
 
 With `br`, `normalize,localize` and `local`, both CBV arms allocated 120 native bytes
 at `edd09facecb4`, versus 96 for CBPV.

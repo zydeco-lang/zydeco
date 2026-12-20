@@ -141,29 +141,54 @@ own the implemented library.
 
 ## Compiler
 
-### Controlled CBPV and CBV comparisons
+### Lowering CBV and CBPV to Cranelift
 
-The [SPS audit](../evaluations/2026-12-18-sps-compiler-audit/README.md#what-crosses-a-branch) compared two sources
-after the [CBV checker](../references/language/src/translations/call-by-value-and-call-by-name.md)
-had already introduced CBPV.
-For a direct comparison, share typing and argument grouping before generating `Ret`, `Bind` and `Force`.
-Translate the same closed monomorphic functions, sums and `let` bindings to A-normal form
-with value joins and to CBPV with SPS.
-Let both routes share code across branches.
+The [SPS audit](../evaluations/2026-12-18-sps-compiler-audit/README.md#what-crosses-a-branch) compared translated CBV
+with handwritten CBPV.
+Both went through stack-passing style (SPS).
+Which optimizations become local when the compiler makes a pending call explicit?
+Which of those optimizations depend on keeping an explicit stack at run time?
 
-Start with a returned function applied to a known value.
-Can both routes share the output code and eliminate the function closure?
-Check [grouped and curried effects](../../lib/tests/cbv/multi-argument-effects.zy),
-escaping functions and failure order.
-Count copies, calls, closure sites and arguments to joins on nested splits.
-Hold the calling convention and backend fixed and account for adapters separately.
+The first priority is to build both lowering paths through to Cranelift IR.
+Then derive which rewrites each representation admits, what makes them sound and what code remains.
+Distinguish a limit of the representation from a rewrite the compiler has yet to implement.
+Leave benchmarking for questions that remain open after this analysis.
 
-Use `--sps-passes none` to isolate [stack placement](../references/compiler/src/sps.md#correspondence-with-sps),
-then add one pass at a time with the fragment fixed.
-`full` skips specialization and contification.
-Even [boxed](../references/compiler/src/representation-and-scalar-regions.md#policy-selection)
-permits label argument peeling and constant arithmetic.
-Separate checking, lowering, validation, linking and startup from runtime.
+Start both paths from the same typed CBV program, initially limited to closed, monomorphic programs with functions,
+sums, `match` and `let`. Resolve types and
+[argument grouping](../references/language/src/translations/call-by-value-and-call-by-name.md#binders-telescopes-and-bidirectional-analysis)
+once, before introducing `Ret`, `Bind` or `Force`. The
+[current checker](../../lang/statics/src/check/term/cbv/values.rs) interleaves these decisions with CBPV translation.
+
+- Lower CBV directly to A-normal form (ANF) with local join points.
+  After closure conversion, use basic blocks with parameters for joins and native calls and returns for function calls.
+- Translate CBV to CBPV and use [branch-join SPS](../references/compiler/src/sps.md#correspondence-with-sps)
+  to share the waiting stack.
+  Follow the existing route through closure conversion
+  and [native emission](../references/compiler/src/native-emission.md#activation-lifetime).
+
+Both paths can share code across branches.
+Meeting at **Cranelift IR** lets each choose its internal calling convention.
+[SPSLow](../references/compiler/src/closure-conversion.md#correspondence-with-sps_l) already specifies how
+to pass a stack and open a continuation on return.
+
+As in the audit, select a function and apply it to `7`.
+Let `c` be a captured input value and `K` consume the result without using `f` again.
+
+```text
+let f = (case b of L → λx.x | R → λx.c) in let y = f 7 in K(y)
+  ≡ let y = (case b of L → 7 | R → c) in K(y)
+```
+
+In ANF, move the single call into the arms, reduce both known applications and join on `y`.
+In SPS, keep the continuation for `K` above the split and specialize the pending application in each arm.
+Both derivations should leave one copy of `K` and no closure for `f`.
+
+If `K` also passes `f` to an unknown consumer, moving the call alone cannot eliminate the function value.
+For effectful arguments,
+show that each rewrite preserves [grouped and curried evaluation order](../../lib/tests/cbv/multi-argument-effects.zy)
+and the first failure.
+For nested splits, derive bounds on code growth and on the calls and values passed along one execution path.
 
 ### Residual code sharing
 
