@@ -65,7 +65,9 @@ Hold the captures fixed and vary whether an intervening call actually reuses the
 vary how many suspended continuations share the same live bindings. Compare the cost of saving a value with the cost of
 retaining it once for several users. Resume the innermost continuation first and check that older bindings survive. The
 [overlap experiment](../evaluations/2026-09-08-cbpv-runtime/README.md#retention-and-compaction-favor-different-workloads)
-shows why one suspension per activation misses duplicate roots.
+shows how several suspensions can duplicate roots for one activation. The
+[Cranelift study](../evaluations/2026-12-19-native-overlap/README.md) reproduces this overlap with nested branch joins
+in one source invocation and separates rewritten stack slots from promoted objects.
 
 For each variant, report words copied, distinct live bindings, root slots visited
 per collection, peak live heap, time and code size.
