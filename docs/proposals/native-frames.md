@@ -28,22 +28,17 @@ A moving-root adapter stored environments as opaque managed cells and restored t
 through relocated handles around collection.
 Generated code would have needed to reload its base after every potentially collecting operation,
 and Enter would have needed a collecting boundary that the native action does not provide.
-The [runtime evaluation](../evaluations/2026-09-08-cbpv-runtime/README.md) keeps their measurements and traces.
+The [runtime evaluation](../evaluations/2026-09-08-cbpv-runtime/README.md#evidence-and-limits)
+links the original traces.
 
 ## Alternatives to compare
 
 | Scheme | Suspended caller state | Work at suspension and resumption | Main tradeoff |
 | --- | --- | --- | --- |
 | Previous reusable environment | Heap capture tuple referenced from control stack | Pack captures, then unpack into reused slots | Compact captures, allocation and copying |
-| Flattened continuation captures (implemented) | Capture words directly on `sps_storage` | Push captures, then pop into Cranelift SSA registers | Removes the heap capture tuple allocation; settled in [C11](../references/compiler/src/native-emission.md#activation-lifetime) |
+| Flattened continuation captures (implemented) | Selected fields on `sps_storage` | Push fields and bind them at entry | Avoids allocating a tuple when the [shared layout](../references/compiler/src/representation-and-scalar-regions.md#shared-call-layout) proves agreement |
 | Retained environment frames | Existing slots in a suspended frame | Save and restore frame state | Avoids capture copying, needs lifetime and liveness management |
 | Heap activation frames | Heap frame referenced by continuations | Change active frame reference | Flexible lifetimes, collection and retention costs |
-
-Flattened continuation captures are now implemented for zero-capture and multi-capture frames
-in [`LocalUnboxing`](../references/compiler/src/representation-and-scalar-regions.md#product-layout-and-local-unboxing)
-and [`zydeco-cranelift`](../references/compiler/src/native-emission.md#activation-lifetime).
-Retained activation frames and heap frames remain unimplemented design alternatives when avoiding capture copying
-or supporting detached control lifetimes justifies their liveness and reclamation machinery.
 
 ## Representative checks and evaluation
 
@@ -60,22 +55,21 @@ The following paired checks guide validation at the compiler and runtime boundar
 | Dead large values become collectible while another local remains live | Reserved or dead slots do not become roots merely through frame retention |
 | Checked frame growth and host transitions | Overflow cannot overwrite retained frames; host return restores the declared entry state |
 
-Both compiler validation and runtime model checks can enforce these conditions at their appropriate boundary;
-`FramePlanError` and `FrameError` report violations at those boundaries.
-Existing native programs, including effect-library examples and returning C imports, must keep their source behavior.
-Focused tests should compare interpreter results with each candidate native scheme and check heap pointer survival
-under forced collection.
+Check source behavior against the interpreter, including effect order and returning C imports.
+Start from the [current calling convention](../references/compiler/src/native-emission.md#activation-lifetime)
+and [GC regressions](../../lang/tests/tests/suite/native_gc.rs).
+Force collection both while saving captures and before resumption.
+After a failed allocation, check the values through their updated roots.
 
-Use the existing [native model and GC regressions](../references/compiler/src/native-emission.md#activation-lifetime)
-as the baseline when introducing another engine; extend them with its distinct failure and relocation cases.
+Hold the captures fixed and vary whether an intervening call actually reuses their slots. Then hold call depth fixed and
+vary how many suspended continuations share the same live bindings. Compare the cost of saving a value with the cost of
+retaining it once for several users. Resume the innermost continuation first and check that older bindings survive. The
+[overlap experiment](../evaluations/2026-09-08-cbpv-runtime/README.md#retention-and-compaction-favor-different-workloads)
+shows why one suspension per activation misses duplicate roots.
 
-Measure execution time, capture allocations, value words copied, collection work,
-environment and control-stack high-water usage, peak live heap, and generated code size.
-Useful workloads include repeated non-tail calls with many live locals, nested recursion, long tail-call chains,
-returning callbacks, escaping closures, and calls retaining one small value beside a large dead value.
-Report the compiler settings and hardware, and separate empty captures from calls with substantial saved state.
-The [runtime evaluation](../evaluations/2026-09-08-cbpv-runtime/README.md) records bounded experiments,
-including root-enumeration timing and reserved-space accounting; it does not establish a universal winner.
+For each variant, report words copied, distinct live bindings, root slots visited
+per collection, peak live heap, time and code size.
+Account for reserved words and metadata separately, both at peak depth and after unwinding.
 
 ## Literature pointers
 
@@ -128,18 +122,14 @@ without choosing a new default:
   Preserve the full protocol for indirect returns and host callbacks;
   [primitive normalization](../references/compiler/src/sps/operations-and-patterns.md#primitive-calls) is
   the implemented starting point.
-- Compare activation-level shared captures with selective retention for dense, overlapping suspensions.
-  Measure copying, duplicate roots, metadata, and total reserved space; older captures must survive inner resumptions.
-- Reclaim word storage and metadata together during deep-to-shallow phases.
-  Compare segments, regions, and shrink policies while preserving bounded tail usage.
-  Segmented suspended storage need not promise one contiguous base for every inactive frame.
-- Integrate moving environments or detached control only with explicit relocation, ownership, safepoint,
-  and host-boundary contracts, including collection and reservation failure at those boundaries.
-  Flattened control-stack captures, generational environments, and regions remain candidates.
-- Include native host text and byte storage in long-running reclamation studies,
-  accounting separately for live values, frame/control storage, cached capacity, and external resources.
+- Compare sharing with selective retention using the [overlap checks](#representative-checks-and-evaluation).
+- Compare segments, regions and shrinking after a deep computation returns.
+  Include metadata in the space budget.
+  A suspended frame can occupy several segments if resumption can recover its layout.
+- For moving environments or detached control, specify who owns each suspension and how to repair pointers
+  across safepoints, host callbacks and allocation failure.
+- Measure long-running use
+  of [managed strings and byte arrays](../references/compiler/src/native-runtime.md#runtime-instances) separately
+  from storage retained by external hosts.
 
-Rerun after changes to normalization and include overlapping suspensions, callbacks,
-escaping closures, host values, and alternating deep and shallow phases.
-Physical AMD64 measurements and representative programs should precede a default change;
-Rosetta arithmetic microbenchmarks alone do not establish a general ranking.
+Rerun on representative programs and native hardware after changes to normalization.

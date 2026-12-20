@@ -190,9 +190,11 @@ against `alloc_limit - alloc_ptr` and advances the nursery cursor when it fits.
 The 64 KiB direct-tenuring threshold belongs to the Rust allocator.
 `GenerationalHeap::allocate` places a cell directly in tenured space if its size
 including the header reaches that threshold or exceeds nursery capacity.
-When [`zydeco_clif_alloc_slow`](../../../../runtime/clif.rs) needs a collection,
-it supplies the roots in `[sps_base..sps_sp)`, the active function's `roots_slot` slice (`roots_ptr`,
-`roots_len`), and registered host roots for in-place updates.
+A slow allocation call makes roots available even when the request can finish without collection.
+The allocator calls [`RootSource::with_roots`](../../../../lang/host/src/gc.rs) only when it needs to collect.
+[`zydeco_clif_alloc_slow`](../../../../runtime/clif.rs) supplies the live stack range `[sps_base..sps_sp)`
+and the active `roots_slot` slice (`roots_ptr`, `roots_len`).
+Host helpers can also register individual slots. The collector updates these locations in place.
 A request larger than an explicit ceiling is rejected before enumeration.
 If collection still leaves insufficient room, the allocator must preserve the relocated live graph.
 

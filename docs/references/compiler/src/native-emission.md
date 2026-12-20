@@ -94,10 +94,12 @@ without escaping an interior pointer, while whole-payload captures lazily materi
 via `zydeco_clif_reify_ctor_payload` so every live `Word` remains a base pointer).
 Intra-case [`CaseLiveness`](../../../../lang/cranelift/src/liveness.rs) computes backward live `DefId` sets
 at every `CompuId`.
-Before any heap allocation (`emit_alloc`),
-the cold slow-path helper (`zydeco_clif_alloc_slow`) writes all live non-raw `DefId` variables
-and live temporary `Variable`s into a reusable per-function `StackSlot` (`roots_slot`), updates `vmctx.sps_sp`,
-invokes the generational collector, and reloads every slot afterward so relocated pointers remain valid.
+At each [allocation site](../../../../lang/cranelift/src/lower.rs),
+`emit_alloc` selects live non-raw bindings and active temporaries at compile time.
+The fast path passes their values directly to the merge block.
+Only the slow path spills them to `roots_slot` and publishes `sps_sp` before calling `zydeco_clif_alloc_slow`.
+It reloads the slots afterward so the merge block receives any relocated pointers.
+[C12](native-runtime.md#managed-allocation) describes when the allocator enumerates these roots.
 
 Process programs enter through [`CLIF_ENTRY_SYMBOL`](../../../../lang/machine/src/clif.rs)
 (`zydeco_clif_entry_<fingerprint>`), generated from the deterministic FNV-1a hash
