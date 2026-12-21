@@ -236,6 +236,7 @@ impl BodyExtractor<'_> {
             | TyckError::PatternAliasRequiresValue => RelTyckError::PatternAliasRequiresValue,
             | TyckError::RefutablePatternAlias => RelTyckError::RefutablePatternAlias,
             | TyckError::RefutableBinding(p) => RelTyckError::RefutableBinding(*p),
+            | TyckError::RefutableCbvBinding(p) => RelTyckError::RefutableCbvBinding(*p),
             | TyckError::RefutableFieldProjectionPattern => {
                 RelTyckError::RefutableFieldProjectionPattern
             }

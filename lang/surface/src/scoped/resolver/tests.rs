@@ -302,8 +302,32 @@ fn intrinsic_inspection_requires_an_authored_hole_and_skips_rejected_payloads() 
 }
 
 #[test]
+fn partial_stops_at_cbv_before_marking_any_header() {
+    for payload in [
+        "@[cbv] (let x = 0 in x)",
+        "@[cbv] (let x = 0 that x)",
+        "@[cbv] (fn x => x)",
+        "@[cbv] (fn (x : _) => x)",
+        "@[cbv] (param x that x)",
+        "(@[debug] ((@[format] @[cbv] (fn x => x)) : _))",
+    ] {
+        let source = format!("@[partial] {payload}");
+        let fixture = Fixture::parse(&source);
+        let mut folder = ResolveFolder::new(&fixture.spans, &fixture.textual);
+        assert!(folder.lower_term(fixture.root).is_err(), "{source}");
+        let [error @ ResolveError::PartialPayloadNotBinding(_)] = folder.diagnostics.as_slice()
+        else {
+            panic!("unexpected diagnostics for {source}: {:?}", folder.diagnostics);
+        };
+        assert_eq!(&source[error.primary_span().range()], payload);
+        assert!(folder.builder.partial_binders.is_empty(), "{source}");
+    }
+}
+
+#[test]
 fn partial_actions_apply_without_marking_nested_headers() {
-    let fixture = Fixture::parse("@[partial] fn x => fn y => x");
+    let fixture =
+        Fixture::parse("@[partial] (@[debug] (fn x => fn y => @[cbv] (let z = 0 that z) : _))");
     let result =
         ResolveFolder::new(&fixture.spans, &fixture.textual).run_source(fixture.root).unwrap();
     for (pattern, value) in fixture.textual.pats.iter() {

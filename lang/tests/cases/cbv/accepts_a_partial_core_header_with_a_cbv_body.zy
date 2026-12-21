@@ -1,0 +1,17 @@
+-- stage: run
+
+@[partial]
+let 0 = 0 in
+do result <- @[cbv] (
+  match (
+    +F() :
+    data
+    | +T : @(intrinsic(unit))
+    | +F : @(intrinsic(unit))
+    end
+  )
+  | +T() => 1
+  | +F() => 0
+  end
+);
+! exit result

@@ -638,8 +638,7 @@ impl TermChecker<'_> {
         self.cbv_settle_pattern_annotations(tycker, scope, bare)?;
         let checked =
             TyEnvT::new(scope.env.clone(), bare).tyck(tycker, PatternAction::ana(domain.into()))?;
-        let (pattern, _domain) = checked.inner.as_value();
-        ValuePatternShape::require_binding(tycker, bare, pattern)?;
+        Self::cbv_total_binder(tycker, binder, &checked)?;
         let inner = self.cbv_function_computation(tycker, scope, later, body)?;
         Ok(Arrow(domain, inner).build(tycker, &scope.env))
     }
@@ -767,8 +766,7 @@ impl TermChecker<'_> {
             | None => PatternAction::syn(),
         };
         let binder = TyEnvT::new(scope.env.clone(), bare_binder).tyck(tycker, action)?;
-        let (pattern, _domain) = binder.inner.as_value();
-        ValuePatternShape::require_binding(tycker, bare_binder, pattern)?;
+        let pattern = Self::cbv_total_binder(tycker, source_binder, &binder)?;
         let defs = self.cbv_pattern_bindings(tycker, pattern);
         let body_scope = scope.binding(binder.info.clone(), defs);
         let inner = self.cbv_abstraction(tycker, &body_scope, later, body, wanted_rest)?;

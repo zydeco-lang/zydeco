@@ -1,0 +1,12 @@
+-- expect: resolve-error
+
+@[partial] @[cbv] (
+  let +T() = (
+    +F() :
+    data
+    | +T : @(intrinsic(unit))
+    | +F : @(intrinsic(unit))
+    end
+  ) in
+  0
+)

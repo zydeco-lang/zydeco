@@ -7,12 +7,12 @@ use super::observers::ResolutionObserver;
 use super::resolver::{FoldResult, LoweredBinding, ResolveFolder};
 use super::scope::BindingSite;
 use super::syntax::*;
-use crate::metadata::PreludeMeta;
+use crate::metadata::{CbvMeta, PreludeMeta};
 use crate::textual::syntax as t;
 use rustc_hash::FxHashMap;
 use zydeco_foundation::err::{CollectReported, Report, ReportedError};
 use zydeco_foundation::prelude::IdAllocator;
-use zydeco_syntax::SpanView;
+use zydeco_syntax::{SpanView, SpecializeMeta};
 
 #[derive(Clone, Debug)]
 pub(super) enum TextualCandidateKind {
@@ -115,7 +115,7 @@ impl<'a> TextualBlockCollector<'a> {
             | t::Term::Block(_) | t::Term::SourceBoundary(_) | t::Term::SignatureBoundary(_) => {}
             | t::Term::Meta(t::MetaTerm(meta, payload)) => {
                 let node = &self.textual.metas[meta];
-                if node.is("cbv")
+                if node.is(CbvMeta::name())
                     || node.is("intrinsic")
                     || node.is("ffi")
                     || node.is("cbn")

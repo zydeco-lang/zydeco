@@ -205,8 +205,15 @@ A binder may be a variable, a wildcard, `()`, a named field `(#f = p)` or `(= f)
 or a product of those, since the core's abstraction rule requires an irrefutable binder.
 A `let`'s or a parameter's binder may also be a constructor tag over one, as in `let +Box x = b in M`,
 when the tag cannot fail: its declaration has no other constructor.
-The core's own check decides that, so a tag that can fail is refused with `tyck.refutable-binding`,
-as it is outside a block.
+The core checks irrefutability at the translated type.
+A binding that can fail is rejected with `tyck.refutable-binding` at the pattern.
+Use an exhaustive `match` to handle the alternatives.
+
+The [partial binding permission](../patterns-and-coverage.md#irrefutability-and-partial-binders)
+of `@[partial]` stops at `@[cbv]`, even through parentheses, ascriptions and transparent annotations.
+Resolution rejects `@[partial] @[cbv] (…)` at the annotated block.
+A partial core header may still have a CBV body.
+Inside the block, `@[partial]` is unsupported and every binding must be irrefutable, including a lifted `that` binding.
 
 Any part of a binder may carry an annotation, `(p : A)`, as in `let (f : Int -> Int, n) = M in N`.
 `A` is a source type, which ordinary pattern checking cannot read, so the block translates it

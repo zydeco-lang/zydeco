@@ -5,7 +5,7 @@ Give the CBV front end one entry for deciding what a source position permits and
 Preserve the information that decision needs when resolving a binding header.
 The [CBV reference](../references/language/src/translations/call-by-value-and-call-by-name.md)
 describes the implemented language.
-This proposal changes two observable behaviors and the source locations recorded by checking.
+The remaining changes concern placeholder annotations, source records and recursive binding headers.
 
 Consider what happens when a programmer adds `: _` to one component of a parameter.
 
@@ -23,19 +23,6 @@ The [value parameter rule](../../lang/statics/src/check/term/cbv/values.rs) stri
 while [nested annotations](../../lang/statics/src/check/term/cbv/mod.rs) go through source type translation.
 Under this proposal both versions return `7`.
 A concrete `Unit` in place of `_` still conflicts with `Int`.
-
-The second change concerns a program accepted today.
-
-```zydeco
-@[partial] @[cbv] (
-  let +T() = (+F() : data | +T : @(intrinsic(unit)) | +F : @(intrinsic(unit)) end) in 0
-)
-```
-
-The outer annotation currently reaches the first binding, so execution can fail with `pattern match failed`.
-Putting `@[partial]` directly on that binding inside the block is already rejected.
-The proposed resolver stops permission at the CBV boundary, and the checker requires total CBV bindings.
-An explicit exhaustive `match` can handle both constructors.
 
 ## One Entry for a Source Pattern
 
@@ -238,23 +225,6 @@ Preserving these decisions lets the checker refer to the original header through
 Keep [resolution and block ownership](../references/compiler/src/parsing-and-resolution.md#name-resolution) independent
 of types, pattern totality and argument grouping by type.
 
-### Stop Partial Permission at the Boundary
-
-[Header discovery](../../lang/surface/src/scoped/resolver/meta.rs) currently looks through every meta annotation,
-while [mobile binding collection](../../lang/surface/src/scoped/blocks.rs) stops at `@[cbv]`.
-Use the same metadata classification to recognize a CBV boundary in both walks.
-Keep their other traversal rules separate. When looking for the target of `@[partial]`,
-stop before entering `@[cbv]`, even through parentheses, ascriptions and transparent annotations.
-Emit `PartialPayloadNotBinding` at the annotated payload and mark no inner binder.
-A legitimate outer core header may still contain a CBV body.
-
-Continue rejecting `@[partial]` inside CBV as an unsupported source annotation.
-In particular, moving a `that` binding ahead of its residual must never grant permission to its pattern.
-The totality test at the CBV entry applies independently of the resolver’s textual permission set.
-This also covers direct checking of an already resolved arena. Keep the
-[core partial binding rules](../references/language/src/patterns-and-coverage.md#irrefutability-and-partial-binders)
-and their failure semantics unchanged.
-
 ### Keep the Origin of Recursive Bindings
 
 [Binding lowering](../../lang/surface/src/scoped/resolver/bindings.rs) has the binding flavor, body and classifier
@@ -309,11 +279,9 @@ A future direct lowering can consume the same checked patterns.
 
 ## Implementation and Acceptance
 
-1. Fix permission discovery and CBV totality together.
-   Exercise `in`, lifted `that`, annotated and bare parameters, nested transparent wrappers
-   and a core header around a CBV body.
-   Verify both the rejection site and the absence of a partial mark.
-   Run the existing core partial success and runtime failure tests.
+1. **Implemented.** Preserve the
+   [CBV binding boundary](../references/language/src/translations/call-by-value-and-call-by-name.md#binders-telescopes-and-bidirectional-analysis)
+   and the [totality check on already resolved patterns](../../lang/statics/tests/cbv.rs) during the remaining steps.
 2. Introduce the explicit annotation interpretation and the CBV entry.
    Migrate bindings, arms, parameters, signatures, type and kind binders and declarations together.
    Remove `Tycker::settled_pattern_annotations`, bare-root checking and the separate recursive shape guards.
@@ -326,8 +294,7 @@ A future direct lowering can consume the same checked patterns.
 Use the [CBV suite](../../lang/tests/tests/suite/cbv.rs) for paired inputs and exact diagnostic spans,
 [resolver tests](../../lang/surface/src/scoped/resolver/tests.rs) for identities and permissions,
 and [source fixtures](../../lang/tests/cases/README.md) for single acceptance or rejection checks.
-The two complete examples above should change from rejection to acceptance and
-from acceptance to resolution failure respectively.
+The opening example should change from rejection to acceptance.
 Also check the following invariants.
 
 | Case | Successful control | Rejection or invariant |

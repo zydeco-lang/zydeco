@@ -150,6 +150,11 @@ impl MetaRules<'_> {
             | t::Term::Paren(t::Paren(terms)) if terms.len() == 1 => {
                 return self.partial_binders(terms[0]);
             }
+            // A CBV block owns its headers, including bindings lifted from its payload.
+            | t::Term::Meta(t::MetaTerm(meta, _)) if self.textual.metas[meta].is(CbvMeta::name()) =>
+            {
+                return None;
+            }
             | t::Term::Ann(t::Ann { tm, .. }) | t::Term::Meta(t::MetaTerm(_, tm)) => {
                 return self.partial_binders(*tm);
             }

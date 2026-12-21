@@ -291,8 +291,7 @@ impl TermChecker<'_> {
                 self.cbv_settle_pattern_annotations(tycker, scope, binder)?;
                 let bound = TyEnvT::new(scope.env.clone(), binder)
                     .tyck(tycker, PatternAction::ana(payload.into()))?;
-                let (pattern, _payload) = bound.inner.as_value();
-                ValuePatternShape::require_binding(tycker, binder, pattern)?;
+                let pattern = Self::cbv_total_binder(tycker, binder, &bound)?;
                 let defs = self.cbv_pattern_bindings(tycker, pattern);
                 // `[[let (X, x) = M in N]]term = [[M]]term to (X, x) . [[N]]term`
                 //
@@ -521,7 +520,7 @@ impl TermChecker<'_> {
         self.cbv_settle_pattern_annotations(tycker, scope, recursive)?;
         let bound = TyEnvT::new(scope.env.clone(), recursive)
             .tyck(tycker, PatternAction::ana(signature.into()))?;
-        let (recursive, _) = bound.inner.as_value();
+        let recursive = Self::cbv_total_binder(tycker, recursive, &bound)?;
         let defs = self.cbv_pattern_bindings(tycker, recursive);
         Ok((recursive, scope.binding(bound.info.clone(), defs)))
     }
@@ -539,7 +538,7 @@ impl TermChecker<'_> {
         self.cbv_settle_pattern_annotations(tycker, scope, binder)?;
         let bound = TyEnvT::new(scope.env.clone(), binder)
             .tyck(tycker, PatternAction::ana(signature.into()))?;
-        let (binder, _) = bound.inner.as_value();
+        let binder = Self::cbv_total_binder(tycker, binder, &bound)?;
         let defs = self.cbv_pattern_bindings(tycker, binder);
         let tail_scope = scope.binding(bound.info.clone(), defs);
         let (tail, tail_ty) = self.cbv_term(tycker, &tail_scope, tail, expected)?;
@@ -704,20 +703,24 @@ impl TermChecker<'_> {
         }
     }
 
+    /// Extract a binding pattern only after checking totality. Core `@[partial]`
+    /// permissions have no bearing on CBV, even in an already resolved arena.
+    pub(super) fn cbv_total_binder(
+        tycker: &mut Tycker<'_>, source: su::PatId, checked: &CheckedPattern,
+    ) -> Result<ss::VPatId> {
+        let (pattern, _) = checked.inner.as_value();
+        if !ValuePatternShape::is_irrefutable(tycker, pattern) {
+            return tycker.err(TyckError::RefutableCbvBinding(source));
+        }
+        Ok(pattern)
+    }
+
     /// The binder shape a `let`, a lambda and a `let fix` parameter may take:
     /// the plain shapes, and a constructor tag over a binder of this shape, as
     /// in `let +Box x = b`.
     ///
-    /// Whether a tag can fail is not a question of shape. The core calls `+C p`
-    /// irrefutable when `C`'s declaration has no other constructor and `p` is
-    /// irrefutable, which is known only once the pattern has been checked
-    /// against its type. So this admits the tag, and each clause that uses it
-    /// asks the host's own question afterwards with
-    /// [`ValuePatternShape::require_binding`], as the host's `do` and
-    /// abstraction do; `let +A x = t` at a type with a second constructor is
-    /// refused there, with `tyck.refutable-binding`. Without that call the
-    /// block's hand-built `Bind` would carry a refutable binder the host never
-    /// admits.
+    /// Only the checked type tells whether a tag has alternatives.
+    /// [`Self::cbv_total_binder`] checks that after the pattern judgment.
     pub(super) fn cbv_require_binding_pattern<'db>(
         &self, tycker: &mut Tycker<'db>, binder: su::PatId,
     ) -> Result<()> {

@@ -395,6 +395,7 @@ pub(crate) enum RelTyckError {
     PatternAliasRequiresValue,
     RefutablePatternAlias,
     RefutableBinding(su::PatId),
+    RefutableCbvBinding(su::PatId),
     RefutableFieldProjectionPattern,
     UnknownDataConstructor(CtorName),
     UnknownCoDataDestructor(DtorName),

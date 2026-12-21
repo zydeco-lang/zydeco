@@ -1143,6 +1143,7 @@ impl<'a> Relocator<'a> {
             | RelTyckError::PatternAliasRequiresValue => TyckError::PatternAliasRequiresValue,
             | RelTyckError::RefutablePatternAlias => TyckError::RefutablePatternAlias,
             | RelTyckError::RefutableBinding(p) => TyckError::RefutableBinding(*p),
+            | RelTyckError::RefutableCbvBinding(p) => TyckError::RefutableCbvBinding(*p),
             | RelTyckError::RefutableFieldProjectionPattern => {
                 TyckError::RefutableFieldProjectionPattern
             }

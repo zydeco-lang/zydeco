@@ -3310,23 +3310,37 @@ fn binds_a_single_constructor_pattern_as_a_parameter() {
     );
 }
 
-/// A tag whose declaration has another constructor can fail, and the host's
-/// own check refuses it, as it refuses the same `do` outside a block. Without
-/// that check the hand-built binding carried a refutable binder.
+#[test]
+fn partial_is_unsupported_inside_cbv_even_on_total_bindings() {
+    for body in ["let x = 0 in x", "let x = 0 that x", "fn (x : Int) => x"] {
+        CbvCase::accept(&format!("@[cbv] (@[debug] {body})"));
+        CbvCase::reject(&format!("@[cbv] (@[partial] {body})"), TyckDiagnosticCode::Expressivity);
+    }
+}
+
+/// Lifting checks the binder before the residual `@[partial]` annotation.
+#[test]
+fn partial_cannot_make_a_lifted_cbv_binding_refutable() {
+    for header in ["let +On(n) = (+Off() : Flag)", "param (+On(n) : Flag)"] {
+        let source = format!("@[cbv] (@[partial] {header} that n)");
+        CbvCase::reject_with_data(&source, TyckDiagnosticCode::RefutableBinding);
+    }
+}
+
 #[test]
 fn refuses_a_constructor_binder_that_can_fail() {
-    CbvCase::reject_with_data(
-        "@[cbv] (fn (x : Flag) => let +On(n) = x in n)",
-        TyckDiagnosticCode::RefutableBinding,
-    );
-    CbvCase::reject_with_data(
-        "@[cbv] (fn (+On(n) : Flag) => n)",
-        TyckDiagnosticCode::RefutableBinding,
-    );
-    CbvCase::reject_with_data(
-        "@[cbv] (let fix f (+On(n) : Flag) : Int = n in 0)",
-        TyckDiagnosticCode::RefutableBinding,
-    );
+    for (source, site) in [
+        ("@[cbv] (fn (x : Flag) => let +On(n) = x in n)", "+On(n)"),
+        ("@[cbv] (fn (+On(n) : Flag) => n)", "+On(n) : Flag"),
+        ("@[cbv] ((fn (+On(n)) => n) : Flag -> Int)", "+On(n)"),
+        ("@[cbv] (let fix f (+On(n) : Flag) : Int = n in 0)", "+On(n) : Flag"),
+    ] {
+        SourceCase::assert_rejected_at(
+            CbvCase::check(&CbvCase::declaring(&DATA, source)),
+            TyckDiagnosticCode::RefutableBinding,
+            site,
+        );
+    }
 }
 
 /// `(x : _)` asks for its domain as `x` does. It was handed to the leaf guard and
