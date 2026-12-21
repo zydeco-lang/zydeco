@@ -616,29 +616,22 @@ impl TermChecker<'_> {
             self.cbv_require_value_type(tycker, scope, result)?;
             return Ok(cs::Ret(result).build(tycker, &scope.env));
         };
-        let binder = *binder;
-        if self.cbv_type_binder_kind(tycker, scope, binder)?.is_some() {
-            let opened = self.cbv_open_type_binder(
-                tycker,
-                scope,
-                binder,
-                None,
-                CbvTypeBinderSite::Abstraction,
-            )?;
+        let checked = self.check_cbv_pattern(
+            tycker,
+            scope,
+            *binder,
+            CbvPosition::Signature { later, body },
+            Switch::Syn,
+        )?;
+        if let PatAnnId::Type(..) = checked.inner.annotation {
+            let opened = self.cbv_open_type_binder(tycker, scope, checked);
             let inner = self.cbv_function_computation(tycker, &opened.scope, later, body)?;
             let ctype = ss::CType.build(tycker, &scope.env);
             let binder = ss::TypeBinder { pattern: opened.pattern, witness: opened.witness };
             return Ok(Alloc::alloc(tycker, ss::Forall(binder, inner), ctype, &()));
         }
-        let (bare, source_domain) = self.cbv_annotated_binder(tycker, binder)?;
-        self.cbv_require_binder_unmentioned(tycker, binder, later, body)?;
-        let domain = self.cbv_type(tycker, scope, source_domain)?;
-        self.cbv_require_value_type(tycker, scope, domain)?;
-        self.cbv_require_binding_pattern(tycker, bare)?;
-        self.cbv_settle_pattern_annotations(tycker, scope, bare)?;
-        let checked =
-            TyEnvT::new(scope.env.clone(), bare).tyck(tycker, PatternAction::ana(domain.into()))?;
-        Self::cbv_total_binder(tycker, binder, &checked)?;
+        // Signature-only value domains contribute neither names nor witnesses.
+        let (_, domain) = checked.inner.as_value();
         let inner = self.cbv_function_computation(tycker, scope, later, body)?;
         Ok(Arrow(domain, inner).build(tycker, &scope.env))
     }
@@ -678,122 +671,38 @@ impl TermChecker<'_> {
                 "the expected type takes fewer parameters at once than this call-by-value function; nest the rest, as in `fn x => fn y => e`",
             ))?
         }
-        let binder = *binder;
-        let quantifier = wanted.and_then(|wanted| wanted.destruct_forall_binder(tycker));
-        let undeclared = self.cbv_optional_binder_annotation(tycker, binder).is_none();
-        if self.cbv_type_binder_kind(tycker, scope, binder)?.is_some()
-            || (undeclared && quantifier.is_some())
-        {
-            return self.cbv_type_parameter(tycker, scope, binder, later, body, quantifier);
-        }
-        self.cbv_value_parameter(tycker, scope, binder, later, body, wanted)
-    }
-
-    /// A type parameter. The skolem is allocated here rather than by the recipe,
-    /// because what follows has to be translated *under* it: its occurrences of
-    /// the source name resolve to the skolem through the environment.
-    pub(super) fn cbv_type_parameter<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId, later: &[su::PatId],
-        body: su::TermId, quantifier: Option<(ss::TypeBinder, ss::TypeId)>,
-    ) -> Result<ss::CompuId> {
-        let expected_kind = quantifier.as_ref().map(|(binder, _)| binder.domain_kind(tycker));
-        let opened = self.cbv_open_type_binder(
-            tycker,
-            scope,
-            binder,
-            expected_kind,
-            CbvTypeBinderSite::Abstraction,
-        )?;
-        let witness = opened.witness;
-        let wanted = match quantifier {
-            | Some((quantifier, quantified)) => {
-                Lub::lub(quantifier.domain_kind(tycker), opened.kind, tycker)?;
-                let argument: ss::TypeId = Alloc::alloc(tycker, witness, opened.kind, &());
-                let payload = quantifier.pattern.bind_argument(tycker, argument)?;
-                Some(quantified.subst_abst(tycker, (quantifier.witness, payload))?)
-            }
-            | None => None,
+        let quantifier = wanted.and_then(|ty| ty.destruct_forall_binder(tycker));
+        let arrow = wanted.and_then(|ty| ty.destruct_arrow(tycker));
+        let switch = match (&quantifier, arrow) {
+            | (Some((binder, _)), _) => Switch::Ana(binder.domain_kind(tycker).into()),
+            | (_, Some((domain, _))) => Switch::Ana(domain.into()),
+            | _ => Switch::Syn,
         };
-        let inner = self.cbv_abstraction(tycker, &opened.scope, later, body, wanted)?;
-        Ok(Abs(cs::Ty(witness), move |_: Option<DefId>, _: ss::AbstId| inner)
-            .build(tycker, &scope.env))
-    }
-
-    /// A value parameter, whose type comes from its outermost annotation, from
-    /// the expected arrow, or from the annotations inside it when they give the
-    /// type of every part. Otherwise there is nothing to take it from: a part
-    /// with no annotation would need inference, which this judgment does not do.
-    pub(super) fn cbv_value_parameter<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, source_binder: su::PatId,
-        later: &[su::PatId], body: su::TermId, wanted: Option<ss::TypeId>,
-    ) -> Result<ss::CompuId> {
-        const NEEDS_TYPE: &str = "a call-by-value parameter needs an explicit type annotation, or an expected type to take one from";
-        let (wanted_domain, wanted_rest) =
-            match wanted.and_then(|wanted| wanted.destruct_arrow(tycker)) {
-                | Some((domain, rest)) => (Some(domain), Some(rest)),
-                | None => (None, None),
-            };
-        let (bare_binder, domain) = match self.cbv_optional_binder_annotation(tycker, source_binder)
-        {
-            // `(x : _)` asks for the domain the way `x` does.
-            | Some((bare, source_domain))
-                if matches!(tycker.scoped.terms[&source_domain], su::Term::Hole(_)) =>
-            {
-                (bare, wanted_domain)
-            }
-            | Some((bare, source_domain)) => {
-                let domain = self.cbv_type(tycker, scope, source_domain)?;
-                // Required here because a binder need not check it: a name
-                // compares its kind with the domain's, and a wildcard binds
-                // nothing and compares nothing.
-                self.cbv_require_value_type(tycker, scope, domain)?;
-                if let Some(wanted) = wanted_domain {
-                    Lub::lub(wanted, domain, tycker)?;
+        let checked =
+            self.check_cbv_pattern(tycker, scope, *binder, CbvPosition::Parameter, switch)?;
+        if let PatAnnId::Type(..) = checked.inner.annotation {
+            let opened = self.cbv_open_type_binder(tycker, scope, checked);
+            let witness = opened.witness;
+            let wanted = match quantifier {
+                | Some((quantifier, quantified)) => {
+                    let argument: ss::TypeId = Alloc::alloc(tycker, witness, opened.kind, &());
+                    let payload = quantifier.pattern.bind_argument(tycker, argument)?;
+                    Some(quantified.subst_abst(tycker, (quantifier.witness, payload))?)
                 }
-                (bare, Some(domain))
-            }
-            | None => (source_binder, wanted_domain),
-        };
-        if domain.is_none() && !Self::cbv_binder_determines_its_type(tycker, bare_binder) {
-            tycker.err(TyckError::Expressivity(NEEDS_TYPE))?
+                | None => None,
+            };
+            let inner = self.cbv_abstraction(tycker, &opened.scope, later, body, wanted)?;
+            let body_ty = tycker.statics.annotations_compu[&inner];
+            let ctype = ss::CType.build(tycker, &scope.env);
+            let binder = ss::TypeBinder { pattern: opened.pattern, witness };
+            let ty = Alloc::alloc(tycker, ss::Forall(binder, body_ty), ctype, &());
+            return Ok(Alloc::alloc(tycker, ss::Abs(opened.pattern, inner), ty, &()));
         }
-        self.cbv_require_binding_pattern(tycker, bare_binder)?;
-        self.cbv_settle_pattern_annotations(tycker, scope, bare_binder)?;
-        // With no domain the binder gives its own, by the host's synthesis over
-        // the annotations just settled, each of them a translated value type.
-        let action = match domain {
-            | Some(domain) => PatternAction::ana(domain.into()),
-            | None => PatternAction::syn(),
-        };
-        let binder = TyEnvT::new(scope.env.clone(), bare_binder).tyck(tycker, action)?;
-        let pattern = Self::cbv_total_binder(tycker, source_binder, &binder)?;
-        let defs = self.cbv_pattern_bindings(tycker, pattern);
-        let body_scope = scope.binding(binder.info.clone(), defs);
-        let inner = self.cbv_abstraction(tycker, &body_scope, later, body, wanted_rest)?;
-        // A witness this binder opened may not outlive it, exactly as in the
-        // `let` and `match` clauses.
+        let (pattern, body_scope) = self.cbv_value_scope(tycker, scope, &checked);
+        let inner =
+            self.cbv_abstraction(tycker, &body_scope, later, body, arrow.map(|(_, rest)| rest))?;
         let result = tycker.statics.annotations_compu[&inner];
-        binder.close_scope(tycker, result)?;
+        Self::cbv_close_scope(tycker, &checked, body, result)?;
         Ok(Abs(pattern, |_: ss::VPatId| inner).build(tycker, &scope.env))
-    }
-
-    /// Whether a binder's own annotations give its type: every part of it is
-    /// annotated, or is `()`, or is a product or a named field of such parts.
-    ///
-    /// This is where the host's pattern synthesis finds a type without
-    /// inference. It also gives a bare variable a stand-in for inference to
-    /// solve, which a block does not do, and it finds none for a wildcard, a
-    /// constructor tag or a field projection.
-    pub(super) fn cbv_binder_determines_its_type(tycker: &Tycker<'_>, binder: su::PatId) -> bool {
-        match &tycker.scoped.pats[&binder] {
-            | su::Pattern::Ann(_) | su::Pattern::Triv(_) => true,
-            | su::Pattern::Cons(components) => components
-                .iter()
-                .all(|component| Self::cbv_binder_determines_its_type(tycker, *component)),
-            | su::Pattern::Named(su::Named(_, inner)) => {
-                Self::cbv_binder_determines_its_type(tycker, *inner)
-            }
-            | _ => false,
-        }
     }
 }

@@ -8,6 +8,8 @@ use crate::check::projection::{
     DeferredTelescopeExistsMode, DeferredTelescopeType, DeferredTelescopeView,
     ExistentialProjectionPattern, FieldProjectionResolver,
 };
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Non-contextual output of the pattern-checking judgment.
 ///
@@ -221,24 +223,58 @@ impl PatternSkolems {
     }
 }
 
-/// Pattern-checking mode together with any canonical package witnesses.
+/// How one scoped annotation contributes to a prepared pattern judgment.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PreparedAnnotation {
+    Known(AnnId),
+    Inherit,
+}
+
+/// Prepared annotations belong to a single root, including when the map is empty.
+#[derive(Clone, Debug)]
+enum PatternAnnotations {
+    Synthesize,
+    Prepared(Arc<HashMap<su::PatId, PreparedAnnotation>>),
+}
+
+/// Pattern-checking mode, canonical package witnesses and annotation interpretation.
 #[derive(Clone, Debug)]
 pub struct PatternAction {
-    pub(super) switch: Switch<AnnId>,
+    switch: Switch<AnnId>,
     pub(super) skolems: PatternSkolems,
+    annotations: PatternAnnotations,
 }
 
 impl PatternAction {
     pub fn syn() -> Self {
-        Self { switch: Switch::Syn, skolems: PatternSkolems::default() }
+        Self::switch(Switch::Syn)
     }
 
     pub fn ana(ann: AnnId) -> Self {
-        Self { switch: Switch::Ana(ann), skolems: PatternSkolems::default() }
+        Self::switch(Switch::Ana(ann))
     }
 
     pub fn switch(switch: Switch<AnnId>) -> Self {
-        Self { switch, skolems: PatternSkolems::default() }
+        Self {
+            switch,
+            skolems: PatternSkolems::default(),
+            annotations: PatternAnnotations::Synthesize,
+        }
+    }
+
+    pub(super) fn prepared(
+        switch: Switch<AnnId>, annotations: HashMap<su::PatId, PreparedAnnotation>,
+    ) -> Self {
+        Self {
+            switch,
+            skolems: PatternSkolems::default(),
+            annotations: PatternAnnotations::Prepared(Arc::new(annotations)),
+        }
+    }
+
+    /// Change only the expected classifier when descending into a component.
+    pub(super) fn with_expected(&self, expected: AnnId) -> Self {
+        Self { switch: Switch::Ana(expected), ..self.clone() }
     }
 
     pub(super) fn with_skolems(mut self, skolems: PatternSkolems) -> Self {
@@ -252,9 +288,14 @@ mod data;
 mod named;
 mod product;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Deref)]
 struct PatternChecker<'site> {
+    #[deref]
     site: &'site TyEnvT<su::PatId>,
+    action: PatternAction,
 }
 
 impl<'a> Tyck<'a> for TyEnvT<su::PatId> {
@@ -270,27 +311,24 @@ impl<'a> Tyck<'a> for TyEnvT<su::PatId> {
     }
 
     fn tyck_inner(&self, tycker: &mut Tycker<'a>, action: Self::Action) -> Result<Self::Out> {
-        let PatternAction { switch, skolems } = action;
         use su::Pattern as Pat;
-        let checker = PatternChecker { site: self };
+        let checker = PatternChecker { site: self, action };
         let elaboration = match tycker.scoped.pats[&self.inner].clone() {
-            | Pat::Ann(pat) => checker.check_ann(tycker, pat, switch, skolems)?,
-            | Pat::Hole(pat) => checker.check_hole(tycker, pat, switch)?,
-            | Pat::Var(def) => checker.check_var(tycker, def, switch)?,
-            | Pat::Named(pat) => checker.check_named(tycker, pat, switch, skolems)?,
+            | Pat::Ann(pat) => checker.check_ann(tycker, pat)?,
+            | Pat::Hole(pat) => checker.check_hole(tycker, pat)?,
+            | Pat::Var(def) => checker.check_var(tycker, def)?,
+            | Pat::Named(pat) => checker.check_named(tycker, pat)?,
             | Pat::Project(su::ProjectionPattern(field, inner)) => {
-                checker.check_project(tycker, field, inner, switch, skolems)?
+                checker.check_project(tycker, field, inner)?
             }
             | Pat::View(su::ViewPattern { function, pattern }) => {
-                checker.check_view(tycker, function, pattern, switch, skolems)?
+                checker.check_view(tycker, function, pattern)?
             }
-            | Pat::Ctor(pat) => checker.check_ctor(tycker, pat, switch, skolems)?,
-            | Pat::Lit(literal) => checker.check_lit(tycker, literal, switch)?,
-            | Pat::Alias(su::Alias(patterns)) => {
-                checker.check_alias(tycker, patterns, switch, skolems)?
-            }
-            | Pat::Triv(su::Triv) => checker.check_triv(tycker, switch)?,
-            | Pat::Cons(pat) => checker.check_cons(tycker, pat, switch, skolems)?,
+            | Pat::Ctor(pat) => checker.check_ctor(tycker, pat)?,
+            | Pat::Lit(literal) => checker.check_lit(tycker, literal)?,
+            | Pat::Alias(su::Alias(patterns)) => checker.check_alias(tycker, patterns)?,
+            | Pat::Triv(su::Triv) => checker.check_triv(tycker)?,
+            | Pat::Cons(pat) => checker.check_cons(tycker, pat)?,
         };
 
         // maintain back mapping

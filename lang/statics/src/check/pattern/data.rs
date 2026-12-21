@@ -4,10 +4,9 @@ use super::*;
 
 impl PatternChecker<'_> {
     pub(super) fn check_ctor<'db>(
-        &self, tycker: &mut Tycker<'db>, pat: su::Ctor<CtorName, su::PatId>, switch: Switch<AnnId>,
-        skolems: PatternSkolems,
+        &self, tycker: &mut Tycker<'db>, pat: su::Ctor<CtorName, su::PatId>,
     ) -> Result<CheckedPattern> {
-        Ok(match switch {
+        Ok(match self.action.switch {
             | Switch::Syn => tycker.err(TyckError::MissingAnnotation)?,
             | Switch::Ana(ann) => {
                 let AnnId::Type(ann_ty) = ann else { tycker.err(TyckError::SortMismatch)? };
@@ -22,10 +21,8 @@ impl PatternChecker<'_> {
                 let Some(arm_ty) = tycker.statics.datas[data_id].get(&ctor) else {
                     tycker.err(TyckError::UnknownDataConstructor(ctor))?
                 };
-                let args_out_ann = self.mk(args).tyck(
-                    tycker,
-                    PatternAction::ana(arm_ty.into()).with_skolems(skolems.clone()),
-                )?;
+                let args_out_ann =
+                    self.mk(args).tyck(tycker, self.action.with_expected(arm_ty.into()))?;
                 let (args, _) = args_out_ann.as_value();
                 let id = Alloc::alloc(tycker, ss::Ctor(ctor, args), ann_ty, &());
                 tycker.statics.data_pat_hints.insert_new(id, data_id);
@@ -35,9 +32,9 @@ impl PatternChecker<'_> {
     }
 
     pub(super) fn check_lit<'db>(
-        &self, tycker: &mut Tycker<'db>, literal: su::Literal, switch: Switch<AnnId>,
+        &self, tycker: &mut Tycker<'db>, literal: su::Literal,
     ) -> Result<CheckedPattern> {
-        Ok(match switch {
+        Ok(match self.action.switch {
             | Switch::Syn => tycker.err(TyckError::MissingAnnotation)?,
             | Switch::Ana(ann) => {
                 let AnnId::Type(expected) = ann else { tycker.err(TyckError::SortMismatch)? };
@@ -74,9 +71,8 @@ impl PatternChecker<'_> {
 
     pub(super) fn check_alias<'db>(
         &self, tycker: &mut Tycker<'db>, patterns: su::ConsN<su::PatId, su::PatId>,
-        switch: Switch<AnnId>, skolems: PatternSkolems,
     ) -> Result<CheckedPattern> {
-        Ok(match switch {
+        Ok(match self.action.switch {
             | Switch::Syn => tycker.err(TyckError::MissingAnnotation)?,
             | Switch::Ana(AnnId::Type(expected)) => {
                 let members =
@@ -89,17 +85,15 @@ impl PatternChecker<'_> {
                         &self.info,
                         expected,
                         members,
-                        skolems.clone(),
+                        &self.action,
                     )?
                 } else {
                     let initial = (self.info.clone(), Vec::new(), Vec::new());
                     let (pattern_env, output, opened) = patterns.into_iter().try_fold(
                         initial,
                         |(pattern_env, mut output, mut opened), pattern| -> Result<_> {
-                            let checked = TyEnvT::new(pattern_env, pattern).tyck(
-                                tycker,
-                                PatternAction::ana(expected.into()).with_skolems(skolems.clone()),
-                            )?;
+                            let checked = TyEnvT::new(pattern_env, pattern)
+                                .tyck(tycker, self.action.clone())?;
                             let TyEnvT { info, inner } = checked;
                             let (pattern, _) =
                                 inner.annotation.try_as_value(tycker, TyckError::SortMismatch)?;

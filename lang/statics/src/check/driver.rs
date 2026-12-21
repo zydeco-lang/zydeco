@@ -96,7 +96,6 @@ impl<'a> Tycker<'a> {
             visited_terms: Default::default(),
             kind_bindings: Default::default(),
             type_bindings: Default::default(),
-            settled_pattern_annotations: ArenaAssoc::default(),
             checked_terms: CheckedTermRepository::default(),
             fill_trail: Vec::new(),
             fill_depth: 0,

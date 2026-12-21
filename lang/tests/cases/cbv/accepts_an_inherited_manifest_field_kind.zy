@@ -1,0 +1,8 @@
+do _ <- @[cbv] (
+  let VType = @(intrinsic(vtype)) that
+  let Int : VType = @(intrinsic(int)) that
+  fn (p : exists (#Tag = X as Int : _) . X) =>
+    let (= Tag, x) = p in
+    (x : Int)
+);
+ret ()

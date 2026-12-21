@@ -5,16 +5,15 @@ use super::*;
 impl PatternChecker<'_> {
     pub(super) fn check_named<'db>(
         &self, tycker: &mut Tycker<'db>, pat: su::Named<FieldName, su::PatId>,
-        switch: Switch<AnnId>, skolems: PatternSkolems,
     ) -> Result<CheckedPattern> {
         let su::Named(name, inner) = pat;
-        match switch {
-            | Switch::Syn => self.check_named_syn(tycker, name, inner, skolems),
+        match self.action.switch {
+            | Switch::Syn => self.check_named_syn(tycker, name, inner),
             | Switch::Ana(AnnId::Kind(expected)) => {
-                self.check_named_ana_kind(tycker, name, inner, expected, skolems)
+                self.check_named_ana_kind(tycker, name, inner, expected)
             }
             | Switch::Ana(AnnId::Type(expected)) => {
-                self.check_named_ana_type(tycker, name, inner, expected, skolems)
+                self.check_named_ana_type(tycker, name, inner, expected)
             }
             | Switch::Ana(AnnId::Set) => tycker.err(TyckError::SortMismatch),
         }
@@ -23,10 +22,9 @@ impl PatternChecker<'_> {
     /// Synthesize a named pattern: a static inner pattern names a type
     /// pattern, a value inner pattern a labeled value.
     fn check_named_syn(
-        &self, tycker: &mut Tycker<'_>, name: FieldName, inner: su::PatId, skolems: PatternSkolems,
+        &self, tycker: &mut Tycker<'_>, name: FieldName, inner: su::PatId,
     ) -> Result<CheckedPattern> {
-        let checked =
-            self.mk(inner).tyck(tycker, PatternAction::syn().with_skolems(skolems.clone()))?;
+        let checked = self.mk(inner).tyck(tycker, self.action.clone())?;
         match checked.annotation {
             | PatAnnId::Type(inner, inner_kind) => {
                 let kind_id = Alloc::alloc(tycker, ss::Label(name, inner_kind), (), &());
@@ -50,7 +48,6 @@ impl PatternChecker<'_> {
     /// Check a named type pattern against a label kind.
     fn check_named_ana_kind(
         &self, tycker: &mut Tycker<'_>, name: FieldName, inner: su::PatId, expected: ss::KindId,
-        skolems: PatternSkolems,
     ) -> Result<CheckedPattern> {
         let ss::Kind::Label(ss::Label(expected_name, inner_kind)) =
             tycker.kind_filled(&expected)?.to_owned()
@@ -60,9 +57,7 @@ impl PatternChecker<'_> {
         if name != expected_name {
             tycker.err(TyckError::NamedLabelMismatch { expected: expected_name, found: name })?
         }
-        let checked = self
-            .mk(inner)
-            .tyck(tycker, PatternAction::ana(inner_kind.into()).with_skolems(skolems.clone()))?;
+        let checked = self.mk(inner).tyck(tycker, self.action.with_expected(inner_kind.into()))?;
         let (inner, _) = checked.try_as_type(tycker, TyckError::SortMismatch)?;
         let id = Alloc::alloc(tycker, ss::Named(name, inner), expected, &());
         Ok(checked.with_annotation(PatAnnId::Type(id, expected)))
@@ -71,7 +66,6 @@ impl PatternChecker<'_> {
     /// Check a named value pattern against a named value type.
     fn check_named_ana_type(
         &self, tycker: &mut Tycker<'_>, name: FieldName, inner: su::PatId, expected: ss::TypeId,
-        skolems: PatternSkolems,
     ) -> Result<CheckedPattern> {
         let expected_view = expected.unroll(tycker)?.subst_env(tycker, &self.info)?;
         let ss::Type::Label(ss::Label(expected_name, inner_ty)) =
@@ -85,26 +79,22 @@ impl PatternChecker<'_> {
         if name != expected_name {
             tycker.err(TyckError::NamedLabelMismatch { expected: expected_name, found: name })?
         }
-        let checked = self
-            .mk(inner)
-            .tyck(tycker, PatternAction::ana(inner_ty.into()).with_skolems(skolems.clone()))?;
+        let checked = self.mk(inner).tyck(tycker, self.action.with_expected(inner_ty.into()))?;
         let (inner, _) = checked.try_as_value(tycker, TyckError::SortMismatch)?;
         let id = Alloc::alloc(tycker, ss::Named(name, inner), expected, &());
         Ok(checked.with_annotation(PatAnnId::Value(id, expected)))
     }
 
     pub(super) fn check_project<'db>(
-        &self, tycker: &mut Tycker<'db>, field: FieldName, inner: su::PatId, switch: Switch<AnnId>,
-        skolems: PatternSkolems,
+        &self, tycker: &mut Tycker<'db>, field: FieldName, inner: su::PatId,
     ) -> Result<CheckedPattern> {
-        Ok(match switch {
+        Ok(match self.action.switch {
             | Switch::Syn => tycker.err(TyckError::MissingAnnotation)?,
             | Switch::Ana(AnnId::Kind(expected)) => {
                 let candidate = FieldProjectionResolver::r#type(tycker, expected, &field)?;
-                let checked = self.mk(inner).tyck(
-                    tycker,
-                    PatternAction::ana(candidate.projected.into()).with_skolems(skolems.clone()),
-                )?;
+                let checked = self
+                    .mk(inner)
+                    .tyck(tycker, self.action.with_expected(candidate.projected.into()))?;
                 let (payload, _) = checked.try_as_type(tycker, TyckError::SortMismatch)?;
                 let pattern = FieldProjectionResolver::type_pattern(
                     tycker, &self.info, expected, candidate, payload,
@@ -120,7 +110,7 @@ impl PatternChecker<'_> {
                     &self.info,
                     expected,
                     members,
-                    skolems.clone(),
+                    &self.action,
                 )?
             }
             | Switch::Ana(AnnId::Set) => tycker.err(TyckError::SortMismatch)?,

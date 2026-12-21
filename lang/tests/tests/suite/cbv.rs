@@ -4,7 +4,7 @@
 //! arena the translation produced satisfies the arena invariants. Every
 //! restriction is paired with an accepted neighbour that differs by one thing,
 //! because a rejection on its own does not show that the rule is narrow enough.
-
+/// Only a package binder may name its field, even when the annotation declares a kind.
 use zydeco_statics::TyckDiagnosticCode;
 use zydeco_tests::utils::{CaseError, CbvBlock, SourceCase};
 
@@ -101,6 +101,10 @@ impl CbvCase {
 
     fn reject(source: &str, expected: TyckDiagnosticCode) {
         SourceCase::assert_rejected(CbvCase::check(&CbvCase::block(source)), expected);
+    }
+
+    fn reject_at(source: &str, expected: TyckDiagnosticCode, site: &str) {
+        SourceCase::assert_rejected_at(CbvCase::check(&CbvCase::block(source)), expected, site);
     }
 }
 
@@ -472,7 +476,7 @@ fn checks_every_annotation_of_a_telescope_binder() {
 
 #[test]
 fn rejects_an_unannotated_binder() {
-    CbvCase::reject("@[cbv] (fn x => x)", TyckDiagnosticCode::Expressivity);
+    CbvCase::reject_at("@[cbv] (fn x => x)", TyckDiagnosticCode::Expressivity, "x");
 }
 
 /// A parameter's type may come from the annotations inside it, when they give
@@ -657,7 +661,7 @@ fn translates_a_product_binder() {
 
 #[test]
 fn rejects_a_refutable_component_in_a_product_binder() {
-    CbvCase::reject("@[cbv] (let (a, 0) = (5, 6) in a)", TyckDiagnosticCode::Expressivity);
+    CbvCase::reject_at("@[cbv] (let (a, 0) = (5, 6) in a)", TyckDiagnosticCode::Expressivity, "0");
 }
 
 /* --------------------------- the binding boundary ------------------------- */
@@ -892,9 +896,10 @@ fn rejects_an_expectation_no_clause_could_use() {
 
 #[test]
 fn rejects_a_binder_annotation_disagreeing_with_the_expectation() {
-    CbvCase::reject(
+    CbvCase::reject_at(
         "@[cbv] ((fn (x : Unit) => x) : Int -> Unit)",
         TyckDiagnosticCode::TypeMismatch,
+        "Unit",
     );
 }
 
@@ -2329,20 +2334,19 @@ fn rejects_a_thunked_fix_that_is_not_a_header() {
     );
 }
 
-/// A header is recognized by its shape alone. A first parameter written without
-/// a type is then refused for missing it, as a later one is, at the binding;
-/// recognition used to require the type, and the header fell through to the term
+/// A missing type is reported at the parameter itself, including the first.
+/// Recognition used to require its type, and the header fell through to the term
 /// rules, which refused the `Thk` desugaring writes into its classifier. In the
 /// `let !` spelling the signature supplies the parameter's type, as an expected
 /// arrow does, and is still compared with the body.
 #[test]
 fn recognizes_a_header_whose_first_parameter_has_no_type() {
-    for header in ["let fix g x : Int = 0 in 0", "let fix g (x : Int) y : Int = 0 in 0"] {
-        SourceCase::assert_rejected_at(
-            CbvCase::check(&CbvCase::block(&format!("@[cbv] ({header})"))),
-            TyckDiagnosticCode::Expressivity,
-            header,
-        );
+    for (header, site) in [
+        ("let fix g x : Int = 0 in 0", "x"),
+        ("let fix g (x : Int) y : Int = 0 in 0", "y"),
+        ("let fix g (x : _) : Int = 0 in 0", "_"),
+    ] {
+        CbvCase::reject_at(&format!("@[cbv] ({header})"), TyckDiagnosticCode::Expressivity, site);
     }
     CbvCase::accept("@[cbv] (let ! f : Int -> Int = fix g => fn x => x in f 1)");
     CbvCase::reject(
@@ -2531,9 +2535,207 @@ fn refuses_an_annotated_sub_pattern_outside_the_rules() {
 /// green whatever happened to the annotation.
 #[test]
 fn refuses_an_annotation_that_mentions_its_own_binder() {
-    CbvCase::reject(
+    CbvCase::reject_at(
         "@[cbv] (let p = ((Int, 3) : exists (X : VType) . X) in let (X, (x : X)) = p in 0)",
         TyckDiagnosticCode::Expressivity,
+        "X",
+    );
+}
+
+/* ------------------------- placeholder annotations ------------------------ */
+
+/// A component inherits its own domain. Both spellings must select the first
+/// component at run time, even when swapping the two would still type check.
+#[test]
+fn inherits_a_product_component_type_from_the_expected_arrow() {
+    for binder in ["x", "(x : _)"] {
+        let block = format!("@[cbv] (((fn ({binder}, y) => x) : (Int * Int) -> Int) (7, 8))");
+        CbvCase::accept(&block);
+        SourceCase::assert_accepted(CbvCase::run(&format!(
+            "do result <- {block}; match result | 7 => ! exit 0 | _ => ! exit 1 end"
+        )));
+    }
+    CbvCase::reject_at(
+        "@[cbv] (((fn ((x : Unit), y) => x) : (Int * Int) -> Int) (7, 8))",
+        TyckDiagnosticCode::TypeMismatch,
+        "Unit",
+    );
+}
+
+#[test]
+fn checks_each_concrete_annotation_through_placeholders() {
+    for binder in ["((x : _) : Int)", "(((x : Int) : _) : _)", "(((x : Int) : _) : Int)"] {
+        CbvCase::accept(&format!("@[cbv] ((fn {binder} => x) 1)"));
+    }
+    for binder in ["(((x : Unit) : _) : Int)", "(((x : Int) : _) : Unit)"] {
+        CbvCase::reject_at(
+            &format!("@[cbv] ((fn {binder} => x) : Int -> Int)"),
+            TyckDiagnosticCode::TypeMismatch,
+            "Unit",
+        );
+    }
+}
+
+/// The argument, result and later parameters supply no missing evidence.
+#[test]
+fn synthesizes_only_from_complete_component_annotations() {
+    CbvCase::accept("@[cbv] (fn ((x : Int), (() : _)) => x)");
+    CbvCase::accept("@[cbv] (fn (#item = ((x : Int) : _)) => x)");
+    for program in [
+        "fn ((x : _), (y : Int)) => x",
+        "fn ((_ : _), (y : Int)) => y",
+        "fn (#item = (x : _)) => x",
+        "fn (x : _) (y : Int) => (x : Int)",
+        "((fn (x : _) => x) 1 : Int)",
+        "fn (f : Int -> _) => f",
+    ] {
+        CbvCase::reject_at(&format!("@[cbv] ({program})"), TyckDiagnosticCode::Expressivity, "_");
+    }
+}
+
+/// A classifier on the declaration flows into the right side. An annotation
+/// on the pattern checks only the result synthesized by that right side.
+#[test]
+fn checks_a_let_pattern_after_its_right_side() {
+    for delimiter in ["in", "that"] {
+        CbvCase::accept(&format!("@[cbv] (let (x : _) = 1 {delimiter} x)"));
+        CbvCase::accept(&format!("@[cbv] (let f : Int -> Int = fn x => x {delimiter} f 0)"));
+        CbvCase::reject_at(
+            &format!("@[cbv] (let (f : Int -> Int) = fn x => x {delimiter} f 0)"),
+            TyckDiagnosticCode::Expressivity,
+            "x",
+        );
+    }
+}
+
+#[test]
+fn inherits_field_types_through_named_and_projection_patterns() {
+    for field in ["#fst", "/fst"] {
+        let source = |ty: &str| {
+            format!("@[cbv] (param r : Rec that let ({field} = (x : {ty}), = snd) = r in x)")
+        };
+        CbvCase::accept_with_record(&source("_"));
+        SourceCase::assert_rejected_at(
+            CbvCase::check(&CbvCase::declaring(&RECORD, &source("Unit"))),
+            TyckDiagnosticCode::TypeMismatch,
+            "Unit",
+        );
+    }
+    CbvCase::reject_at(
+        "@[cbv] (fn (/fst = (x : Int)) => x)",
+        TyckDiagnosticCode::Expressivity,
+        "/fst = (x : Int)",
+    );
+}
+
+/// The expected quantifier opens before the next parameter is checked.
+#[test]
+fn a_placeholder_inherits_a_quantifier_just_like_a_bare_name() {
+    for binder in ["X", "(X : _)", "((X : _) : _)"] {
+        CbvCase::accept(&format!(
+            "@[cbv] ((fn {binder} => fn (x : X) => x) : forall (A : VType) . A -> A)"
+        ));
+        CbvCase::accept(&format!(
+            "@[cbv] ((fn {binder} (x : _) => (x : X)) : pi (A : VType) (_ : A) . A)"
+        ));
+    }
+    CbvCase::reject_at(
+        "@[cbv] ((fn ((x : Int) : _) => 0) : forall (A : VType) . Int)",
+        TyckDiagnosticCode::SortMismatch,
+        "Int",
+    );
+    CbvCase::reject_at(
+        "@[cbv] ((fn ((X : VType) : _) => 0) : Int -> Int)",
+        TyckDiagnosticCode::SortMismatch,
+        "VType",
+    );
+}
+
+#[test]
+fn checks_placeholders_in_declared_domains_and_copied_signatures() {
+    CbvCase::accept("@[cbv] (fn (f : pi ((x : _) : Int) . Int) => f 1)");
+    CbvCase::accept("@[cbv] (fn (f : pi ((x : Int) : _) . Int) => f 1)");
+    CbvCase::accept("@[cbv] (let fix id ((X : _) : VType) ((x : _) : X) : X = x in id Int 1)");
+    CbvCase::reject_at(
+        "@[cbv] (fn (f : pi (x : _) . Int) => f 1)",
+        TyckDiagnosticCode::Expressivity,
+        "_",
+    );
+    CbvCase::reject_at(
+        "@[cbv] (fn (f : pi ((x : _) : Int) . x) => 0)",
+        TyckDiagnosticCode::SortMismatch,
+        "x",
+    );
+}
+
+#[test]
+fn checks_placeholders_at_kind_and_package_binders() {
+    for program in [
+        "fn (((X : VType) : _) : VType) => fn (x : X) => x",
+        "let Id : VType -> VType = fn (X : _) => X in fn (x : Id Int) => x",
+        "let K = pi ((X : _) : VType) . VType in fn (F : K) => 0",
+        "fn (f : forall ((A : _) : VType) . A -> A) => f Int 1",
+        "fn (p : exists (#C = ((X : _) : VType)) . X) => let (= C, x) = p in 0",
+        "def D ((X : _) : VType) : VType = data | +Mk : X end in let x : D Int = +Mk 0 in 0",
+    ] {
+        CbvCase::accept(&format!("@[cbv] ({program})"));
+    }
+    CbvCase::reject_at(
+        "@[cbv] (let K = pi (((X : VType -> VType) : _) : VType) . VType in 0)",
+        TyckDiagnosticCode::KindMismatch,
+        "VType -> VType",
+    );
+    CbvCase::reject_at(
+        "@[cbv] (fn (((X : VType -> VType) : _) : VType) => 0)",
+        TyckDiagnosticCode::KindMismatch,
+        "VType -> VType",
+    );
+}
+
+#[test]
+fn an_expected_quantifier_requires_a_type_binder() {
+    CbvCase::accept("@[cbv] ((fn (_ : _) => 0) : forall (A : VType) . Int)");
+    for (shape, site) in [("()", "()"), ("(X, Y)", "(X, Y)"), ("(#C = X)", "#C = X")] {
+        CbvCase::reject_at(
+            &format!("@[cbv] ((fn ({shape} : _) => 0) : forall (A : VType) . Int)"),
+            TyckDiagnosticCode::Expressivity,
+            site,
+        );
+    }
+}
+
+/// The opening supplies a kind and a value type to the two placeholders.
+/// Only the continuation may name that witness in an annotation.
+#[test]
+fn an_inherited_annotation_preserves_the_scope_of_an_unpack() {
+    for pair in ["(X, x)", "((X : _), (x : _))"] {
+        for (header, end) in [
+            (format!("fn (p : Boxed) => let {pair} = p in"), ""),
+            (format!("fn ({pair} : Boxed) =>"), ""),
+            (format!("fn (p : Boxed) => match p | {pair} =>"), " end"),
+        ] {
+            let program = |body: &str| format!("@[cbv] ({header} {body}{end})");
+            CbvCase::accept_with_exists(&program("(fn (z : X) => 0) x"));
+            SourceCase::assert_rejected_at(
+                CbvCase::check(&CbvCase::declaring(&EXISTS, &program("(x, 0)"))),
+                TyckDiagnosticCode::EscapingExistential,
+                "(x, 0)",
+            );
+        }
+    }
+    CbvCase::accept_with_exists("@[cbv] (fn (p : Clear) => let ((X : _), (x : _)) = p in x)");
+}
+
+#[test]
+fn a_signature_domain_does_not_export_its_opened_witness() {
+    CbvCase::accept_with_exists("@[cbv] (fn (f : pi ((X, x) : Boxed) . Int) => 0)");
+    SourceCase::assert_rejected_at(
+        CbvCase::check(&CbvCase::declaring(
+            &EXISTS,
+            "@[cbv] (fn (f : pi ((X, x) : Boxed) . X) => 0)",
+        )),
+        TyckDiagnosticCode::SortMismatch,
+        "X",
     );
 }
 
@@ -2637,9 +2839,13 @@ fn applies_a_packaged_operation_to_its_own_opaque_payload() {
 /// above, which differ only in whether the result mentions `X`.
 #[test]
 fn rejects_a_witness_that_escapes_the_unpack() {
-    CbvCase::reject_with_exists(
-        "@[cbv] (param p : Boxed that let (X, v) = p that v)",
+    SourceCase::assert_rejected_at(
+        CbvCase::check(&CbvCase::declaring(
+            &EXISTS,
+            "@[cbv] (param p : Boxed that let (X, v) = p that v)",
+        )),
         TyckDiagnosticCode::EscapingExistential,
+        "v",
     );
 }
 
@@ -2722,11 +2928,10 @@ fn rejects_a_type_binder_at_a_computation_kind() {
 /// refused after it.
 #[test]
 fn rejects_a_witness_that_escapes_a_lambda_parameters_unpack() {
-    SourceCase::assert_rejected(
-        CbvCase::check(
-            "@[cbv] (let Boxed : VType = exists (X : VType) . X that fn ((X, v) : Boxed) => v)",
-        ),
+    CbvCase::reject_at(
+        "@[cbv] (let Boxed : VType = exists (X : VType) . X that fn ((X, v) : Boxed) => v)",
         TyckDiagnosticCode::EscapingExistential,
+        "v",
     );
 }
 
@@ -3352,7 +3557,98 @@ fn takes_a_hole_annotated_binders_domain_from_the_expectation() {
 
 #[test]
 fn refuses_a_hole_annotated_binder_with_no_expectation() {
-    CbvCase::reject("@[cbv] (fn (x : _) => x)", TyckDiagnosticCode::Expressivity);
+    CbvCase::reject_at("@[cbv] (fn (x : _) => x)", TyckDiagnosticCode::Expressivity, "_");
+}
+
+#[test]
+fn a_constructor_payload_inherits_the_expected_domain() {
+    let source = |payload: &str| {
+        format!("@[cbv] ({BOX} that ((fn (+Box {payload}) => x) : Box Int -> Int) (+Box 7))")
+    };
+    for payload in ["x", "(x : _)"] {
+        CbvCase::accept(&source(payload));
+    }
+    CbvCase::reject_at(&source("(x : Unit)"), TyckDiagnosticCode::TypeMismatch, "Unit");
+    CbvCase::reject_at(
+        &format!("@[cbv] ({BOX} that fn (+Box (x : Int)) => x)"),
+        TyckDiagnosticCode::Expressivity,
+        "+Box (x : Int)",
+    );
+}
+
+/// Binding patterns can nest tags, even inside products. A match arm may
+/// inspect only its outer tag, however many annotations surround it.
+#[test]
+fn distinguishes_nested_constructor_bindings_from_arms() {
+    CbvCase::accept_declaring(
+        &[BOX],
+        "@[cbv] (let p : Box (Box Int) * Int = (+Box (+Box 3), 0) in
+  let (+Box (+Box (x : _)), n) = p in x)",
+    );
+    let source = |arm: &str| {
+        format!("@[cbv] ({BOX} that let b : Box (Box Int) = +Box (+Box 1) in match b | {arm} end)")
+    };
+    CbvCase::accept(&source("(+Box y : _) => let +Box x = y in x"));
+    CbvCase::reject_at(
+        &source("(+Box (+Box x) : _) => x"),
+        TyckDiagnosticCode::Expressivity,
+        "+Box x",
+    );
+}
+
+#[test]
+fn an_inherited_arm_annotation_keeps_coverage_and_totality_distinct() {
+    let arms = "match (+On 1 : Flag) | (+On (x : _) : _) => x";
+    CbvCase::accept_with_data(&format!(
+        "@[cbv] ({arms} | (+Off (x : _) : _) => let () = x in 0 end)"
+    ));
+    let incomplete = format!("{arms} end");
+    SourceCase::assert_rejected_at(
+        CbvCase::check(&CbvCase::declaring(&DATA, &format!("@[cbv] ({incomplete})"))),
+        TyckDiagnosticCode::Coverage,
+        &incomplete,
+    );
+    for program in [
+        "let (+On (x : _) : Flag) = (+On 1 : Flag) in x",
+        "param (+On (x : _) : Flag) that x",
+        "fn (f : pi (+On (x : _) : Flag) . Int) => 0",
+    ] {
+        SourceCase::assert_rejected_at(
+            CbvCase::check(&CbvCase::declaring(&DATA, &format!("@[cbv] ({program})"))),
+            TyckDiagnosticCode::RefutableBinding,
+            "+On (x : _) : Flag",
+        );
+    }
+}
+
+#[test]
+fn a_placeholder_does_not_extend_the_pattern_grammar() {
+    CbvCase::accept("@[cbv] (param ((x : _), y) : Int * Int that x)");
+    CbvCase::accept("@[cbv] (let fix (f : _) (x : Int) : Int = x in f 1)");
+    for (program, site) in [
+        ("param ((1 : _), y) : Int * Int that y", "1"),
+        ("let ((x; y) : _) = 1 in x", "(x; y)"),
+        ("let f = fn (z : Int) => z in let ((f ~> x) : _) = 1 in x", "f ~> x"),
+        ("let fix (+Box f) (x : Int) : Int = x in 0", "+Box f"),
+    ] {
+        CbvCase::reject_at(&format!("@[cbv] ({program})"), TyckDiagnosticCode::Expressivity, site);
+    }
+}
+
+#[test]
+fn declaration_names_still_require_a_bare_name_or_wildcard() {
+    for (keyword, body) in
+        [("let", "= VType"), ("let", ": VType = Int"), ("def", ": VType = data | +D : Int end")]
+    {
+        for bare in ["T", "_"] {
+            CbvCase::accept(&format!("@[cbv] ({keyword} {bare} {body} in 0)"));
+        }
+        CbvCase::reject_at(
+            &format!("@[cbv] ({keyword} (T : _) {body} in 0)"),
+            TyckDiagnosticCode::Expressivity,
+            "T : _",
+        );
+    }
 }
 
 /// `()` binds nothing and cannot fail, as the core's P-UNIT has it.
@@ -4017,7 +4313,7 @@ fn rejects_the_recursive_name_as_a_parameter_annotation() {
         "let ! f : Int -> Int = fix g => fn (x : g) => 0 in 0",
         "let ! f : forall (X : VType) . Int = fix g => fn (X : g) => 0 in 0",
     ] {
-        CbvCase::reject(&format!("@[cbv] ({site})"), TyckDiagnosticCode::SortMismatch);
+        CbvCase::reject_at(&format!("@[cbv] ({site})"), TyckDiagnosticCode::SortMismatch, "g");
     }
 }
 
@@ -4222,22 +4518,36 @@ fn a_type_parameter_groups_with_the_binders_it_meets() {
 }
 
 /// The `let !` spelling writes a group's parameters apart from its signature,
-/// so a later pair may disagree. Only the first pair is compared before the
-/// parameters are bound, since a later annotation may name an earlier
-/// parameter; a later pair is compared when the function meets its signature.
+/// so a later pair may disagree about the parameter's sort or its type.
 #[test]
 fn compares_every_parameter_of_a_let_bang_group_with_its_signature() {
     CbvCase::accept(
         "@[cbv] (let ! f : pi (X : VType) (_ : X) . Int = fix g => fn (X : VType) (y : X) => 5 in f Int 1)",
     );
-    for (signature, parameters) in [
-        ("pi (x : Int) (Y : VType) . Int", "(x : Int) (y : Int)"),
-        ("pi (x : Int) (_ : Int) . Int", "(x : Int) (Y : VType)"),
-        ("pi (X : VType) (_ : X) . Int", "(X : VType) (y : Int)"),
-    ] {
-        CbvCase::reject(
-            &format!("@[cbv] (let ! f : {signature} = fix g => fn {parameters} => 5 in 0)"),
+    for (signature, parameters, expected, site) in [
+        (
+            "pi (x : Int) (Y : VType) . Int",
+            "(x : Int) (y : Int)",
+            TyckDiagnosticCode::SortMismatch,
+            "Int",
+        ),
+        (
+            "pi (x : Int) (_ : Int) . Int",
+            "(x : Int) (Y : VType)",
+            TyckDiagnosticCode::SortMismatch,
+            "VType",
+        ),
+        (
+            "pi (X : VType) (_ : X) . Int",
+            "(X : VType) (y : Int)",
             TyckDiagnosticCode::TypeMismatch,
+            "Int",
+        ),
+    ] {
+        CbvCase::reject_at(
+            &format!("@[cbv] (let ! f : {signature} = fix g => fn {parameters} => 5 in 0)"),
+            expected,
+            site,
         );
     }
 }

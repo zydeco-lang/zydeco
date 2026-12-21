@@ -3,28 +3,6 @@
 use super::*;
 
 impl TermChecker<'_> {
-    /// The kind a *binder* declares, when it declares one.
-    ///
-    /// The same test [`Self::cbv_declared_kind`] makes of a binding's
-    /// annotation, asked of a binder's: an annotation denoting a kind means the
-    /// binder binds a type. A field binder `#C = p` declares `#C :: K` when `p`
-    /// declares `K`, as the host's named pattern does; where one may be
-    /// written is [`CbvTypeBinderSite`]'s question, asked when it is opened.
-    pub(super) fn cbv_type_binder_kind<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
-    ) -> Result<Option<ss::KindId>> {
-        zydeco_foundation::stack::maybe_grow(|| match tycker.scoped.pats[&binder].to_owned() {
-            | su::Pattern::Ann(su::Ann { ty, .. }) => self.cbv_annotation_kind(tycker, scope, ty),
-            | su::Pattern::Named(su::Named(name, inner)) => {
-                let Some(payload) = self.cbv_type_binder_kind(tycker, scope, inner)? else {
-                    return Ok(None);
-                };
-                Ok(Some(Alloc::alloc(tycker, ss::Label(name, payload), (), &())))
-            }
-            | _ => Ok(None),
-        })
-    }
-
     /// The kind an annotation denotes, when it denotes one: a name for a kind,
     /// an arrow between kinds, or a named kind.
     ///
@@ -54,6 +32,11 @@ impl TermChecker<'_> {
             // have bound it, so `VType` is written with its intrinsic or behind
             // a kind binding of the block's own.
             | Tm::Var(def) => {
+                // A type variable in a quantified codomain may not have been
+                // opened yet. Only a kind name can answer this probe.
+                if !matches!(tycker.statics.annotations_var.get(&def), Some(AnnId::Set)) {
+                    return Ok(None);
+                }
                 self.cbv_require_block_name(tycker, scope, annotation, def)?;
                 let checked =
                     TyEnvT::new(scope.env.clone(), annotation).tyck(tycker, Action::syn())?;
@@ -92,13 +75,6 @@ impl TermChecker<'_> {
         zydeco_foundation::stack::maybe_grow(|| {
             use su::Term as Tm;
             match tycker.scoped.terms[&annotation].to_owned() {
-                // The binder may be named: `def List (X : VType) : VType = …`
-                // declares its kind as `pi (X : VType) . VType`. A kind mentions
-                // no type, so a named binder makes a kind arrow only when its
-                // codomain does not mention it — and that is decided before the
-                // codomain is read, since reading `forall (X : VType) . X -> X`
-                // as a kind would synthesize `X` ahead of its binder, which the
-                // checker refuses by panicking.
                 | Tm::Pi(su::Pi(binders, codomain)) => {
                     self.cbv_kind_telescope(tycker, scope, &binders, codomain)
                 }
@@ -121,158 +97,54 @@ impl TermChecker<'_> {
         &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binders: &[su::PatId],
         codomain: su::TermId,
     ) -> Result<Option<ss::KindId>> {
-        let Some((binder, later)) = binders.split_first() else {
-            return self.cbv_annotation_kind(tycker, scope, codomain);
-        };
-        let binder = *binder;
-        let Some((mut bare, domain)) = self.cbv_optional_binder_annotation(tycker, binder) else {
+        // A source arrow and a kind arrow share syntax. Probe the result
+        // before binding anything, so a quantified type is checked only by
+        // the signature rule, under its own telescope.
+        let Some(result) = self.cbv_annotation_kind(tycker, scope, codomain)? else {
             return Ok(None);
         };
-        // An annotation inside the binder leaves it the binder it annotates, as
-        // at every binder, and is one more kind the domain must agree with.
-        let mut inner_annotations = Vec::new();
-        while let su::Pattern::Ann(su::Ann { tm, ty }) = tycker.scoped.pats[&bare] {
-            inner_annotations.push(ty);
-            bare = tm;
-        }
-        match tycker.scoped.pats[&bare] {
-            | su::Pattern::Hole(_) => {}
-            | su::Pattern::Var(def) => {
-                let mentioned = std::iter::once(su::EntityId::from(codomain))
-                    .chain(later.iter().map(|later| su::EntityId::from(*later)))
-                    .any(|entity| {
-                        if !tycker.source_contexts.mentions_def(entity, &def)
-                            && !tycker.source_contexts.has_source_boundary(entity)
-                        {
-                            return false;
-                        }
-                        let defs = std::collections::HashSet::from([def]);
-                        Traversal::new(tycker.scoped)
-                            .run(entity, &mut CbvMentions { defs: &defs })
-                            .expect("resolved source syntax is acyclic")
-                            .is_break()
-                    });
-                if mentioned {
-                    return Ok(None);
-                }
-            }
-            | _ => return Ok(None),
-        }
-        let Some(domain_kind) = self.cbv_annotation_kind(tycker, scope, domain)? else {
-            return Ok(None);
-        };
-        let mut inner_kinds = Vec::with_capacity(inner_annotations.len());
-        for annotation in inner_annotations {
-            let Some(kind) = self.cbv_annotation_kind(tycker, scope, annotation)? else {
-                return Ok(None);
-            };
-            inner_kinds.push((annotation, kind));
-        }
-        let Some(codomain) = self.cbv_kind_telescope(tycker, scope, later, codomain)? else {
-            return Ok(None);
-        };
-        // A kind arrow formed, so its binder is one: it gets the facts
-        // ordinary checking would have recorded for it, and each annotation in
-        // it is settled for the pattern rule, which compares them.
-        for (annotation, kind) in inner_kinds {
-            let _ = tycker.settled_pattern_annotations.upsert(annotation, kind.into());
-        }
-        self.cbv_record_kind_binder(tycker, scope, binder, domain, domain_kind)?;
-        Ok(Some(Arrow(domain_kind, codomain).build(tycker, &scope.env)))
+        self.cbv_kind_arrows(tycker, scope, binders, result).map(Some)
     }
 
-    /// Open a type binder: guard its shape, check that its kind is a source
-    /// kind, allocate its witness, and extend the scope with it.
-    ///
-    /// **Shared by every type binder a block writes** — `fn (X : K) => M`
-    /// over a term, `fn (X : K) => T` over a type, a quantifier and an
-    /// existential — so that the two guards hold at every entrance by
-    /// construction: an inner annotation may not read a term bound outside the
-    /// block, and `fn (R : CType) => 0` is refused, wherever the binder sits.
-    ///
-    /// A binder that declares no kind takes `expected`, as `fn x => M` takes
-    /// its domain from an expected arrow; one that declares a kind is checked
-    /// at it, and the caller compares what it builds with what it expected.
-    ///
-    /// A field binder `#C = (X : K)`, admitted at a package's binder, binds
-    /// `X` at the payload kind `K`, as the host's existential does: the
-    /// witness stands for the whole `#C :: K`, and `X` for what it carries.
-    pub(super) fn cbv_open_type_binder<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
-        expected: Option<ss::KindId>, site: CbvTypeBinderSite,
-    ) -> Result<CbvTypeBinder> {
-        let (pattern, kind, mut env) =
-            self.cbv_check_type_binder(tycker, scope, binder, expected, site)?;
+    /// Kind domains bind no names in the codomain. Check in source order,
+    /// then build the arrows from the last domain back to the first.
+    pub(super) fn cbv_kind_arrows<'db>(
+        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binders: &[su::PatId],
+        result: ss::KindId,
+    ) -> Result<ss::KindId> {
+        let domains = binders
+            .iter()
+            .map(|&binder| {
+                let checked = self.check_cbv_pattern(
+                    tycker,
+                    scope,
+                    binder,
+                    CbvPosition::KindDomain,
+                    Switch::Syn,
+                )?;
+                Ok(checked.inner.as_type().1)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(domains
+            .into_iter()
+            .rev()
+            .fold(result, |tail, domain| Arrow(domain, tail).build(tycker, &scope.env)))
+    }
+
+    /// A quantifier introduces its own witness after the pattern succeeds.
+    /// A named package binder binds the payload at the field's inner kind.
+    pub(super) fn cbv_open_type_binder(
+        &self, tycker: &mut Tycker<'_>, scope: &CbvScope, checked: CheckedPattern,
+    ) -> CbvTypeBinder {
+        let (pattern, kind) = checked.inner.as_type();
+        let mut env = checked.info;
         let witness: ss::AbstId = Alloc::alloc(tycker, pattern, (), &());
         if let (Some(def), payload_kind) = pattern.try_destruct_def(tycker) {
             let variable: ss::TypeId = Alloc::alloc(tycker, witness, payload_kind, &());
             env += [(def, variable.into())];
         }
         let scope = scope.type_binding(env);
-        Ok(CbvTypeBinder { pattern, kind, witness, scope })
-    }
-
-    /// Check a type binder's pattern without opening it: the half of
-    /// [`Self::cbv_open_type_binder`] a manifest existential shares, whose
-    /// binder is assigned its disclosed definition instead of a skolem, and so
-    /// does a kind arrow's binder before an inferred result, which binds
-    /// nothing the definition reads.
-    ///
-    /// The binder's kind annotations are settled first, by
-    /// [`Self::cbv_settle_type_binder`], so the pattern rule checks the
-    /// pattern against the kind the block decided and synthesizes none of
-    /// them itself.
-    pub(super) fn cbv_check_type_binder<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
-        expected: Option<ss::KindId>, site: CbvTypeBinderSite,
-    ) -> Result<(ss::TPatId, ss::KindId, ss::TyEnv)> {
-        let declared = self.cbv_settle_type_binder(tycker, scope, binder, site)?;
-        let action = match (declared, expected) {
-            | (Some(kind), _) | (None, Some(kind)) => PatternAction::ana(kind.into()),
-            | (None, None) => PatternAction::syn(),
-        };
-        let bound = TyEnvT::new(scope.env.clone(), binder).tyck(tycker, action)?;
-        let (pattern, kind) = bound.inner.as_type();
-        self.cbv_require_source_kind(tycker, kind)?;
-        Ok((pattern, kind, bound.info))
-    }
-
-    /// Guard a type binder's shape, decide the kind it declares, and settle
-    /// each kind annotation in it for the pattern rule.
-    ///
-    /// The shape is a name or a wildcard, an annotation of one, and — at a
-    /// package's binder — a field binder `#C = p` over one. Each annotation's
-    /// kind comes from [`Self::cbv_annotation_kind`], and an annotation
-    /// that is not a kind is refused here. One that reaches outside the block
-    /// is reported as that, by the classifier guard, before it is reported as
-    /// the wrong sort.
-    pub(super) fn cbv_settle_type_binder<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
-        site: CbvTypeBinderSite,
-    ) -> Result<Option<ss::KindId>> {
-        match tycker.scoped.pats[&binder].to_owned() {
-            | su::Pattern::Var(_) | su::Pattern::Hole(_) => Ok(None),
-            | su::Pattern::Ann(su::Ann { tm, ty }) => {
-                let Some(kind) = self.cbv_annotation_kind(tycker, scope, ty)? else {
-                    self.cbv_classifier_shape(tycker, scope, ty)?;
-                    return tycker.err(TyckError::SortMismatch);
-                };
-                let _ = tycker.settled_pattern_annotations.upsert(ty, kind.into());
-                self.cbv_settle_type_binder(tycker, scope, tm, site)?;
-                Ok(Some(kind))
-            }
-            | su::Pattern::Named(su::Named(name, inner)) if site == CbvTypeBinderSite::Package => {
-                let Some(payload) = self.cbv_settle_type_binder(tycker, scope, inner, site)?
-                else {
-                    return Ok(None);
-                };
-                Ok(Some(Alloc::alloc(tycker, ss::Label(name, payload), (), &())))
-            }
-            | _ => tycker.err(
-                TyckError::Expressivity(
-                    "a call-by-value type binder must be a name, a wildcard, or an annotation of one, and only a package's may name its field",
-                )),
-        }
+        CbvTypeBinder { pattern, kind, witness, scope }
     }
 
     /// Require a translated source type to be a **value** type.
@@ -294,8 +166,9 @@ impl TermChecker<'_> {
     pub(super) fn cbv_exists<'db>(
         &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId, body: su::TermId,
     ) -> Result<ss::TypeId> {
-        let opened =
-            self.cbv_open_type_binder(tycker, scope, binder, None, CbvTypeBinderSite::Package)?;
+        let checked =
+            self.check_cbv_pattern(tycker, scope, binder, CbvPosition::Package, Switch::Syn)?;
+        let opened = self.cbv_open_type_binder(tycker, scope, checked);
         let body = self.cbv_type(tycker, &opened.scope, body)?;
         self.cbv_require_value_type(tycker, &opened.scope, body)?;
         let vtype = ss::VType.build(tycker, &scope.env);
@@ -321,28 +194,50 @@ impl TermChecker<'_> {
         &self, tycker: &mut Tycker<'db>, scope: &CbvScope, _term: su::TermId,
         su::ManifestExists { binder, definition, body }: su::ManifestExists,
     ) -> Result<ss::TypeId> {
-        // The kind the binder declares for its payload is known before the
-        // definition is read, as at a pack, so an operator definition may
-        // leave its own binder's kind unwritten.
-        let payload_binder = match tycker.scoped.pats[&binder] {
-            | su::Pattern::Named(su::Named(_, inner)) => inner,
-            | _ => binder,
+        // A declared payload kind guides the definition. Otherwise infer it
+        // from the definition and restore the labels around the payload.
+        let mut cursor = binder;
+        let mut labels = Vec::new();
+        let declared = loop {
+            match tycker.scoped.pats[&cursor] {
+                | su::Pattern::Ann(su::Ann { tm, ty })
+                    if matches!(tycker.scoped.terms[&ty], su::Term::Hole(_)) =>
+                {
+                    cursor = tm
+                }
+                | su::Pattern::Ann(_) => break true,
+                | su::Pattern::Named(su::Named(name, inner)) => {
+                    labels.push(name);
+                    cursor = inner;
+                }
+                | _ => break false,
+            }
         };
-        let definition = match self.cbv_type_binder_kind(tycker, scope, payload_binder)? {
-            | Some(kind) => self.cbv_type_against(tycker, scope, definition, kind)?,
-            | None => self.cbv_type(tycker, scope, definition)?,
+        let (checked, definition) = if declared {
+            let checked =
+                self.check_cbv_pattern(tycker, scope, binder, CbvPosition::Package, Switch::Syn)?;
+            let (pattern, _) = checked.inner.as_type();
+            let (_, payload) = pattern.try_destruct_def(tycker);
+            (checked, self.cbv_type_against(tycker, scope, definition, payload)?)
+        } else {
+            let definition = self.cbv_type(tycker, scope, definition)?;
+            let payload = tycker.statics.type_kind(definition);
+            let kind = labels
+                .into_iter()
+                .rev()
+                .fold(payload, |kind, name| Alloc::alloc(tycker, ss::Label(name, kind), (), &()));
+            let checked = self.check_cbv_pattern(
+                tycker,
+                scope,
+                binder,
+                CbvPosition::Package,
+                Switch::Ana(kind.into()),
+            )?;
+            (checked, definition)
         };
-        let definition_kind = tycker.statics.type_kind(definition);
-        let (pattern, _kind, env) = self.cbv_check_type_binder(
-            tycker,
-            scope,
-            binder,
-            Some(definition_kind),
-            CbvTypeBinderSite::Package,
-        )?;
+        let (pattern, _) = checked.inner.as_type();
+        let env = checked.info;
         let witness: ss::AbstId = Alloc::alloc(tycker, pattern, (), &());
-        let payload_kind = tycker.statics.annotations_abst[&witness];
-        Lub::lub(payload_kind, definition_kind, tycker)?;
         let full_definition = pattern.introduce_payload(tycker, definition);
         let full_definition = (full_definition)?;
         let assigned = TyEnvT::new(env, Assign(pattern, full_definition)).tyck(tycker, ())?;
@@ -371,19 +266,10 @@ impl TermChecker<'_> {
         against: Option<(ss::KindId, ss::KindId)>,
     ) -> Result<ss::TypeId> {
         let (binder, later) = binders.split_first().expect("a telescope has a binder");
-        let binder = *binder;
-        if against.is_none() && self.cbv_optional_binder_annotation(tycker, binder).is_none() {
-            return tycker.err(TyckError::Expressivity(
-                "a type operator's binder needs its kind, written or taken from an expected arrow kind",
-            ));
-        }
-        let opened = self.cbv_open_type_binder(
-            tycker,
-            scope,
-            binder,
-            against.map(|(domain, _)| domain),
-            CbvTypeBinderSite::Abstraction,
-        )?;
+        let switch = against.map_or(Switch::Syn, |(domain, _)| Switch::Ana(domain.into()));
+        let checked =
+            self.check_cbv_pattern(tycker, scope, *binder, CbvPosition::TypeAbstraction, switch)?;
+        let opened = self.cbv_open_type_binder(tycker, scope, checked);
         let body = match (later, against) {
             | ([], Some((_, codomain))) => {
                 self.cbv_type_against(tycker, &opened.scope, body, codomain)?
@@ -464,26 +350,12 @@ impl TermChecker<'_> {
                 return Ok(translated);
             }
             let operator = match tycker.scoped.terms[&ty].to_owned() {
-                | su::Term::Abs(su::Abs(binders, body)) => {
-                    let binder = binders[0];
-                    match tycker.kind_filled(&expected)? {
-                        | ss::Kind::Arrow(Arrow(domain, codomain))
-                            if self.cbv_optional_binder_annotation(tycker, binder).is_none()
-                                || self.cbv_type_binder_kind(tycker, scope, binder)?.is_some() =>
-                        {
-                            Some((binders, body, domain, codomain))
-                        }
-                        // A binder that declares nothing makes this an operator, and the
-                        // expectation is not an arrow kind: an operator stands where a
-                        // non-operator is expected. That is a kind error; synthesizing it
-                        // instead reported a binder missing its kind, which was not what
-                        // went wrong.
-                        | _ if self.cbv_optional_binder_annotation(tycker, binder).is_none() => {
-                            return tycker.err(TyckError::KindMismatch);
-                        }
-                        | _ => None,
+                | su::Term::Abs(su::Abs(binders, body)) => match tycker.kind_filled(&expected)? {
+                    | ss::Kind::Arrow(Arrow(domain, codomain)) => {
+                        Some((binders, body, domain, codomain))
                     }
-                }
+                    | _ => return tycker.err(TyckError::KindMismatch),
+                },
                 | _ => None,
             };
             let translated = match operator {
@@ -535,43 +407,12 @@ impl TermChecker<'_> {
             // makes it a quantifier. Structural, so it needs no seal and no
             // query.
             | Tm::Pi(su::Pi(binders, body)) => {
-                let computation =
-                    self.cbv_function_computation(tycker, scope, &binders, body)?;
+                let computation = self.cbv_function_computation(tycker, scope, &binders, body)?;
                 Ok(cs::Thk(computation).build(tycker, &scope.env))
             }
-            // [[exists (X : K) . A]]v = exists (X : K) . [[A]]v
-            //
-            // A `sigma` binder that declares a kind. Positive, so no shift. The
-            // manifest form `exists (X as T : K) . A` is a different node, with
-            // a clause of its own below.
-            | Tm::Sigma(su::Sigma(binder, body))
-                if self.cbv_type_binder_kind(tycker, scope, binder)?.is_some() =>
-            {
-                self.cbv_exists(tycker, scope, binder, body)
-            }
-            // [[fn (X : K) => T]]v = fn (X : K) => [[T]]v
-            //
-            // A binder that declares a kind makes this a type operator. One that
-            // declares a type is a value lambda, which no type position admits,
-            // and is left to the leaf guard to refuse; one that declares nothing
-            // is the next arm's.
-            | Tm::Abs(su::Abs(ref binders, body))
-                if self.cbv_type_binder_kind(tycker, scope, binders[0])?.is_some() =>
-            {
-                self.cbv_type_operator(tycker, scope, binders, body, None)
-            }
-            // A binder that declares nothing makes an operator only against an
-            // expected arrow kind, which `cbv_type_against` supplies; reached
-            // here, there was none to take the kind from. The leaf guard would
-            // have refused it too, but by describing how a source type may be
-            // built, which is not what went wrong.
-            | Tm::Abs(su::Abs(ref binders, _))
-                if self.cbv_optional_binder_annotation(tycker, binders[0]).is_none() =>
-            {
-                tycker.err(
-                    TyckError::Expressivity(
-                        "a type operator's binder needs its kind, written or taken from an expected arrow kind",
-                    ))
+            | Tm::Sigma(su::Sigma(binder, body)) => self.cbv_exists(tycker, scope, binder, body),
+            | Tm::Abs(su::Abs(binders, body)) => {
+                self.cbv_type_operator(tycker, scope, &binders, body, None)
             }
             // [[A1 * … * An]]v = [[A1]]v * … * [[An]]v
             //
@@ -823,53 +664,16 @@ impl TermChecker<'_> {
             // so `(S : (#C :: Int))` is reported as a type where a kind belongs
             // rather than as built from a forbidden form.
             | Tm::Label(su::Label(_, inner)) => self.cbv_classifier_shape(tycker, scope, inner),
-            // A `Pi` reaches this test as a kind arrow, in an ascription's
-            // classifier or as a binder's kind; a source arrow is handled by
-            // the arrow rule before the leaf rule runs.
-            //
-            // The binder is guarded whole, because the pattern under its
-            // outermost annotation can itself be an annotation, which the
-            // ordinary pattern checker descends into afterwards. In
-            // `(Id : pi ((X : @[typeof] (@[typeof] outside)) : VType) . VType) Int`
-            // the inner one reads a term variable bound outside the block,
-            // and the result would still be a well-formed core term, so the
-            // arena invariants cannot catch it.
             | Tm::Pi(su::Pi(binders, body)) => {
-                binders.into_iter().try_for_each(|binder| {
-                    self.cbv_classifier_binder_shape(tycker, scope, binder)
-                })?;
+                for binder in binders {
+                    self.cbv_guard_kind_domain(tycker, scope, binder)?;
+                }
                 self.cbv_classifier_shape(tycker, scope, body)
             }
             | Tm::SourceBoundary(_) => self.cbv_reject_import(tycker),
             | _ => tycker.err(
                 TyckError::Expressivity(
                     "a call-by-value source type must be built from names, type application and ascription",
-                )),
-        }
-    }
-
-    /// The same guard, over a classifier's binder.
-    ///
-    /// A kind arrow's binder names a kind variable or ignores it, so a name
-    /// and a wildcard are admitted and an annotation is admitted by recursion
-    /// on both of its parts. Everything else is refused — a view pattern, for
-    /// one, carries a whole term, which is the shape this guard exists to stop.
-    ///
-    /// Like its term counterpart this is a provenance guard and not a grammar:
-    /// all it has to establish is that nothing reachable from here reaches
-    /// outward.
-    pub(super) fn cbv_classifier_binder_shape<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
-    ) -> Result<()> {
-        match tycker.scoped.pats[&binder].to_owned() {
-            | su::Pattern::Var(_) | su::Pattern::Hole(_) => Ok(()),
-            | su::Pattern::Ann(su::Ann { tm, ty }) => {
-                self.cbv_classifier_binder_shape(tycker, scope, tm)?;
-                self.cbv_classifier_shape(tycker, scope, ty)
-            }
-            | _ => tycker.err(
-                TyckError::Expressivity(
-                    "a call-by-value source type's binder must be a name, a wildcard, or an annotation of one",
                 )),
         }
     }

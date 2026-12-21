@@ -5,47 +5,57 @@ use super::*;
 impl PatternChecker<'_> {
     pub(super) fn check_ann<'db>(
         &self, tycker: &mut Tycker<'db>, pat: su::Ann<su::PatId, su::TermId>,
-        switch: Switch<AnnId>, skolems: PatternSkolems,
     ) -> Result<CheckedPattern> {
-        Ok({
-            let su::Ann { tm, ty } = pat;
-            // A classifier a call-by-value block already translated; see
-            // `Tycker::settled_pattern_annotations`.
-            let settled = tycker.settled_pattern_annotations.get(&ty).copied();
-            let ty_tm: AnnId = match settled {
-                | Some(settled) => settled,
-                | None => match self.mk(ty).tyck(tycker, Action::syn())? {
-                    | TermAnnId::Kind(kd) => kd.into(),
-                    | TermAnnId::Type(ty, _) => ty.into(),
-                    | TermAnnId::Hole(_) => {
-                        // Fixme: I forgor
-                        tycker.err(TyckError::SortMismatch)?
-                    }
-                    | TermAnnId::Value(_, _) | TermAnnId::Compu(_, _) => {
-                        tycker.err(TyckError::SortMismatch)?
-                    }
-                },
-            };
-            match switch {
-                | Switch::Syn => self
-                    .mk(tm)
-                    .tyck(tycker, PatternAction::ana(ty_tm).with_skolems(skolems.clone()))?,
-                | Switch::Ana(ty_ana) => {
-                    let ty = Lub::lub(ty_ana, ty_tm, tycker)?;
-
-                    self.mk(tm)
-                        .tyck(tycker, PatternAction::ana(ty).with_skolems(skolems.clone()))?
+        let su::Ann { tm, ty } = pat;
+        let found = match &self.action.annotations {
+            | PatternAnnotations::Synthesize => match self.mk(ty).tyck(tycker, Action::syn())? {
+                | TermAnnId::Kind(kind) => kind.into(),
+                | TermAnnId::Type(ty, _) => ty.into(),
+                | TermAnnId::Hole(_) | TermAnnId::Value(_, _) | TermAnnId::Compu(_, _) => {
+                    return tycker.err(TyckError::SortMismatch);
                 }
-            }
-        })
+            },
+            | PatternAnnotations::Prepared(annotations) => match annotations
+                .get(&self.inner)
+                .expect("every annotation in a prepared pattern has an interpretation")
+            {
+                | PreparedAnnotation::Known(ann) => *ann,
+                | PreparedAnnotation::Inherit => return self.check_inherited_ann(tycker, tm, ty),
+            },
+        };
+        let ann = match self.action.switch {
+            | Switch::Syn => found,
+            | Switch::Ana(expected) => tycker.guarded(|tycker| {
+                if matches!(self.action.annotations, PatternAnnotations::Prepared(_)) {
+                    tycker.tasks.push(TyckTask::Term(ty, Switch::Syn));
+                }
+                Lub::lub(expected, found, tycker)
+            })?,
+        };
+        self.mk(tm).tyck(tycker, self.action.with_expected(ann))
+    }
+
+    fn check_inherited_ann(
+        &self, tycker: &mut Tycker<'_>, child: su::PatId, placeholder: su::TermId,
+    ) -> Result<CheckedPattern> {
+        let checked = self.mk(child).tyck(tycker, self.action.clone())?;
+        // A placeholder borrows the classifier. Keep its original source representative.
+        let fact = match checked.annotation {
+            | PatAnnId::Value(_, ty) => TermAnnId::Type(ty, tycker.statics.type_kind(ty)),
+            | PatAnnId::Type(_, kind) => TermAnnId::Kind(kind),
+            // Set has no corresponding classifier term.
+            | PatAnnId::Kind(_) => return Ok(checked),
+        };
+        tycker.statics.record_term_annotation(placeholder, fact);
+        Ok(checked)
     }
 
     pub(super) fn check_hole<'db>(
-        &self, tycker: &mut Tycker<'db>, pat: su::Hole, switch: Switch<AnnId>,
+        &self, tycker: &mut Tycker<'db>, pat: su::Hole,
     ) -> Result<CheckedPattern> {
         Ok({
             let su::Hole = pat;
-            match switch {
+            match self.action.switch {
                 | Switch::Syn => tycker.err(TyckError::MissingAnnotation)?,
                 | Switch::Ana(ann) => {
                     let ann = PatternLeaf::Hole.materialize(tycker, &self.info, ann);
@@ -56,10 +66,10 @@ impl PatternChecker<'_> {
     }
 
     pub(super) fn check_var<'db>(
-        &self, tycker: &mut Tycker<'db>, def: su::DefId, switch: Switch<AnnId>,
+        &self, tycker: &mut Tycker<'db>, def: su::DefId,
     ) -> Result<CheckedPattern> {
         Ok({
-            let ann = match switch {
+            let ann = match self.action.switch {
                 | Switch::Syn => match tycker.statics.annotations_var.get(&def) {
                     | Some(ann) => ann.to_owned(),
                     | None => PatternVariableStandIn::materialize(tycker, &self.info, self.inner),
@@ -88,7 +98,6 @@ impl PatternChecker<'_> {
 
     pub(super) fn check_view<'db>(
         &self, tycker: &mut Tycker<'db>, function: su::TermId, pattern: su::PatId,
-        switch: Switch<AnnId>, skolems: PatternSkolems,
     ) -> Result<CheckedPattern> {
         Ok({
             let function = self.mk(function).tyck(tycker, Action::syn())?;
@@ -109,7 +118,7 @@ impl PatternChecker<'_> {
                     found: function_view,
                 })?
             };
-            let domain = match switch {
+            let domain = match self.action.switch {
                 | Switch::Syn => parameter.domain,
                 | Switch::Ana(AnnId::Type(expected)) => {
                     Lub::lub(expected, parameter.domain, tycker)?
@@ -126,7 +135,7 @@ impl PatternChecker<'_> {
                 }
             };
             let nested = TyEnvT::new(pattern_env, pattern)
-                .tyck(tycker, PatternAction::ana(codomain.into()).with_skolems(skolems.clone()))?;
+                .tyck(tycker, self.action.with_expected(codomain.into()))?;
             let (pattern, _) = nested.annotation.try_as_value(tycker, TyckError::SortMismatch)?;
             opened.extend(nested.inner.opened.iter().copied());
             let view_pattern =
@@ -138,10 +147,8 @@ impl PatternChecker<'_> {
         })
     }
 
-    pub(super) fn check_triv<'db>(
-        &self, tycker: &mut Tycker<'db>, switch: Switch<AnnId>,
-    ) -> Result<CheckedPattern> {
-        Ok(match switch {
+    pub(super) fn check_triv<'db>(&self, tycker: &mut Tycker<'db>) -> Result<CheckedPattern> {
+        Ok(match self.action.switch {
             | Switch::Syn => {
                 let ty = tycker.intrinsics.unit;
                 let id = Alloc::alloc(tycker, ss::Triv, ty, &());

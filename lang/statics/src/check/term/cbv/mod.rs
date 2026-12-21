@@ -64,10 +64,12 @@
 
 use super::*;
 use crate::traverse::CheckedNode;
+use patterns::CbvPosition;
 use std::ops::ControlFlow;
 use zydeco_surface::scoped::traverse::{Node, Traversal, Visitor};
 
 mod declarations;
+mod patterns;
 mod terms;
 mod types;
 mod values;
@@ -85,33 +87,6 @@ where
         let value_ty = tycker.statics.annotations_value[&value];
         let (env, returner) = cs::Ret(value_ty).construct(tycker, env)?;
         let compu = Alloc::alloc(tycker, Return(value), returner, &());
-        Ok((env, compu))
-    }
-}
-
-/// A computation abstraction over a type parameter whose witness the block
-/// has already opened, so that the body could be translated under it.
-impl<F, T> Construct<ss::TyEnv, ss::CompuId> for Abs<cs::Ty<ss::AbstId>, F>
-where
-    F: FnOnce(Option<DefId>, ss::AbstId) -> T,
-    T: Construct<ss::TyEnv, ss::CompuId>,
-{
-    fn construct(
-        self, tycker: &mut Tycker<'_>, env: ss::TyEnv,
-    ) -> Result<(ss::TyEnv, ss::CompuId)> {
-        let Abs(cs::Ty(witness), body) = self;
-        let def = tycker.statics.abst_hints.get(witness).cloned();
-        let kind = tycker.statics.annotations_abst[&witness];
-        let pattern: ss::TPatId = match def {
-            | Some(def) => cs::Ann(def, kind).build(tycker, &env),
-            | None => cs::Pat(ss::Hole, kind).build(tycker, &env),
-        };
-        let (env, body) = body(def, witness).construct(tycker, env)?;
-        let body_ty = tycker.statics.annotations_compu[&body];
-        let (env, ctype) = ss::CType.construct(tycker, env)?;
-        let binder = ss::TypeBinder { pattern, witness };
-        let ty = Alloc::alloc(tycker, ss::Forall(binder, body_ty), ctype, &());
-        let compu = Alloc::alloc(tycker, Abs(pattern, body), ty, &());
         Ok((env, compu))
     }
 }
@@ -253,28 +228,6 @@ struct CbvTypeBinder {
     scope: CbvScope,
 }
 
-/// Where a type binder is written, which decides whether it may carry a field
-/// name.
-///
-/// A package's telescope entry may be `#C = (X : K)`: the witness has kind
-/// `#C :: K` and `X` binds its payload, and the host's package judgments
-/// introduce and project that field. A term-level type abstraction's binder is
-/// rebuilt from its witness when the core term is made — `Abs(cs::Ty(witness),
-/// …)` builds a plain binder at the witness's kind — so a field name there
-/// would vanish from the type the block builds. A quantifier's and a type
-/// operator's binder keep the checked pattern, so the name would survive
-/// there; they are refused as well, as one restriction on every binder that
-/// abstracts rather than packages, because what instantiating or applying one
-/// at a named argument does has been neither specified for the source
-/// language nor tested.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CbvTypeBinderSite {
-    /// `fn (X : K) =>` over a term or a type, and `forall (X : K) .`.
-    Abstraction,
-    /// `exists (X : K) .` and `exists (X as S : K) .`.
-    Package,
-}
-
 /// A sealed definition's source parts: `def X : K = fn (X1 : K1) … => D`,
 /// with `D` a `data` or `codata` declaration and the parameters optional.
 struct CbvSealedDefinition {
@@ -383,117 +336,6 @@ impl TermChecker<'_> {
         })
     }
 
-    /// Translate every annotation inside a value binder, and settle it for the
-    /// annotation rule, before the binder goes to ordinary pattern checking.
-    ///
-    /// That rule synthesizes the `A` of `(p : A)`, and here `A` is a source
-    /// type: ordinary synthesis cannot read `Int -> Int`, and could reach
-    /// outside the block through `@[typeof]` or an import. So each annotation
-    /// is translated by the type clause, which applies the block's guards and
-    /// requires a value type, and is recorded in
-    /// `Tycker::settled_pattern_annotations`; the rule then compares the
-    /// translation with the type its position expects, as it would have
-    /// compared its own synthesis. So an annotation may sit anywhere inside a
-    /// binder, not only at its top level.
-    ///
-    /// The translation runs in the binder's scope, before the pattern binds
-    /// anything, so an annotation may not mention a variable the same binder
-    /// introduces, as `X` in `let (X, (x : X)) = p` does. That is refused here,
-    /// before translating: the variable's binder has not been checked yet, and
-    /// handing it to ordinary synthesis would break the checker's invariant
-    /// that a variable is checked after its binder, which it enforces by
-    /// panicking.
-    fn cbv_settle_pattern_annotations<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
-    ) -> Result<()> {
-        let own = self.cbv_pattern_definitions(tycker, binder);
-        self.cbv_settle_annotations_within(tycker, scope, binder, &own)
-    }
-
-    fn cbv_settle_annotations_within<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
-        own: &std::collections::HashSet<DefId>,
-    ) -> Result<()> {
-        match tycker.scoped.pats[&binder].to_owned() {
-            | su::Pattern::Ann(su::Ann { tm, ty }) => {
-                if tycker.source_contexts.mentions_any(ty.into(), own)
-                    && let ControlFlow::Break(CbvMention::Found(_)) = Traversal::new(tycker.scoped)
-                        .run(ty.into(), &mut CbvMentions { defs: own })
-                        .expect("resolved source syntax is acyclic")
-                {
-                    tycker.err(
-                        TyckError::Expressivity(
-                            "an annotation inside a call-by-value binder may not mention a variable the same binder introduces",
-                        ))?
-                }
-                let translated = self.cbv_type(tycker, scope, ty)?;
-                self.cbv_require_value_type(tycker, scope, translated)?;
-                let _ = tycker.settled_pattern_annotations.upsert(ty, translated.into());
-                self.cbv_settle_annotations_within(tycker, scope, tm, own)
-            }
-            | su::Pattern::Ctor(su::Ctor(_, inner))
-            | su::Pattern::Named(su::Named(_, inner))
-            | su::Pattern::Project(su::ProjectionPattern(_, inner)) => {
-                self.cbv_settle_annotations_within(tycker, scope, inner, own)
-            }
-            | su::Pattern::Cons(components) => components.into_iter().try_for_each(|component| {
-                self.cbv_settle_annotations_within(tycker, scope, component, own)
-            }),
-            | _ => Ok(()),
-        }
-    }
-
-    /// The variables a binder introduces, read off its syntax: every name in
-    /// it outside its annotations, whose own binders scope over the
-    /// annotation alone.
-    fn cbv_pattern_definitions(
-        &self, tycker: &Tycker<'_>, binder: su::PatId,
-    ) -> std::collections::HashSet<DefId> {
-        let mut defs = std::collections::HashSet::new();
-        let mut pending = vec![binder];
-        while let Some(pattern) = pending.pop() {
-            match &tycker.scoped.pats[&pattern] {
-                | su::Pattern::Var(def) => {
-                    defs.insert(*def);
-                }
-                | su::Pattern::Ann(su::Ann { tm: inner, .. })
-                | su::Pattern::Ctor(su::Ctor(_, inner))
-                | su::Pattern::Named(su::Named(_, inner))
-                | su::Pattern::Project(su::ProjectionPattern(_, inner)) => pending.push(*inner),
-                | su::Pattern::Cons(components) => pending.extend(components.iter().copied()),
-                | _ => {}
-            }
-        }
-        defs
-    }
-
-    /// Split a source binder into its bare pattern and its source type
-    /// annotation, when it carries one.
-    ///
-    /// An abstraction may take its domain from an expected type instead, so a
-    /// missing annotation is a fact to report rather than an error to raise
-    /// here. An arrow's binder is still required to carry one.
-    fn cbv_optional_binder_annotation(
-        &self, tycker: &Tycker<'_>, binder: su::PatId,
-    ) -> Option<(su::PatId, su::TermId)> {
-        match &tycker.scoped.pats[&binder] {
-            | su::Pattern::Ann(su::Ann { tm, ty }) => Some((*tm, *ty)),
-            | _ => None,
-        }
-    }
-
-    /// The same split, where the annotation is required: an arrow's domain.
-    fn cbv_annotated_binder<'db>(
-        &self, tycker: &mut Tycker<'db>, binder: su::PatId,
-    ) -> Result<(su::PatId, su::TermId)> {
-        match self.cbv_optional_binder_annotation(tycker, binder) {
-            | Some(split) => Ok(split),
-            | None => tycker.err(TyckError::Expressivity(
-                "a call-by-value parameter needs an explicit type annotation",
-            )),
-        }
-    }
-
     /// Compute an identity row by ordinary checking.
     ///
     /// The expectation is handed on, and for a literal it is not a refinement
@@ -569,57 +411,6 @@ impl TermChecker<'_> {
             }
             Ok(result)
         })
-    }
-
-    /// Require the declared source binder shape: a variable, or a wildcard for
-    /// an argument the body ignores, `()`, and products, named fields and
-    /// annotations of those.
-    ///
-    /// These are the shapes every binder shares. A `let`'s and a lambda's
-    /// binders add a constructor tag through
-    /// [`Self::cbv_require_binding_pattern`]; a match arm's adds one at its
-    /// head through [`Self::cbv_require_arm_binder`]; a `let fix`'s names
-    /// bind a thunk and take these alone.
-    ///
-    /// Ordinary pattern checking is permissive in ways the source grammar is
-    /// not: it would accept a refutable pattern such as `fn (0 : Int) => 1`,
-    /// which the ordinary abstraction rule rejects with
-    /// `tyck.refutable-binding`, and a view pattern that exposes an existential
-    /// in the generated result. Enforcing the grammar keeps the emitted term
-    /// inside what the ordinary rules admit.
-    fn cbv_require_plain_binder<'db>(
-        &self, tycker: &mut Tycker<'db>, binder: su::PatId,
-    ) -> Result<()> {
-        match tycker.scoped.pats[&binder].to_owned() {
-            // `()` binds nothing and cannot fail, so it is irrefutable by shape,
-            // as the core's P-UNIT has it.
-            | su::Pattern::Var(_) | su::Pattern::Hole(_) | su::Pattern::Triv(_) => Ok(()),
-            // A product binder is irrefutable when its components are, which is
-            // what the ordinary abstraction rule asks of a binder, so the
-            // recursion admits exactly the irrefutable patterns this fragment
-            // can build.
-            | su::Pattern::Cons(components) => {
-                for component in components {
-                    self.cbv_require_plain_binder(tycker, component)?
-                }
-                Ok(())
-            }
-            // A named field's binder, written `(#f = p)` or `(= f)`, which is
-            // how a record is read: it is irrefutable exactly when its payload
-            // is, so the recursion is the same as a product's.
-            | su::Pattern::Named(su::Named(_, inner))
-            | su::Pattern::Project(su::ProjectionPattern(_, inner)) => {
-                self.cbv_require_plain_binder(tycker, inner)
-            }
-            // An annotated binder is irrefutable when its pattern is. Its
-            // classifier is a source type, which
-            // [`Self::cbv_settle_pattern_annotations`] translates before the
-            // binder is checked.
-            | su::Pattern::Ann(su::Ann { tm, .. }) => self.cbv_require_plain_binder(tycker, tm),
-            | _ => tycker.err(TyckError::Expressivity(
-                "a call-by-value binder must be a variable, a wildcard, or a product of them",
-            )),
-        }
     }
 
     /// Every term variable a checked binder brings into scope.

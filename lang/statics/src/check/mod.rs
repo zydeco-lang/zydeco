@@ -94,16 +94,6 @@ pub struct Tycker<'a> {
     pub(crate) kind_bindings: rustc_hash::FxHashMap<DefId, KindId>,
     /// Current transparent type-pattern bindings active during checking/elaboration.
     pub(crate) type_bindings: rustc_hash::FxHashMap<DefId, TypeId>,
-    /// Classifiers of pattern annotations decided before their pattern is
-    /// checked.
-    ///
-    /// Inside a call-by-value block the `A` in a binder's `(p : A)` is a
-    /// source type, which ordinary synthesis cannot read, so the block
-    /// translates it first and records the result here; the annotation rule
-    /// takes a recorded classifier instead of synthesizing one. A type
-    /// binder's `(X : K)` records the kind the block's own kind judgment
-    /// decided, for the same reason. Empty outside such blocks.
-    settled_pattern_annotations: ArenaAssoc<su::TermId, AnnId>,
     /// Resolved terms selected for canonical synthesis, including imported
     /// providers, classifier queries, and monadic blocks.
     checked_terms: CheckedTermRepository,

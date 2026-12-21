@@ -34,6 +34,35 @@ An opening with fresh abstract witnesses retains its evidence for required stati
 The prelude regressions compare interpreter-input node counts with opt-out counterparts
 and retain ordinary runtime-hole rejection, abstract-opening evidence, and the array-memory stack-overflow reproducer.
 
+## Pattern Judgments in Call-by-Value Blocks
+
+The [CBV entry](../../../../lang/statics/src/check/term/cbv/patterns.rs) takes the complete scoped pattern, its source
+position and a `Switch<AnnId>`. The
+[position rules](../../language/src/translations/call-by-value-and-call-by-name.md#binders-telescopes-and-bidirectional-analysis)
+determine the grammar, evidence required for synthesis and totality. A single walk follows pattern children, collecting
+definitions and annotation sites separately. Before translating classifiers in the incoming scope, the checker rejects
+references to those definitions. The translated domain also determines whether a parameter binds a type or a value.
+
+The [pattern dispatcher](../../../../lang/statics/src/check/pattern/mod.rs) checks the original root.
+Ordinary `PatternAction` synthesizes annotations.
+A prepared action shares an immutable map keyed by scoped `Ann` pattern IDs for one judgment.
+Even an empty map requires every encountered annotation to have an entry.
+Recursive actions preserve the interpretation and the current `PatternSkolems` mapping.
+`Known` compares the expected classifier with the translation in that order.
+`Inherit` passes the incoming judgment to the child and records its resulting type or kind at the placeholder,
+leaving the borrowed classifier’s reverse provenance intact.
+Every successful wrapper records the same typed pattern, so the outermost wrapper becomes its representative.
+The bound variable retains its own definition annotation.
+
+`CheckedPattern` carries the extended environment, sorted pattern and opened witnesses in source order.
+Only checked value definitions extend the set of local term names.
+Opening a quantified type parameter substitutes its fresh witness into the rest of the expected telescope.
+A signature-only value domain contributes no names or witnesses to later classifiers.
+Bindings close witnesses against the continuation result, with nested parameters closing in reverse order.
+Each match arm starts in the outer scope and closes its witnesses at the arm body before joining results.
+The [static tests](../../../../lang/statics/tests/cbv.rs) check source representatives,
+independent signature and body copies, and the association between package witnesses and their payloads.
+
 ## Inference and Reuse
 
 The [source inference rules](../../language/src/classification-and-inference.md) determine

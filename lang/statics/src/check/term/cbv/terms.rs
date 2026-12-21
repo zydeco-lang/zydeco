@@ -247,7 +247,7 @@ impl TermChecker<'_> {
                 })
             }
             // [[match M | +Ci pi => Ni end]]v = do s <- [[M]]v; match s | +Ci pi => [[Ni]]v end
-            | Tm::Match(term) => self.cbv_match(tycker, scope, term, expected),
+            | Tm::Match(arms) => self.cbv_match(tycker, scope, term, arms, expected),
             // [[let x = M in N]]v = do x <- [[M]]v; [[N]]v
             //
             // Call-by-value's `let` evaluates its bindee and substitutes, which
@@ -285,26 +285,19 @@ impl TermChecker<'_> {
                 if let Some(kind) = self.cbv_kind_bindee(tycker, scope, bindee)? {
                     return self.cbv_kind_binding(tycker, scope, binder, kind, tail, expected);
                 }
-                self.cbv_require_binding_pattern(tycker, binder)?;
                 let (bindee, bindee_ty) = self.cbv_term(tycker, scope, bindee, None)?;
                 let payload = Self::cbv_returned(tycker, bindee_ty);
-                self.cbv_settle_pattern_annotations(tycker, scope, binder)?;
-                let bound = TyEnvT::new(scope.env.clone(), binder)
-                    .tyck(tycker, PatternAction::ana(payload.into()))?;
-                let pattern = Self::cbv_total_binder(tycker, binder, &bound)?;
-                let defs = self.cbv_pattern_bindings(tycker, pattern);
-                // `[[let (X, x) = M in N]]term = [[M]]term to (X, x) . [[N]]term`
-                //
-                // An **unpack** is this same clause: the binder is a product
-                // whose leading component binds a type, and the pattern
-                // judgment reports the witnesses it opened. Nothing here
-                // dispatches on the shape, because nothing needs to — the
-                // bindee's type decides whether a `(X, x)` is a pair or a
-                // package, exactly as it decides whether `(T, V)` is.
-                let tail_scope = scope.binding(bound.info.clone(), defs);
-                let (tail, tail_ty) = self.cbv_term(tycker, &tail_scope, tail, expected)?;
-                // A witness opened by the binder may not outlive the binding.
-                bound.close_scope(tycker, tail_ty)?;
+                let bound = self.check_cbv_pattern(
+                    tycker,
+                    scope,
+                    binder,
+                    CbvPosition::Binding,
+                    Switch::Ana(payload.into()),
+                )?;
+                let (pattern, tail_scope) = self.cbv_value_scope(tycker, scope, &bound);
+                let source_tail = tail;
+                let (tail, tail_ty) = self.cbv_term(tycker, &tail_scope, source_tail, expected)?;
+                Self::cbv_close_scope(tycker, &bound, source_tail, tail_ty)?;
                 let compu =
                     Alloc::alloc(tycker, ss::Bind { binder: pattern, bindee, tail }, tail_ty, &());
                 Ok((compu, tail_ty))
@@ -463,66 +456,23 @@ impl TermChecker<'_> {
         tail: su::TermId, expected: Option<ss::TypeId>,
     ) -> Result<(ss::CompuId, ss::TypeId)> {
         let CbvFixHeader { recursive, parameters, signature_binders, codomain, body } = header;
-        self.cbv_require_plain_binder(tycker, binder)?;
-        self.cbv_require_plain_binder(tycker, recursive)?;
-        // The `let !` spelling writes the parameters under the `fix`, so an
-        // annotation can name the recursive binder, which is bound below.
-        for parameter in &parameters {
-            if let Some((_, domain)) = self.cbv_optional_binder_annotation(tycker, *parameter) {
-                self.cbv_require_binder_unmentioned(tycker, recursive, &[], domain)?;
-            }
-        }
-        self.cbv_require_same_first_sort(tycker, scope, &parameters, &signature_binders)?;
         let computation =
             self.cbv_function_computation(tycker, scope, &signature_binders, codomain)?;
         let signature = cs::Thk(computation).build(tycker, &scope.env);
-        let (recursive, recursive_scope) =
-            self.cbv_fix_recursive_name(tycker, scope, recursive, signature)?;
+        let bound = self.check_cbv_pattern(
+            tycker,
+            scope,
+            recursive,
+            CbvPosition::RecursiveName,
+            Switch::Ana(signature.into()),
+        )?;
+        let (recursive, recursive_scope) = self.cbv_value_scope(tycker, scope, &bound);
         let abstraction =
             self.cbv_abstraction(tycker, &recursive_scope, &parameters, body, Some(computation))?;
         let actual = tycker.statics.annotations_compu[&abstraction];
         Lub::lub(computation, actual, tycker)?;
         let fixed = Alloc::alloc(tycker, ss::Fix(recursive, abstraction), computation, &());
         self.cbv_fix_continue(tycker, scope, binder, fixed, tail, expected)
-    }
-
-    /// Whether the first parameter binds a type is asked of both its
-    /// declarations. In a real header they are one freshened pattern; the
-    /// `let !` spelling writes them apart. Only the first can be read here, since
-    /// a later annotation may name an earlier parameter, which is not bound yet;
-    /// the later ones are compared when the abstraction meets its signature.
-    pub(super) fn cbv_require_same_first_sort<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, parameters: &[su::PatId],
-        signature_binders: &[su::PatId],
-    ) -> Result<()> {
-        let domains = [parameters, signature_binders]
-            .map(|binders| self.cbv_optional_binder_annotation(tycker, binders[0]));
-        let [Some((_, parameter)), Some((_, declared))] = domains else { return Ok(()) };
-        let parameter_kind = self.cbv_annotation_kind(tycker, scope, parameter)?;
-        let declared_kind = self.cbv_annotation_kind(tycker, scope, declared)?;
-        if parameter_kind.is_some() != declared_kind.is_some() {
-            tycker.err(TyckError::SortMismatch)?
-        }
-        Ok(())
-    }
-
-    /// Bind a `let fix`'s recursive name at its signature, giving the scope
-    /// its body is read in.
-    ///
-    /// The name stands at the signature, so a call in the body is an ordinary
-    /// application or instantiation of a translated function, and those
-    /// clauses handle it unchanged — including, under a quantifier, a call at
-    /// another type, which is what makes the recursion polymorphic.
-    pub(super) fn cbv_fix_recursive_name<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, recursive: su::PatId,
-        signature: ss::TypeId,
-    ) -> Result<(ss::VPatId, CbvScope)> {
-        self.cbv_settle_pattern_annotations(tycker, scope, recursive)?;
-        let bound = TyEnvT::new(scope.env.clone(), recursive)
-            .tyck(tycker, PatternAction::ana(signature.into()))?;
-        let recursive = Self::cbv_total_binder(tycker, recursive, &bound)?;
-        let defs = self.cbv_pattern_bindings(tycker, recursive);
-        Ok((recursive, scope.binding(bound.info.clone(), defs)))
     }
 
     /// `do f <- ret { fixed }; [[N]]v`: bind the fixed point under the
@@ -535,53 +485,19 @@ impl TermChecker<'_> {
         let thunk = Thunk(fixed).build(tycker, &scope.env);
         let signature = tycker.statics.annotations_value[&thunk];
         let bindee = Return(thunk).build(tycker, &scope.env);
-        self.cbv_settle_pattern_annotations(tycker, scope, binder)?;
-        let bound = TyEnvT::new(scope.env.clone(), binder)
-            .tyck(tycker, PatternAction::ana(signature.into()))?;
-        let binder = Self::cbv_total_binder(tycker, binder, &bound)?;
-        let defs = self.cbv_pattern_bindings(tycker, binder);
-        let tail_scope = scope.binding(bound.info.clone(), defs);
-        let (tail, tail_ty) = self.cbv_term(tycker, &tail_scope, tail, expected)?;
+        let bound = self.check_cbv_pattern(
+            tycker,
+            scope,
+            binder,
+            CbvPosition::RecursiveName,
+            Switch::Ana(signature.into()),
+        )?;
+        let (binder, tail_scope) = self.cbv_value_scope(tycker, scope, &bound);
+        let source_tail = tail;
+        let (tail, tail_ty) = self.cbv_term(tycker, &tail_scope, source_tail, expected)?;
+        Self::cbv_close_scope(tycker, &bound, source_tail, tail_ty)?;
         let compu = Alloc::alloc(tycker, ss::Bind { binder, bindee, tail }, tail_ty, &());
         Ok((compu, tail_ty))
-    }
-
-    /// Refuse a later binder or a body that names something `binder` binds.
-    ///
-    /// Desugaring puts the rest of a signature in the scope of each parameter,
-    /// and a `fix` around its own parameter, so a name there resolves, but it
-    /// is a term where a type belongs. It is refused before the type is read:
-    /// the binder has not been checked yet, and reading the name would reach
-    /// it ahead of its binder, which the checker refuses by panicking.
-    pub(super) fn cbv_require_binder_unmentioned<'db>(
-        &self, tycker: &mut Tycker<'db>, binder: su::PatId, later: &[su::PatId], body: su::TermId,
-    ) -> Result<()> {
-        let names = self.cbv_pattern_definitions(tycker, binder);
-        let found = later
-            .iter()
-            .map(|later| su::EntityId::from(*later))
-            .chain(std::iter::once(body.into()))
-            .find_map(|entity| {
-                if !tycker.source_contexts.mentions_any(entity, &names) {
-                    return None;
-                }
-                match Traversal::new(tycker.scoped)
-                    .run(entity, &mut CbvMentions { defs: &names })
-                    .expect("resolved source syntax is acyclic")
-                {
-                    | ControlFlow::Break(CbvMention::Found(name)) => Some(name),
-                    | _ => None,
-                }
-            });
-        match found {
-            | Some(name) => self.cbv_sourced(
-                tycker,
-                name,
-                |tycker| tycker.err(TyckError::SortMismatch),
-                |_tycker, ()| None,
-            ),
-            | None => Ok(()),
-        }
     }
 
     /// The payload type a constructor carries, read off the data type the
@@ -644,7 +560,7 @@ impl TermChecker<'_> {
     /// synthesize from and needs it, which is the second row that requires the
     /// direction rather than merely using it.
     pub(super) fn cbv_match<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope,
+        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, source: su::TermId,
         term: su::Match<su::TermId, su::PatId, su::TermId>, expected: Option<ss::TypeId>,
     ) -> Result<(ss::CompuId, ss::TypeId)> {
         let su::Match { scrut, arms } = term;
@@ -662,13 +578,14 @@ impl TermChecker<'_> {
         let mut result = expected.map(|expected| cs::Ret(expected).build(tycker, &scope.env));
         let mut matchers = Vec::with_capacity(arms.len());
         for su::Matcher { binder: arm_binder, tail } in arms {
-            self.cbv_require_arm_binder(tycker, arm_binder)?;
-            self.cbv_settle_pattern_annotations(tycker, scope, arm_binder)?;
-            let bound = TyEnvT::new(scope.env.clone(), arm_binder)
-                .tyck(tycker, PatternAction::ana(unrolled.into()))?;
-            let (arm_binder, _) = bound.inner.as_value();
-            let defs = self.cbv_pattern_bindings(tycker, arm_binder);
-            let arm_scope = scope.binding(bound.info.clone(), defs);
+            let bound = self.check_cbv_pattern(
+                tycker,
+                scope,
+                arm_binder,
+                CbvPosition::Arm,
+                Switch::Ana(unrolled.into()),
+            )?;
+            let (arm_binder, arm_scope) = self.cbv_value_scope(tycker, scope, &bound);
             let (arm_tail, arm_ty) = self.cbv_term(tycker, &arm_scope, tail, expected)?;
             let joined = Self::join_match_arm(tycker, &bound, tail, Switch::Syn, result, arm_ty)?;
             result = Some(joined);
@@ -681,62 +598,9 @@ impl TermChecker<'_> {
             returner,
             &(),
         );
+        // Coverage runs on the inner match, underneath the sequencing bind.
+        tycker.statics.terms.record(source, ss::TermId::Compu(tail));
         let compu = Alloc::alloc(tycker, ss::Bind { binder, bindee, tail }, returner, &());
         Ok((compu, returner))
-    }
-
-    /// The binder shape a match arm may take: a constructor over a plain
-    /// binder.
-    ///
-    /// Separate from [`Self::cbv_require_binding_pattern`], which governs a
-    /// lambda's and a binding's binders and admits a constructor only where it
-    /// cannot fail. An arm is where a refutable pattern belongs, and the one
-    /// refutation the source grammar has is a constructor tag.
-    pub(super) fn cbv_require_arm_binder<'db>(
-        &self, tycker: &mut Tycker<'db>, binder: su::PatId,
-    ) -> Result<()> {
-        match tycker.scoped.pats[&binder].to_owned() {
-            | su::Pattern::Ctor(su::Ctor(_, inner)) => self.cbv_require_plain_binder(tycker, inner),
-            // An annotation leaves the arm's shape to what it annotates.
-            | su::Pattern::Ann(su::Ann { tm, .. }) => self.cbv_require_arm_binder(tycker, tm),
-            | _ => self.cbv_require_plain_binder(tycker, binder),
-        }
-    }
-
-    /// Extract a binding pattern only after checking totality. Core `@[partial]`
-    /// permissions have no bearing on CBV, even in an already resolved arena.
-    pub(super) fn cbv_total_binder(
-        tycker: &mut Tycker<'_>, source: su::PatId, checked: &CheckedPattern,
-    ) -> Result<ss::VPatId> {
-        let (pattern, _) = checked.inner.as_value();
-        if !ValuePatternShape::is_irrefutable(tycker, pattern) {
-            return tycker.err(TyckError::RefutableCbvBinding(source));
-        }
-        Ok(pattern)
-    }
-
-    /// The binder shape a `let`, a lambda and a `let fix` parameter may take:
-    /// the plain shapes, and a constructor tag over a binder of this shape, as
-    /// in `let +Box x = b`.
-    ///
-    /// Only the checked type tells whether a tag has alternatives.
-    /// [`Self::cbv_total_binder`] checks that after the pattern judgment.
-    pub(super) fn cbv_require_binding_pattern<'db>(
-        &self, tycker: &mut Tycker<'db>, binder: su::PatId,
-    ) -> Result<()> {
-        match tycker.scoped.pats[&binder].to_owned() {
-            | su::Pattern::Ctor(su::Ctor(_, inner)) => {
-                self.cbv_require_binding_pattern(tycker, inner)
-            }
-            | su::Pattern::Cons(components) => components
-                .into_iter()
-                .try_for_each(|component| self.cbv_require_binding_pattern(tycker, component)),
-            | su::Pattern::Named(su::Named(_, inner))
-            | su::Pattern::Project(su::ProjectionPattern(_, inner))
-            | su::Pattern::Ann(su::Ann { tm: inner, .. }) => {
-                self.cbv_require_binding_pattern(tycker, inner)
-            }
-            | _ => self.cbv_require_plain_binder(tycker, binder),
-        }
     }
 }

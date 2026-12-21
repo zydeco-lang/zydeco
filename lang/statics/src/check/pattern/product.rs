@@ -26,19 +26,18 @@ impl ConsScope {
     /// tail against the final component type.
     fn check_value_components(
         &mut self, tycker: &mut Tycker<'_>, items: &[su::PatId], tail: su::PatId,
-        component_tys: &[ss::TypeId], skolems: &PatternSkolems,
+        component_tys: &[ss::TypeId], action: &PatternAction,
     ) -> Result<(Vec<(ss::VPatId, ss::TypeId)>, (ss::VPatId, ss::TypeId))> {
         let components = items
             .iter()
             .copied()
             .zip(component_tys.iter().copied())
             .map(|(item, item_ty)| {
-                let action = PatternAction::ana(item_ty.into()).with_skolems(skolems.clone());
-                self.check_value(tycker, item, action)
+                self.check_value(tycker, item, action.with_expected(item_ty.into()))
             })
             .collect::<Result<Vec<_>>>()?;
         let remaining = component_tys[items.len()];
-        let action = PatternAction::ana(remaining.into()).with_skolems(skolems.clone());
+        let action = action.with_expected(remaining.into());
         let tail = self.check_value(tycker, tail, action)?;
         Ok((components, tail))
     }
@@ -49,10 +48,10 @@ impl ConsScope {
     /// product of the exact same arity.
     fn check_package_body(
         &mut self, tycker: &mut Tycker<'_>, body_items: &[su::PatId], tail: su::PatId,
-        body_ty: ss::TypeId, skolems: &PatternSkolems,
+        body_ty: ss::TypeId, action: &PatternAction,
     ) -> Result<ss::VPatId> {
         if body_items.is_empty() {
-            let action = PatternAction::ana(body_ty.into()).with_skolems(skolems.clone());
+            let action = action.with_expected(body_ty.into());
             let (body, _) = self.check_value(tycker, tail, action)?;
             return Ok(body);
         }
@@ -64,7 +63,7 @@ impl ConsScope {
             })?
         }
         let (components, (tail, ann)) =
-            self.check_value_components(tycker, body_items, tail, &body_component_tys, skolems)?;
+            self.check_value_components(tycker, body_items, tail, &body_component_tys, action)?;
         let vtype = ss::VType.build(tycker, &self.env);
         let (mut components, mut component_tys): (Vec<_>, Vec<_>) = components.into_iter().unzip();
         component_tys.push(ann);
@@ -85,10 +84,10 @@ impl PackageOpening {
     /// Bind a manifest kind component to its definition.
     fn open_manifest_kind(
         &mut self, tycker: &mut Tycker<'_>, item: su::PatId, definition: ss::KindId,
-        skolems: &PatternSkolems,
+        action: &PatternAction,
     ) -> Result<()> {
         let checked = TyEnvT::new(self.scope.env.clone(), item)
-            .tyck(tycker, PatternAction::ana(AnnId::Set).with_skolems(skolems.clone()))?;
+            .tyck(tycker, action.with_expected(AnnId::Set))?;
         let pattern = checked.annotation.try_as_kind(tycker, TyckError::SortMismatch)?;
         self.scope.env =
             TyEnvT::new(self.scope.env.clone(), Assign(pattern, definition)).tyck(tycker, ())?.info;
@@ -99,19 +98,18 @@ impl PackageOpening {
     /// Open an existential component, returning the telescope that remains.
     fn open_exists(
         &mut self, tycker: &mut Tycker<'_>, item: su::PatId, source_binder: ss::TypeBinder,
-        mode: DeferredTelescopeExistsMode, next_ty: DeferredTelescopeType,
-        skolems: &PatternSkolems,
+        mode: DeferredTelescopeExistsMode, next_ty: DeferredTelescopeType, action: &PatternAction,
     ) -> Result<DeferredTelescopeType> {
         let domain_kind = source_binder.domain_kind(tycker);
         let payload_kind = source_binder.payload_kind(tycker);
         let checked = TyEnvT::new(self.scope.env.clone(), item)
-            .tyck(tycker, PatternAction::ana(domain_kind.into()).with_skolems(skolems.clone()))?;
+            .tyck(tycker, action.with_expected(domain_kind.into()))?;
         let (witness, _) = checked.try_as_type(tycker, TyckError::SortMismatch)?;
         self.scope.env = checked.info;
         self.scope.opened.extend(checked.inner.opened);
         let next_ty = match mode {
             | DeferredTelescopeExistsMode::Abstract => {
-                let canonical = skolems.get(&item);
+                let canonical = action.skolems.get(&item);
                 let witness = OpenedWitness { pattern: witness, source_binder, payload_kind };
                 self.open_abstract_witness(tycker, witness, canonical, next_ty)?
             }
@@ -185,20 +183,19 @@ struct OpenedWitness {
 
 impl PatternChecker<'_> {
     pub(super) fn check_cons<'db>(
-        &self, tycker: &mut Tycker<'db>, pat: Vec<su::PatId>, switch: Switch<AnnId>,
-        skolems: PatternSkolems,
+        &self, tycker: &mut Tycker<'db>, pat: Vec<su::PatId>,
     ) -> Result<CheckedPattern> {
         let mut items = pat;
         let tail = items.pop().expect("a cons pattern carries at least two components");
-        match switch {
-            | Switch::Syn => self.check_cons_syn(tycker, items, tail, skolems),
+        match self.action.switch {
+            | Switch::Syn => self.check_cons_syn(tycker, items, tail),
             | Switch::Ana(AnnId::Type(expected)) => {
                 match expected.reveal_or_refine_product(tycker, &self.info)? {
                     | ss::Type::Prod(_) => {
-                        self.check_cons_ana_product(tycker, items, tail, expected, skolems)
+                        self.check_cons_ana_product(tycker, items, tail, expected)
                     }
                     | ss::Type::Exists(_) | ss::Type::ManifestKind(_) => {
-                        self.check_cons_ana_package(tycker, items, tail, expected, skolems)
+                        self.check_cons_ana_package(tycker, items, tail, expected)
                     }
                     | _ => tycker.err(TyckError::TypeExpected {
                         expected: "one of `_ * _` or `exists _ . _`".to_string(),
@@ -213,25 +210,20 @@ impl PatternChecker<'_> {
     /// Synthesize a product pattern from its components, left to right.
     fn check_cons_syn(
         &self, tycker: &mut Tycker<'_>, items: Vec<su::PatId>, tail: su::PatId,
-        skolems: PatternSkolems,
     ) -> Result<CheckedPattern> {
         let mut scope = ConsScope { env: self.info.clone(), opened: Vec::new() };
         let components = items
             .into_iter()
-            .map(|item| {
-                let action = PatternAction::syn().with_skolems(skolems.clone());
-                scope.check_value(tycker, item, action)
-            })
+            .map(|item| scope.check_value(tycker, item, self.action.clone()))
             .collect::<Result<Vec<_>>>()?;
-        let tail =
-            scope.check_value(tycker, tail, PatternAction::syn().with_skolems(skolems.clone()))?;
+        let tail = scope.check_value(tycker, tail, self.action.clone())?;
         Ok(self.finish_product_pattern(tycker, scope, components, tail))
     }
 
     /// Check a product pattern against a product type with matching components.
     fn check_cons_ana_product(
         &self, tycker: &mut Tycker<'_>, items: Vec<su::PatId>, tail: su::PatId,
-        expected: ss::TypeId, skolems: PatternSkolems,
+        expected: ss::TypeId,
     ) -> Result<CheckedPattern> {
         let ss::Prod(component_tys) = expected.view_product(tycker, &self.info)?;
         if component_tys.len() != items.len() + 1 {
@@ -242,7 +234,7 @@ impl PatternChecker<'_> {
         }
         let mut scope = ConsScope { env: self.info.clone(), opened: Vec::new() };
         let (components, tail) =
-            scope.check_value_components(tycker, &items, tail, &component_tys, &skolems)?;
+            scope.check_value_components(tycker, &items, tail, &component_tys, &self.action)?;
         Ok(self.finish_product_pattern(tycker, scope, components, tail))
     }
 
@@ -266,7 +258,7 @@ impl PatternChecker<'_> {
     /// remaining components against the package body.
     fn check_cons_ana_package(
         &self, tycker: &mut Tycker<'_>, items: Vec<su::PatId>, tail: su::PatId,
-        expected: ss::TypeId, skolems: PatternSkolems,
+        expected: ss::TypeId,
     ) -> Result<CheckedPattern> {
         let mut opening = PackageOpening {
             scope: ConsScope { env: self.info.clone(), opened: Vec::new() },
@@ -278,11 +270,11 @@ impl PatternChecker<'_> {
         for (index, item) in items.iter().copied().enumerate() {
             body_ty = match body_ty.with_environment(&opening.scope.env).reveal(tycker)? {
                 | DeferredTelescopeView::ManifestKind { binder: _, definition, body } => {
-                    opening.open_manifest_kind(tycker, item, definition, &skolems)?;
+                    opening.open_manifest_kind(tycker, item, definition, &self.action)?;
                     body
                 }
                 | DeferredTelescopeView::Exists { binder, mode, body } => {
-                    opening.open_exists(tycker, item, binder, mode, body, &skolems)?
+                    opening.open_exists(tycker, item, binder, mode, body, &self.action)?
                 }
                 | DeferredTelescopeView::Other(body) => {
                     body_ty = body;
@@ -305,7 +297,7 @@ impl PatternChecker<'_> {
             &items[body_index..],
             tail,
             body_ty,
-            &skolems,
+            &self.action,
         )?;
         let PackageOpening { scope, static_patterns, boundary_opened } = opening;
         let cons = Alloc::alloc(tycker, ss::ConsN(static_patterns, body), expected, &());

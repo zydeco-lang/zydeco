@@ -173,12 +173,12 @@ impl ExistentialProjectionPattern {
     /// Check the payload pattern of a selected telescope entry and adopt its binding.
     fn select_slot(
         tycker: &mut Tycker<'_>, opening: &mut ExistentialProjectionOpening, slot_index: usize,
-        payload: su::PatId, skolems: &PatternSkolems,
+        payload: su::PatId, action: &PatternAction,
     ) -> Result<ss::PatId> {
         let selected = match &opening.slots[slot_index] {
             | ExistentialProjectionSlot::Kind { definition, .. } => {
                 let checked = TyEnvT::new(opening.env.clone(), payload)
-                    .tyck(tycker, PatternAction::ana(AnnId::Set).with_skolems(skolems.clone()))?;
+                    .tyck(tycker, action.with_expected(AnnId::Set))?;
                 let payload_pattern =
                     checked.annotation.try_as_kind(tycker, TyckError::SortMismatch)?;
                 opening.env = TyEnvT::new(checked.info, Assign(payload_pattern, *definition))
@@ -193,10 +193,8 @@ impl ExistentialProjectionPattern {
                 skolem,
                 ..
             } => {
-                let checked = TyEnvT::new(opening.env.clone(), payload).tyck(
-                    tycker,
-                    PatternAction::ana((*payload_kind).into()).with_skolems(skolems.clone()),
-                )?;
+                let checked = TyEnvT::new(opening.env.clone(), payload)
+                    .tyck(tycker, action.with_expected((*payload_kind).into()))?;
                 let (payload_pattern, _) = checked.try_as_type(tycker, TyckError::SortMismatch)?;
                 opening.env = TyEnvT::new(checked.info, Assign(payload_pattern, *slot_payload))
                     .tyck(tycker, ())?
@@ -221,9 +219,9 @@ impl ExistentialProjectionPattern {
 
     pub(in crate::check) fn check(
         tycker: &mut Tycker<'_>, env: &ss::TyEnv, expected: ss::TypeId,
-        members: Vec<ExistentialProjectionMember>, skolems: PatternSkolems,
+        members: Vec<ExistentialProjectionMember>, action: &PatternAction,
     ) -> Result<CheckedPattern> {
-        let mut opening = Self::open(tycker, env, expected, &skolems)?;
+        let mut opening = Self::open(tycker, env, expected, &action.skolems)?;
         let mut body_patterns = Vec::new();
         let mut whole_patterns = Vec::new();
         let mut package_aliases = Vec::new();
@@ -232,10 +230,8 @@ impl ExistentialProjectionPattern {
         for member in members {
             let ExistentialProjectionMember::Project { source, field, payload } = member else {
                 let ExistentialProjectionMember::Whole(source) = member else { unreachable!() };
-                let checked = TyEnvT::new(opening.env.clone(), source).tyck(
-                    tycker,
-                    PatternAction::ana(expected.into()).with_skolems(skolems.clone()),
-                )?;
+                let checked = TyEnvT::new(opening.env.clone(), source)
+                    .tyck(tycker, action.with_expected(expected.into()))?;
                 let (pattern, _) = checked.try_as_value(tycker, TyckError::SortMismatch)?;
                 if !ValuePatternShape::is_irrefutable(tycker, pattern) {
                     tycker.err(TyckError::RefutablePatternAlias)?
@@ -267,16 +263,13 @@ impl ExistentialProjectionPattern {
                 }
                 | ([slot_index], [], []) => {
                     let selected =
-                        Self::select_slot(tycker, &mut opening, *slot_index, payload, &skolems)?;
+                        Self::select_slot(tycker, &mut opening, *slot_index, payload, action)?;
                     tycker.statics.pats.record(source, selected);
                 }
                 | ([], [candidate], []) => {
                     let candidate = candidate.clone().materialize(tycker)?;
-                    let checked = TyEnvT::new(opening.env.clone(), payload).tyck(
-                        tycker,
-                        PatternAction::ana(candidate.projected.into())
-                            .with_skolems(skolems.clone()),
-                    )?;
+                    let checked = TyEnvT::new(opening.env.clone(), payload)
+                        .tyck(tycker, action.with_expected(candidate.projected.into()))?;
                     let (payload_pattern, _) =
                         checked.try_as_value(tycker, TyckError::SortMismatch)?;
                     if !ValuePatternShape::is_irrefutable(tycker, payload_pattern) {
@@ -307,7 +300,7 @@ impl ExistentialProjectionPattern {
 
         if !package_selections.is_empty() {
             let deep =
-                Self::package_body_pattern(tycker, &mut opening, &package_selections, &skolems)?;
+                Self::package_body_pattern(tycker, &mut opening, &package_selections, action)?;
             for selection in &package_selections {
                 tycker.statics.pats.record(selection.source, deep.into());
             }
@@ -362,7 +355,7 @@ impl ExistentialProjectionPattern {
     /// so identities selected at different depths through one package agree.
     fn package_body_pattern(
         tycker: &mut Tycker<'_>, opening: &mut ExistentialProjectionOpening,
-        selections: &[PackageBodySelection], skolems: &PatternSkolems,
+        selections: &[PackageBodySelection], action: &PatternAction,
     ) -> Result<ss::VPatId> {
         let group = selections.iter().collect::<Vec<_>>();
         let node = opening.body.unroll(tycker)?.subst_env(tycker, &opening.env)?;
@@ -373,7 +366,7 @@ impl ExistentialProjectionPattern {
             node,
             &group,
             0,
-            skolems,
+            action,
         )
     }
 
@@ -383,8 +376,7 @@ impl ExistentialProjectionPattern {
     /// its route, so their next steps agree on the node's structure.
     fn deep_node_pattern(
         tycker: &mut Tycker<'_>, env: &mut ss::TyEnv, opened: &mut Vec<ss::AbstId>,
-        node: ss::TypeId, group: &[&PackageBodySelection], consumed: usize,
-        skolems: &PatternSkolems,
+        node: ss::TypeId, group: &[&PackageBodySelection], consumed: usize, action: &PatternAction,
     ) -> Result<ss::VPatId> {
         let view = tycker.type_filled(&node)?.to_owned();
         match view {
@@ -414,7 +406,7 @@ impl ExistentialProjectionPattern {
                         component,
                         &members,
                         consumed + 1,
-                        skolems,
+                        action,
                     )?);
                 }
                 Ok(Alloc::alloc(tycker, ss::ValuePattern::VCons(patterns), node, &()))
@@ -427,10 +419,8 @@ impl ExistentialProjectionPattern {
                 let payload_node = payload_ty.unroll(tycker)?.subst_env(tycker, env)?;
                 let mut members = Vec::new();
                 for selection in terminals {
-                    let checked = TyEnvT::new(env.clone(), selection.payload).tyck(
-                        tycker,
-                        PatternAction::ana(payload_node.into()).with_skolems(skolems.clone()),
-                    )?;
+                    let checked = TyEnvT::new(env.clone(), selection.payload)
+                        .tyck(tycker, action.with_expected(payload_node.into()))?;
                     let (payload_pattern, _) =
                         checked.try_as_value(tycker, TyckError::SortMismatch)?;
                     if !ValuePatternShape::is_irrefutable(tycker, payload_pattern) {
@@ -448,7 +438,7 @@ impl ExistentialProjectionPattern {
                         payload_node,
                         &passing,
                         consumed + 1,
-                        skolems,
+                        action,
                     )?);
                 }
                 let inner = match ss::ConsN::from_vec(members) {
@@ -458,7 +448,7 @@ impl ExistentialProjectionPattern {
                 Ok(Alloc::alloc(tycker, ss::Named(name, inner), node, &()))
             }
             | ss::Type::Exists(_) | ss::Type::ManifestKind(_) => {
-                let mut nested = Self::open(tycker, env, node, skolems)?;
+                let mut nested = Self::open(tycker, env, node, &action.skolems)?;
                 let mut passing = Vec::new();
                 for selection in group {
                     match &selection.candidate.terminal {
@@ -468,7 +458,7 @@ impl ExistentialProjectionPattern {
                                 &mut nested,
                                 *index,
                                 selection.payload,
-                                skolems,
+                                action,
                             )?;
                         }
                         | PackageFieldTerminal::Label { .. } => passing.push(*selection),
@@ -485,7 +475,7 @@ impl ExistentialProjectionPattern {
                         body_node,
                         &passing,
                         consumed + 1,
-                        skolems,
+                        action,
                     )?
                 };
                 let static_patterns: Vec<ss::StaticPatId> =

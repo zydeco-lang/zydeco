@@ -201,10 +201,12 @@ No sugar for instantiating a block and adapting its operations is provided.
 
 The smallest blocks use primitive source types and `Unit`, arrows and products over them,
 and source terms built from variables, literals, `()`, abstraction, application, tuples, and `let`.
-A binder may be a variable, a wildcard, `()`, a named field `(#f = p)` or `(= f)`,
-or a product of those, since the core's abstraction rule requires an irrefutable binder.
-A `let`'s or a parameter's binder may also be a constructor tag over one, as in `let +Box x = b in M`,
-when the tag cannot fail: its declaration has no other constructor.
+A plain pattern is a name, wildcard, `()`, product, named field, or projection of plain patterns.
+A value binding or parameter can also contain constructors at any depth, including under products.
+For example, `let +Box x = b in M` requires `+Box` to be the only constructor of its data type.
+The same rule applies to a value domain in a signature, including a copy made from a function header.
+The recursive and outer names of `let fix` take plain patterns.
+A type or kind alias and a sealed declaration require a bare name or wildcard.
 The core checks irrefutability at the translated type.
 A binding that can fail is rejected with `tyck.refutable-binding` at the pattern.
 Use an exhaustive `match` to handle the alternatives.
@@ -215,14 +217,37 @@ Resolution rejects `@[partial] @[cbv] (…)` at the annotated block.
 A partial core header may still have a CBV body.
 Inside the block, `@[partial]` is unsupported and every binding must be irrefutable, including a lifted `that` binding.
 
-Any part of a binder may carry an annotation, `(p : A)`, as in `let (f : Int -> Int, n) = M in N`.
-`A` is a source type, which ordinary pattern checking cannot read, so the block translates it
-before the binder is checked, and it is then compared with the type its position expects.
-Since that happens before the binder binds anything,
-an annotation may not mention a variable the same binder introduces, as `X` in `(X, (x : X))`.
-A parameter needs its type: from an annotation around it, from an expected type, or from the annotations inside it
-when they give the type of every part, so `fn ((x : Int), (y : Int)) => x` takes `Int * Int`.
-A part with no annotation would need inference, which a block does not do.
+Where a pattern admits annotations, each concrete annotation is checked in the incoming scope.
+For example, `let (f : Int -> Int, n) = M in N` checks the first component against the translated arrow type.
+In `(X, (x : X))`, the annotation cannot mention `X` from the same pattern.
+Once an unpack succeeds, its continuation can use both `X` and `x`.
+A later parameter can likewise name a type bound by an earlier parameter.
+
+A whole placeholder `(p : _)` has the same checking behavior as `p`.
+It inherits the expectation at that component, including a witness kind when opening an existential.
+The following block returns `7` with either `(x, y)` or `((x : _), y)`.
+Replacing `_` with `Unit` conflicts with the expected `Int` at the first component.
+
+```zydeco
+@[cbv] (
+  let VType = @(intrinsic(vtype)) that
+  let Int : VType = @(intrinsic(int)) that
+  let Unit : VType = @(intrinsic(unit)) that
+  ((fn ((x : _), y) => x) : (Int * Int) -> Int) (7, 8)
+)
+```
+
+Without an expectation, `()` supplies its own type and a concrete annotation supplies a domain.
+Products need evidence for each component and named fields need it for their payload.
+A name, wildcard, projection or constructor alone needs a domain, so `fn ((x : Int) : _) => x` checks
+and `fn ((x : _), (y : Int)) => x` fails at `_`.
+A signature still needs a declared domain, so `pi (x : _) . Int` fails.
+A placeholder inside a larger type such as `Int -> _` gains no inference rule.
+
+A declaration can guide the right side, as in `let f : Int -> Int = fn x => x in f 0`.
+In `let (f : Int -> Int) = fn x => x in f 0`, the pattern checks the result of the right side.
+Here `fn x => x` cannot synthesize a domain for `x`.
+
 A function type's binder may name its parameter, but no source type mentions a term: `A -> B`, `pi (_ : A) . B`,
 and `pi (x : A) . B` denote one type, and a type that mentions `x`, as `pi (x : A) . x` would, is refused by sort.
 So a function may be bound with the core's header, `let f (x : A) : B = e`,
@@ -246,10 +271,12 @@ That is what a source ascription is for: `(5 : Int64)` has to reach the literal,
 because a literal's representation is resolved when it is checked and cannot be corrected afterwards.
 The same expectation supplies an abstraction's domain, so `((fn x => x) : Int -> Int)` needs no binder annotation,
 while `fn x => x` alone still does — there is nothing to take the domain from.
-A type binder's kind is supplied the same way: an expected quantifier gives a type abstraction its kind,
-and a kind known first — a binding's declared kind, a quantifier's binder at an instantiation,
-an existential's binder at a pack, a manifest existential's binder at its definition, an operator's domain —
-gives a type operator its own, so `let F : VType -> VType = fn X => X * X` is read as the core reads it.
+An expected `forall (A : VType) . A -> A` supplies the kind to either `fn X => fn (x : X) => x`
+or `fn (X : _) => fn (x : X) => x`.
+A value annotation cannot consume this quantifier.
+A type operator takes its domain from a kind known first.
+For example, `let F : VType -> VType = fn X => X * X` gets its domain from the declaration.
+The same rule applies at instantiation, packing, a manifest witness definition and type application.
 An expectation that no clause could use is checked against the whole term instead,
 so `((fn (x : Int) => x) : Int)` is a mismatch rather than an unchecked abstraction.
 An application's expectation describes its *result*: recovering a function's type from its argument
@@ -463,10 +490,7 @@ A named kind is written wherever a block writes a kind, as in `fn (X : (#C :: VT
 An existential binder may name its witness's field, as in `exists (#Counter = ((Rep as Int) : VType)) . (#zero :: Rep)`:
 the witness has the named kind `#Counter :: VType`, and `Rep` binds its payload.
 No other type binder may: `fn (#C = (X : VType)) => M` and `forall (#C = (X : VType)) . A` are refused.
-For the term-level abstraction this is forced, because the core term a block builds for it makes a plain binder
-from its witness, and the field name would vanish from the type it builds.
-A quantifier and a type operator keep their binder's pattern, so for them it is a restriction of the source language:
-what instantiating or applying one at a named argument should do has not been specified.
+Instantiating a type abstraction or applying a type operator at a named argument is outside this fragment.
 
 A block builds a record with `(#f = v, #g = w)` against the record's declared type,
 and a field whose payload is a computation is sequenced before the record is built, so the field holds the result.
