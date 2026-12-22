@@ -270,6 +270,8 @@ fn independent_children_report_all_errors_with_their_own_locations() {
         "(@[typeof(extra)] _, @[monadic(extra)] _)",
         "(@[typeof(extra)] _) (@[monadic(extra)] _)",
         "(@[typeof(extra)] _ : @[monadic(extra)] _)",
+        "fn (x : @[typeof(extra)] _) .read (y : @[monadic(extra)] _) => x",
+        "let ! f (x : @[typeof(extra)] _) .read y = @[monadic(extra)] _ in f",
         "match _ | _ => @[typeof(extra)] _ | _ => @[monadic(extra)] _ end",
     ] {
         let errors = Fixture::errors(source);
@@ -579,6 +581,15 @@ fn groups_and_chains_keep_their_shape() {
         (
             "let f (x : A) (y : B) : C = e in f",
             "let f = (fn (x : A) (y : B) => e : pi (x : A) (y : B) . C) in f",
+        ),
+        ("let f x = x in f", "let f = (fn x => x : _) in f"),
+        (
+            "let val f x y : B = x in f",
+            "let f = (val x => val y => x : val pi x . val pi y . B) in f",
+        ),
+        (
+            "let ! f x .read y : B = x in f",
+            "let f = ({ fn x => comatch | .read => fn y => x end } : (Thk pi x . _)) in f",
         ),
         ("fn x y .read z w => x", "fn x y => comatch | .read => fn z w => x end"),
         ("val (x : A) (y : B) => x", "val (x : A) => val (y : B) => x"),

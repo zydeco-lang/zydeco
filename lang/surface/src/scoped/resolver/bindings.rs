@@ -8,20 +8,15 @@ use rustc_hash::FxHashMap;
 use zydeco_foundation::err::CollectReported;
 use zydeco_syntax::SpanView;
 
-pub(in crate::scoped) struct LoweredBinding {
-    pub binder: PatId,
-    pub bindee: TermId,
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum TextualCoPatItem {
     Pat(t::PatId),
     Dtor(DtorName),
 }
 
-enum SegmentKind {
-    Plain(Vec<t::PatId>),
-    Value(t::PatId),
+enum Segment<P> {
+    Plain(Vec<P>),
+    Value(P),
     Dtor(DtorName),
 }
 
@@ -69,65 +64,58 @@ fn collect_textual_copattern(
 
 fn split_segments(
     items: &[TextualCoPatItem], flavor: ParameterFlavor,
-) -> (Vec<SegmentKind>, Option<DtorName>) {
+) -> (Vec<Segment<t::PatId>>, bool) {
     let mut segments = Vec::new();
     let mut run = Vec::new();
-    let mut first_dtor = None;
+    let mut has_dtor = false;
     for &item in items {
         match item {
             | TextualCoPatItem::Pat(pat) => match flavor {
                 | ParameterFlavor::Plain => run.push(pat),
-                | ParameterFlavor::Value => segments.push(SegmentKind::Value(pat)),
+                | ParameterFlavor::Value => segments.push(Segment::Value(pat)),
             },
             | TextualCoPatItem::Dtor(dtor) => {
-                first_dtor.get_or_insert(dtor);
+                has_dtor = true;
                 if !run.is_empty() {
-                    segments.push(SegmentKind::Plain(std::mem::take(&mut run)));
+                    segments.push(Segment::Plain(std::mem::take(&mut run)));
                 }
-                segments.push(SegmentKind::Dtor(dtor));
+                segments.push(Segment::Dtor(dtor));
             }
         }
     }
     if !run.is_empty() {
-        segments.push(SegmentKind::Plain(run));
+        segments.push(Segment::Plain(run));
     }
-    (segments, first_dtor)
+    (segments, has_dtor)
 }
 
 impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
     pub(in crate::scoped) fn lower_binding(
-        &mut self, binding: t::GenBind<t::TermId>, _mode: t::DefinitionMode,
+        &mut self, binding: t::GenBind<t::TermId>, mode: t::DefinitionMode, id: t::TermId,
         preallocated: Option<&FxHashMap<t::DefId, DefId>>,
-    ) -> FoldResult<LoweredBinding> {
+    ) -> FoldResult<Definition> {
         let t::GenBind { flavor, binder, params, ty, bindee } = binding;
         let source = bindee.into();
         let items = params.map(|p| flatten_textual_copattern(self.textual, p)).unwrap_or_default();
-        if flavor == t::BindingFlavor::Value
-            && items.iter().any(|item| matches!(item, TextualCoPatItem::Dtor(_)))
-        {
-            let origin = params.expect("dtor came from parameters");
-            return Err(self.report_primary(super::ResolveError::ValueParameterNotPattern(
-                origin.span(self.spans).clone().make(origin),
-            )));
-        }
-
         let param_flavor = if flavor == t::BindingFlavor::Value {
             ParameterFlavor::Value
         } else {
             ParameterFlavor::Plain
         };
         let (segments, has_dtor) = split_segments(&items, param_flavor);
-        let follows_parameters = ty.is_some() || flavor != t::BindingFlavor::Plain;
+        if param_flavor == ParameterFlavor::Value && has_dtor {
+            let origin = params.expect("dtor came from parameters");
+            return Err(self.report_primary(super::ResolveError::ValueParameterNotPattern(
+                origin.span(self.spans).clone().make(origin),
+            )));
+        }
 
         let body_res = self.lower_binding_body(flavor, binder, &segments, bindee, source);
-        let classifier_res = self.lower_binding_classifier(
-            flavor,
-            &items,
-            has_dtor.is_some(),
-            follows_parameters,
-            ty,
-            source,
-        );
+        let classifier_res = if ty.is_none() && flavor == t::BindingFlavor::Plain {
+            Ok(self.builder.alloc_term(Hole, source))
+        } else {
+            self.lower_classifier(&items, param_flavor, has_dtor, ty, source)
+        };
         let binder_res = self.lower_pattern(binder, preallocated);
 
         let body = body_res?;
@@ -149,11 +137,15 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
         } else {
             self.builder.alloc_term(Ann { tm: body, ty: classifier }, source)
         };
-        Ok(LoweredBinding { binder, bindee })
+        let bindee = match mode {
+            | t::DefinitionMode::Transparent => bindee,
+            | t::DefinitionMode::Nominal => self.builder.alloc_term(Sealed(bindee), id.into()),
+        };
+        Ok(Definition { binder, bindee })
     }
 
     fn lower_binding_body(
-        &mut self, flavor: t::BindingFlavor, binder: t::PatId, segments: &[SegmentKind],
+        &mut self, flavor: t::BindingFlavor, binder: t::PatId, segments: &[Segment<t::PatId>],
         bindee: t::TermId, source: t::EntityId,
     ) -> FoldResult<TermId> {
         let mark = self.scope.mark();
@@ -176,104 +168,74 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
         Ok(body)
     }
 
-    fn lower_binding_classifier(
-        &mut self, flavor: t::BindingFlavor, items: &[TextualCoPatItem], has_dtor: bool,
-        follows_parameters: bool, ty: Option<t::TermId>, source: t::EntityId,
+    /// Freshen the leading parameters for the signature. A destructor stops the
+    /// telescope and discards the written result after resolving it in the outer scope.
+    fn lower_classifier(
+        &mut self, items: &[TextualCoPatItem], flavor: ParameterFlavor, has_dtor: bool,
+        ty: Option<t::TermId>, source: t::EntityId,
     ) -> FoldResult<TermId> {
-        if has_dtor {
-            if let Some(ty) = ty {
-                let _ = self.lower_term(ty)?;
-            }
-            let leading_pats = items
-                .iter()
-                .take_while(|item| matches!(item, TextualCoPatItem::Pat(_)))
-                .filter_map(|item| match item {
-                    | TextualCoPatItem::Pat(p) => Some(*p),
-                    | TextualCoPatItem::Dtor(_) => None,
-                })
-                .collect::<Vec<_>>();
-            let mut cls = self.builder.alloc_term(Hole, source);
-            if follows_parameters && !leading_pats.is_empty() {
-                let mark = self.scope.mark();
-                let pats = self.lower_classifier_pats(&leading_pats)?;
-                self.scope.rollback(mark);
-                cls = self.builder.alloc_term(Pi(pats, cls), source);
-            }
-            return Ok(cls);
+        if has_dtor && let Some(ty) = ty {
+            self.lower_term(ty)?;
         }
-
-        let leading_pats = items
-            .iter()
-            .filter_map(|item| match item {
-                | TextualCoPatItem::Pat(p) => Some(*p),
-                | TextualCoPatItem::Dtor(_) => None,
-            })
-            .collect::<Vec<_>>();
         let mark = self.scope.mark();
-        let lowered_pats = if follows_parameters && !leading_pats.is_empty() {
-            self.lower_classifier_pats(&leading_pats)
+        let (pats, result) = if has_dtor {
+            let hole = self.builder.alloc_term(Hole, source);
+            (self.lower_classifier_pats(items), Ok(hole))
         } else {
-            Ok(Vec::new())
-        };
-        let lowered_ty = match (ty, &lowered_pats) {
-            | (Some(ty), Ok(_)) | (Some(ty), Err(_)) => self.lower_term(ty),
-            | (None, _) => Ok(self.builder.alloc_term(Hole, source)),
+            let pats = self.lower_classifier_pats(items);
+            let result = match ty {
+                | Some(ty) => self.lower_term(ty),
+                | None => Ok(self.builder.alloc_term(Hole, source)),
+            };
+            (pats, result)
         };
         self.scope.rollback(mark);
-        let pats = lowered_pats?;
-        let mut cls = lowered_ty?;
-        if follows_parameters && !pats.is_empty() {
-            cls = if flavor == t::BindingFlavor::Value {
-                pats.into_iter()
-                    .rev()
-                    .fold(cls, |body, pat| self.builder.alloc_term(ValPi(pat, body), source))
-            } else {
-                self.builder.alloc_term(Pi(pats, cls), source)
-            };
-        }
-        Ok(cls)
+        let pats = pats?;
+        let result = result?;
+        Ok(match flavor {
+            | ParameterFlavor::Plain if pats.is_empty() => result,
+            | ParameterFlavor::Plain => self.builder.alloc_term(Pi(pats, result), source),
+            | ParameterFlavor::Value => pats
+                .into_iter()
+                .rev()
+                .fold(result, |body, pat| self.builder.alloc_term(ValPi(pat, body), source)),
+        })
     }
 
-    fn lower_classifier_pats(&mut self, pats: &[t::PatId]) -> FoldResult<Vec<PatId>> {
+    fn lower_classifier_pats(&mut self, items: &[TextualCoPatItem]) -> FoldResult<Vec<PatId>> {
         let prev = self.secondary_copy;
         self.secondary_copy = true;
-        let res = pats.iter().map(|p| self.lower_pattern(*p, None)).collect_reported();
+        let res = items
+            .iter()
+            .map_while(|item| match item {
+                | TextualCoPatItem::Pat(pat) => Some(self.lower_pattern(*pat, None)),
+                | TextualCoPatItem::Dtor(_) => None,
+            })
+            .collect_reported();
         self.secondary_copy = prev;
         res
     }
 
     fn lower_segments_and_body(
-        &mut self, segments: &[SegmentKind], body_term: t::TermId, source: t::EntityId,
+        &mut self, segments: &[Segment<t::PatId>], body_term: t::TermId, source: t::EntityId,
     ) -> FoldResult<TermId> {
-        let mut lowered = Vec::with_capacity(segments.len());
-        let mut failed = None;
-        for segment in segments {
-            match segment {
-                | SegmentKind::Plain(pats) => {
-                    match pats.iter().map(|p| self.lower_pattern(*p, None)).collect_reported() {
-                        | Ok(pats) => lowered.push(LoweredSegment::Plain(pats)),
-                        | Err(err) => failed = Some(err),
-                    }
-                }
-                | SegmentKind::Value(pat) => match self.lower_pattern(*pat, None) {
-                    | Ok(pat) => lowered.push(LoweredSegment::Value(pat)),
-                    | Err(err) => failed = Some(err),
-                },
-                | SegmentKind::Dtor(dtor) => lowered.push(LoweredSegment::Dtor(*dtor)),
-            }
-        }
-        let body = self.lower_term(body_term);
-        if let Some(err) = failed {
-            let _ = body?;
-            return Err(err);
-        }
-        let acc = body?;
-        Ok(lowered.into_iter().rev().fold(acc, |acc, seg| match seg {
-            | LoweredSegment::Plain(pats) => self.builder.alloc_term(Abs(pats, acc), source),
-            | LoweredSegment::Value(pat) => {
-                self.builder.alloc_term(Term::ValAbs(Abs(pat, acc)), source)
-            }
-            | LoweredSegment::Dtor(dtor) => self
+        let lowered = segments
+            .iter()
+            .map(|segment| match segment {
+                | Segment::Plain(pats) => pats
+                    .iter()
+                    .map(|p| self.lower_pattern(*p, None))
+                    .collect_reported()
+                    .map(Segment::Plain),
+                | Segment::Value(pat) => self.lower_pattern(*pat, None).map(Segment::Value),
+                | Segment::Dtor(dtor) => Ok(Segment::Dtor(*dtor)),
+            })
+            .collect_reported::<Vec<_>>();
+        let body = self.lower_term(body_term)?;
+        Ok(lowered?.into_iter().rev().fold(body, |acc, seg| match seg {
+            | Segment::Plain(pats) => self.builder.alloc_term(Abs(pats, acc), source),
+            | Segment::Value(pat) => self.builder.alloc_term(Term::ValAbs(Abs(pat, acc)), source),
+            | Segment::Dtor(dtor) => self
                 .builder
                 .alloc_term(CoMatch { arms: vec![CoMatcher { dtor, tail: acc }] }, source),
         }))
@@ -283,7 +245,7 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
         &mut self, t::Abs(params, tail): t::Abs<t::CoPatId, t::TermId>, id: t::TermId,
     ) -> FoldResult<TermId> {
         let items = flatten_textual_copattern(self.textual, params);
-        let (segments, first_dtor) = split_segments(&items, ParameterFlavor::Plain);
+        let (segments, has_dtor) = split_segments(&items, ParameterFlavor::Plain);
         let ann = match self.textual.terms[&tail] {
             | t::Term::Ann(t::Ann { tm, ty }) => Some((tm, ty)),
             | _ => None,
@@ -293,49 +255,29 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
         let body = self.lower_segments_and_body(&segments, body_term, id.into());
         self.scope.rollback(mark);
 
-        if first_dtor.is_none()
-            && let Some((_, ty)) = ann
-        {
-            let cls_mark = self.scope.mark();
-            let leading = items
-                .iter()
-                .filter_map(|item| match item {
-                    | TextualCoPatItem::Pat(p) => Some(*p),
-                    | TextualCoPatItem::Dtor(_) => None,
-                })
-                .collect::<Vec<_>>();
-            let pats_res = if leading.is_empty() {
-                Ok(Vec::new())
-            } else {
-                self.lower_classifier_pats(&leading)
-            };
-            let ty_res = self.lower_term(ty);
-            self.scope.rollback(cls_mark);
-            let pats = pats_res?;
-            let ty = ty_res?;
-            let cls =
-                if pats.is_empty() { ty } else { self.builder.alloc_term(Pi(pats, ty), id.into()) };
-            return Ok(self.builder.alloc_term(Ann { tm: body?, ty: cls }, id.into()));
+        let Some((_, ty)) = ann else { return body };
+        if has_dtor {
+            let mark = self.scope.mark();
+            let result = self.lower_term(ty);
+            self.scope.rollback(mark);
+            result?;
+            return body;
         }
-
-        if let Some((_, ty)) = ann {
-            let cls_mark = self.scope.mark();
-            let _ = self.lower_term(ty)?;
-            self.scope.rollback(cls_mark);
-        }
-        body
+        let ty =
+            self.lower_classifier(&items, ParameterFlavor::Plain, false, Some(ty), id.into())?;
+        Ok(self.builder.alloc_term(Ann { tm: body?, ty }, id.into()))
     }
 
     pub(super) fn lower_value_abstraction(
         &mut self, t::Abs(params, tail): t::Abs<t::CoPatId, t::TermId>, id: t::TermId,
     ) -> FoldResult<TermId> {
         let items = flatten_textual_copattern(self.textual, params);
-        if items.iter().any(|item| matches!(item, TextualCoPatItem::Dtor(_))) {
+        let (segments, has_dtor) = split_segments(&items, ParameterFlavor::Value);
+        if has_dtor {
             return Err(self.report_primary(super::ResolveError::ValueParameterNotPattern(
                 params.span(self.spans).clone().make(params),
             )));
         }
-        let (segments, _) = split_segments(&items, ParameterFlavor::Value);
         let mark = self.scope.mark();
         let body = self.lower_segments_and_body(&segments, tail, id.into());
         self.scope.rollback(mark);
@@ -375,27 +317,12 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
         id: t::TermId,
     ) -> FoldResult<TermId> {
         let mark = self.scope.mark();
-        let lowered = self.lower_binding(binding, mode, None);
-        let lowered = match lowered {
-            | Ok(mut lowered) => {
-                if matches!(mode, t::DefinitionMode::Nominal) {
-                    lowered.bindee = self.builder.alloc_term(Sealed(lowered.bindee), id.into());
-                }
-                Ok(lowered)
-            }
-            | Err(err) => Err(err),
-        };
-        let res = match lowered {
-            | Ok(LoweredBinding { binder, bindee }) => {
-                let tail_res = self.lower_term(tail);
-                self.scope.rollback(mark);
-                tail_res.map(|tail| Let { binder, bindee, tail })
-            }
-            | Err(err) => {
-                self.scope.rollback(mark);
-                Err(err)
-            }
-        };
+        let res = self.lower_binding(binding, mode, id, None).and_then(
+            |Definition { binder, bindee }| {
+                self.lower_term(tail).map(|tail| Let { binder, bindee, tail })
+            },
+        );
+        self.scope.rollback(mark);
         Ok(self.builder.alloc_term(res?, id.into()))
     }
 
@@ -488,10 +415,4 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
             .collect_reported::<Vec<_>>()?;
         Ok(self.builder.alloc_term(CoMatchClauses { clauses }, id.into()))
     }
-}
-
-enum LoweredSegment {
-    Plain(Vec<PatId>),
-    Value(PatId),
-    Dtor(DtorName),
 }

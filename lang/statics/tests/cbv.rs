@@ -230,8 +230,18 @@ fn cbv_fixed_functions_keep_one_checked_arrow_group() {
                 })
                 .unwrap();
             let computation = s.annotations_compu[&fixed];
-            let header = facts.scoped.binding_headers.iter().next().unwrap().1;
+            let (bindee, header) = facts.scoped.binding_headers.iter().next().unwrap();
             let ty = s.annotations_vpat[recursive];
+            let outer = facts
+                .scoped
+                .terms
+                .iter()
+                .find_map(|(_, term)| {
+                    let su::Term::Let(binding) = term else { return None };
+                    (binding.bindee == *bindee).then_some(binding.binder)
+                })
+                .unwrap();
+            assert_eq!(facts.value(outer), ty, "the outer name reuses the recursive signature");
             assert_eq!(
                 s.term_annotation(header.classifier),
                 Some(TermAnnId::Type(ty, s.type_kind(ty)))

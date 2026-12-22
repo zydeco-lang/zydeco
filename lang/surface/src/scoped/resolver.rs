@@ -23,8 +23,6 @@ mod telescopes;
 #[cfg(test)]
 mod tests;
 
-pub(super) use bindings::LoweredBinding;
-
 pub(super) type FoldResult<T> = std::result::Result<T, ReportedError>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

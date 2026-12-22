@@ -4,7 +4,7 @@ use super::alloc::ScopedBuilder;
 use super::binders::collect_textual_binders;
 use super::err::ResolveError;
 use super::observers::ResolutionObserver;
-use super::resolver::{FoldResult, LoweredBinding, ResolveFolder};
+use super::resolver::{FoldResult, ResolveFolder};
 use super::scope::BindingSite;
 use super::syntax::*;
 use crate::metadata::{CbvMeta, PreludeMeta};
@@ -442,16 +442,13 @@ impl<O: ResolutionObserver> ResolveFolder<'_, O> {
                 .lower_pattern(*binder, Some(&candidate.preallocated))
                 .map(|binder| BindingForm::Parameter(Parameter { flavor: *flavor, binder })),
             | TextualCandidateKind::ContextBind { mode, binding } => self
-                .lower_binding(binding.clone(), *mode, Some(&candidate.preallocated))
-                .map(|LoweredBinding { binder, bindee }| {
-                    let bindee = match mode {
-                        | t::DefinitionMode::Transparent => bindee,
-                        | t::DefinitionMode::Nominal => {
-                            self.builder.alloc_term(Sealed(bindee), candidate.source.into())
-                        }
-                    };
-                    BindingForm::Definition(Definition { binder, bindee })
-                }),
+                .lower_binding(
+                    binding.clone(),
+                    *mode,
+                    candidate.source,
+                    Some(&candidate.preallocated),
+                )
+                .map(BindingForm::Definition),
         };
 
         self.scope.under.pop();

@@ -261,31 +261,28 @@ impl TermChecker<'_> {
                     let binding = CbvSealedBinding { binder, sealed, known_kind: None };
                     return self.cbv_sealed_bindings(tycker, scope, vec![binding], tail, expected);
                 }
-                if let Some(&header) = tycker.scoped.binding_headers.get(&bindee) {
-                    return self.cbv_fix_binding(tycker, scope, binder, header, tail, expected);
-                }
-                // A type binding, written `let X : K = A`. Decided before the
-                // term path runs, because the two translate their bindee with
-                // different judgments and the choice cannot be revisited.
-                if let Tm::Ann(su::Ann { tm: source, ty }) = tycker.scoped.terms[&bindee]
+                // Only the outer pattern restriction differs between ordinary and fixed values.
+                let (bindee, payload, position) = if let Some(&header) =
+                    tycker.scoped.binding_headers.get(&bindee)
+                {
+                    let (thunk, signature) = self.cbv_fixed_function(tycker, scope, header)?;
+                    (Return(thunk).build(tycker, &scope.env), signature, CbvPosition::RecursiveName)
+                } else if let Tm::Ann(su::Ann { tm: source, ty }) = tycker.scoped.terms[&bindee]
                     && let Some(declared) = self.cbv_annotation_kind(tycker, scope, ty)?
                 {
                     let binding = CbvTypeBinding { binder, source, declared };
                     return self.cbv_type_binding(tycker, scope, binding, tail, expected);
-                }
-                // A kind binding, written `let K = VType`. A kind has no
-                // classifier to declare, so the bindee itself decides, and it
-                // can: no kind is a source term.
-                if let Some(kind) = self.cbv_kind_bindee(tycker, scope, bindee)? {
+                } else if let Some(kind) = self.cbv_kind_bindee(tycker, scope, bindee)? {
                     return self.cbv_kind_binding(tycker, scope, binder, kind, tail, expected);
-                }
-                let (bindee, bindee_ty) = self.cbv_term(tycker, scope, bindee, None)?;
-                let payload = Self::cbv_returned(tycker, bindee_ty);
+                } else {
+                    let (bindee, ty) = self.cbv_term(tycker, scope, bindee, None)?;
+                    (bindee, Self::cbv_returned(tycker, ty), CbvPosition::Binding)
+                };
                 let bound = self.check_cbv_pattern(
                     tycker,
                     scope,
                     binder,
-                    CbvPosition::Binding,
+                    position,
                     Switch::Ana(payload.into()),
                 )?;
                 let (pattern, tail_scope) = self.cbv_value_scope(tycker, scope, &bound);
@@ -402,21 +399,11 @@ impl TermChecker<'_> {
         }
     }
 
-    /// The recursion clause:
-    /// `[[let fix f p1 … pn : B = M in N]]v = do f <- ret { fix g => fn p1' … pn' => [[M]]v }; [[N]]v`
-    ///
-    /// No coercion is needed anywhere in it: a function's type is already a
-    /// thunk type and call-by-push-value's `fix` binds a thunk, so the source's
-    /// recursive name maps straight onto the `fix` binder.
-    ///
-    /// The signature is settled **before** the body is read, and the body is
-    /// checked at the declared codomain rather than at anything the
-    /// surrounding expectation suggests. Recovering a recursive function's type
-    /// from its own body is inference, and this judgment does not do inference.
-    pub(super) fn cbv_fix_binding<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
-        header: su::BindingHeader, tail: su::TermId, expected: Option<ss::TypeId>,
-    ) -> Result<(ss::CompuId, ss::TypeId)> {
+    /// Check the fixed abstraction at its declared signature, then return the thunk
+    /// for the enclosing `let`. Only the inner name is in scope during this check.
+    fn cbv_fixed_function<'db>(
+        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, header: su::BindingHeader,
+    ) -> Result<(ss::ValueId, ss::TypeId)> {
         use su::Term as Tm;
         let su::BindingHeader { flavor, body, classifier } = header;
         let Tm::Fix(su::Fix(recursive, abstraction)) = tycker.scoped.terms[&body] else {
@@ -436,15 +423,15 @@ impl TermChecker<'_> {
                 }
             }));
         };
-        let Tm::Pi(su::Pi(_, codomain)) = tycker.scoped.terms[&classifier] else {
-            tycker.tasks.push(TyckTask::Term(classifier, Switch::Syn));
-            return tycker.err(if matches!(tycker.scoped.terms[&classifier], Tm::Hole(_)) {
-                TyckError::MissingAnnotation
-            } else {
-                TyckError::Expressivity(
+        let codomain = match tycker.scoped.terms[&classifier] {
+            | Tm::Pi(su::Pi(_, result)) => result,
+            | Tm::Hole(_) => classifier,
+            | _ => {
+                tycker.tasks.push(TyckTask::Term(classifier, Switch::Syn));
+                return tycker.err(TyckError::Expressivity(
                     "a call-by-value fixed function requires a function signature",
-                )
-            });
+                ));
+            }
         };
         if matches!(tycker.scoped.terms[&codomain], Tm::Hole(_)) {
             tycker.tasks.push(TyckTask::Term(codomain, Switch::Syn));
@@ -466,32 +453,8 @@ impl TermChecker<'_> {
         let actual = tycker.statics.annotations_compu[&abstraction];
         Lub::lub(computation, actual, tycker)?;
         let fixed = Alloc::alloc(tycker, ss::Fix(recursive, abstraction), computation, &());
-        self.cbv_fix_continue(tycker, scope, binder, fixed, tail, expected)
-    }
-
-    /// `do f <- ret { fixed }; [[N]]v`: bind the fixed point under the
-    /// binding's own name, at the thunk's type, which is the signature, and
-    /// continue with the tail.
-    pub(super) fn cbv_fix_continue<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId, fixed: ss::CompuId,
-        tail: su::TermId, expected: Option<ss::TypeId>,
-    ) -> Result<(ss::CompuId, ss::TypeId)> {
-        let thunk = Thunk(fixed).build(tycker, &scope.env);
-        let signature = tycker.statics.annotations_value[&thunk];
-        let bindee = Return(thunk).build(tycker, &scope.env);
-        let bound = self.check_cbv_pattern(
-            tycker,
-            scope,
-            binder,
-            CbvPosition::RecursiveName,
-            Switch::Ana(signature.into()),
-        )?;
-        let (binder, tail_scope) = self.cbv_value_scope(tycker, scope, &bound);
-        let source_tail = tail;
-        let (tail, tail_ty) = self.cbv_term(tycker, &tail_scope, source_tail, expected)?;
-        Self::cbv_close_scope(tycker, &bound, source_tail, tail_ty)?;
-        let compu = Alloc::alloc(tycker, ss::Bind { binder, bindee, tail }, tail_ty, &());
-        Ok((compu, tail_ty))
+        let thunk = Alloc::alloc(tycker, ss::Thunk(fixed), signature, &());
+        Ok((thunk, signature))
     }
 
     /// The payload type a constructor carries, read off the data type the
