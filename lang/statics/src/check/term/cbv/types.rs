@@ -103,16 +103,16 @@ impl TermChecker<'_> {
         let Some(result) = self.cbv_annotation_kind(tycker, scope, codomain)? else {
             return Ok(None);
         };
-        self.cbv_kind_arrows(tycker, scope, binders, result).map(Some)
+        let domains = self.cbv_kind_domains(tycker, scope, binders)?;
+        Ok(Some(Self::cbv_kind_arrows(tycker, scope, &domains, result)))
     }
 
-    /// Kind domains bind no names in the codomain. Check in source order,
-    /// then build the arrows from the last domain back to the first.
-    pub(super) fn cbv_kind_arrows<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binders: &[su::PatId],
-        result: ss::KindId,
-    ) -> Result<ss::KindId> {
-        let domains = binders
+    /// Kind domains bind no names in later classifiers. Keep the patterns so
+    /// a declaration inferred from its parameters can open them in the body.
+    pub(super) fn cbv_kind_domains(
+        &self, tycker: &mut Tycker<'_>, scope: &CbvScope, binders: &[su::PatId],
+    ) -> Result<Vec<ss::TPatId>> {
+        binders
             .iter()
             .map(|&binder| {
                 let checked = self.check_cbv_pattern(
@@ -122,29 +122,39 @@ impl TermChecker<'_> {
                     CbvPosition::KindDomain,
                     Switch::Syn,
                 )?;
-                Ok(checked.inner.as_type().1)
+                Ok(checked.inner.as_type().0)
             })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(domains
-            .into_iter()
-            .rev()
-            .fold(result, |tail, domain| Arrow(domain, tail).build(tycker, &scope.env)))
+            .collect()
     }
 
-    /// A quantifier introduces its own witness after the pattern succeeds.
-    /// A named package binder binds the payload at the field's inner kind.
+    pub(super) fn cbv_kind_arrows(
+        tycker: &mut Tycker<'_>, scope: &CbvScope, domains: &[ss::TPatId], result: ss::KindId,
+    ) -> ss::KindId {
+        domains.iter().rev().fold(result, |tail, pattern| {
+            Arrow(tycker.statics.annotations_tpat[pattern], tail).build(tycker, &scope.env)
+        })
+    }
+
+    /// Type patterns introduce their variable only when the caller opens the
+    /// witness. Named package binders bind it at the payload kind.
     pub(super) fn cbv_open_type_binder(
-        &self, tycker: &mut Tycker<'_>, scope: &CbvScope, checked: CheckedPattern,
-    ) -> CbvTypeBinder {
-        let (pattern, kind) = checked.inner.as_type();
-        let mut env = checked.info;
+        tycker: &mut Tycker<'_>, scope: &CbvScope, pattern: ss::TPatId,
+    ) -> (ss::TypeBinder, CbvScope) {
+        let mut env = scope.env.clone();
         let witness: ss::AbstId = Alloc::alloc(tycker, pattern, (), &());
         if let (Some(def), payload_kind) = pattern.try_destruct_def(tycker) {
             let variable: ss::TypeId = Alloc::alloc(tycker, witness, payload_kind, &());
             env += [(def, variable.into())];
         }
-        let scope = scope.type_binding(env);
-        CbvTypeBinder { pattern, kind, witness, scope }
+        (ss::TypeBinder { pattern, witness }, scope.type_binding(env))
+    }
+
+    pub(super) fn cbv_type_abstraction(
+        tycker: &mut Tycker<'_>, env: &ss::TyEnv, binder: ss::TypeBinder, body: ss::TypeId,
+    ) -> ss::TypeId {
+        let kind =
+            Arrow(binder.domain_kind(tycker), tycker.statics.type_kind(body)).build(tycker, env);
+        Alloc::alloc(tycker, ss::TypeAbstraction { binder, body }, kind, &())
     }
 
     /// Require a translated source type to be a **value** type.
@@ -168,11 +178,11 @@ impl TermChecker<'_> {
     ) -> Result<ss::TypeId> {
         let checked =
             self.check_cbv_pattern(tycker, scope, binder, CbvPosition::Package, Switch::Syn)?;
-        let opened = self.cbv_open_type_binder(tycker, scope, checked);
-        let body = self.cbv_type(tycker, &opened.scope, body)?;
-        self.cbv_require_value_type(tycker, &opened.scope, body)?;
+        let (binder, body_scope) =
+            Self::cbv_open_type_binder(tycker, scope, checked.inner.as_type().0);
+        let body = self.cbv_type(tycker, &body_scope, body)?;
+        self.cbv_require_value_type(tycker, &body_scope, body)?;
         let vtype = ss::VType.build(tycker, &scope.env);
-        let binder = ss::TypeBinder { pattern: opened.pattern, witness: opened.witness };
         Ok(Alloc::alloc(tycker, ss::Exists::new(binder, body), vtype, &()))
     }
 
@@ -269,12 +279,13 @@ impl TermChecker<'_> {
         let switch = against.map_or(Switch::Syn, |(domain, _)| Switch::Ana(domain.into()));
         let checked =
             self.check_cbv_pattern(tycker, scope, *binder, CbvPosition::TypeAbstraction, switch)?;
-        let opened = self.cbv_open_type_binder(tycker, scope, checked);
+        let (binder, body_scope) =
+            Self::cbv_open_type_binder(tycker, scope, checked.inner.as_type().0);
         let body = match (later, against) {
             | ([], Some((_, codomain))) => {
-                self.cbv_type_against(tycker, &opened.scope, body, codomain)?
+                self.cbv_type_against(tycker, &body_scope, body, codomain)?
             }
-            | ([], None) => self.cbv_type(tycker, &opened.scope, body)?,
+            | ([], None) => self.cbv_type(tycker, &body_scope, body)?,
             | (_, Some((_, codomain))) => {
                 let ss::Kind::Arrow(Arrow(next_domain, next_codomain)) =
                     tycker.kind_filled(&codomain)?.to_owned()
@@ -282,14 +293,11 @@ impl TermChecker<'_> {
                     return tycker.err(TyckError::KindMismatch);
                 };
                 let against = Some((next_domain, next_codomain));
-                self.cbv_type_operator(tycker, &opened.scope, later, body, against)?
+                self.cbv_type_operator(tycker, &body_scope, later, body, against)?
             }
-            | (_, None) => self.cbv_type_operator(tycker, &opened.scope, later, body, None)?,
+            | (_, None) => self.cbv_type_operator(tycker, &body_scope, later, body, None)?,
         };
-        let body_kind = tycker.statics.type_kind(body);
-        let arrow: ss::KindId = Arrow(opened.kind, body_kind).build(tycker, &scope.env);
-        let binder = ss::TypeBinder { pattern: opened.pattern, witness: opened.witness };
-        Ok(Alloc::alloc(tycker, ss::TypeAbstraction { binder, body }, arrow, &()))
+        Ok(Self::cbv_type_abstraction(tycker, &scope.env, binder, body))
     }
 
     /// Type translation: a source type read as scoped syntax becomes the
@@ -459,10 +467,7 @@ impl TermChecker<'_> {
             // the shape guard first, so one reaching outside the block is
             // reported as that rather than as the wrong sort.
             | Tm::Ann(su::Ann { tm, ty }) => {
-                let Some(declared) = self.cbv_annotation_kind(tycker, scope, ty)? else {
-                    self.cbv_classifier_shape(tycker, scope, ty)?;
-                    return tycker.err(TyckError::SortMismatch);
-                };
+                let declared = self.cbv_require_annotation_kind(tycker, scope, ty)?;
                 self.cbv_type_against(tycker, scope, tm, declared)
             }
             // [[data | +C1 : A1 | … end]]v = data | +C1 : [[A1]]v | … end

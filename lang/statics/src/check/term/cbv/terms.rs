@@ -258,7 +258,7 @@ impl TermChecker<'_> {
                 // A sealed definition, written `def`, that does not mention
                 // itself; one that does arrives as a recursive group.
                 if let Some(sealed) = bindee.syntactically_sealed(tycker) {
-                    let binding = CbvSealedBinding { binder, sealed };
+                    let binding = CbvSealedBinding { binder, sealed, known_kind: None };
                     return self.cbv_sealed_bindings(tycker, scope, vec![binding], tail, expected);
                 }
                 // A recursive binding, written `let fix f (x : A) : B = M`.
@@ -270,12 +270,9 @@ impl TermChecker<'_> {
                 // A type binding, written `let X : K = A`. Decided before the
                 // term path runs, because the two translate their bindee with
                 // different judgments and the choice cannot be revisited.
-                if let Some(declared) = self.cbv_declared_kind(tycker, scope, bindee)? {
-                    let su::Term::Ann(su::Ann { tm: source, .. }) =
-                        tycker.scoped.terms[&bindee].to_owned()
-                    else {
-                        unreachable!("a declared kind was read from an annotation")
-                    };
+                if let Tm::Ann(su::Ann { tm: source, ty }) = tycker.scoped.terms[&bindee]
+                    && let Some(declared) = self.cbv_annotation_kind(tycker, scope, ty)?
+                {
                     let binding = CbvTypeBinding { binder, source, declared };
                     return self.cbv_type_binding(tycker, scope, binding, tail, expected);
                 }

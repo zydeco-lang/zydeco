@@ -3,65 +3,17 @@
 use super::*;
 
 impl TermChecker<'_> {
-    /// The kind a binding declares, when it declares one.
-    ///
-    /// A block's `let` has to choose between two judgments before it runs
-    /// either: a type binding translates its bindee with `[[·]]v` on types, a
-    /// term binding with `[[·]]v` on terms, and the two disagree about what the
-    /// same syntax means. The host chooses by synthesizing the bindee and
-    /// reading off its sort, which is not available here — a source arrow is
-    /// ill-kinded in the host, so synthesizing a term binding's bindee or its
-    /// annotation can fail rather than answer.
-    ///
-    /// So the signal is the **declared kind**: `let X : K = A` is a type
-    /// binding exactly when [`Self::cbv_annotation_kind`] finds that `K`
-    /// denotes a kind, which it decides without synthesizing anything that
-    /// could be a source type. An annotation that is not a kind leaves the
-    /// binding a term binding, which is what it was.
-    ///
-    /// Requiring the kind also matches what the fragment asks everywhere else:
-    /// a parameter needs its type for the same reason, so that every judgment
-    /// here synthesizes.
-    pub(super) fn cbv_declared_kind<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, bindee: su::TermId,
+    /// Omitted classifiers on the bindee are transparent when asking whether
+    /// the right side itself denotes a kind.
+    pub(super) fn cbv_kind_bindee(
+        &self, tycker: &mut Tycker<'_>, scope: &CbvScope, mut bindee: su::TermId,
     ) -> Result<Option<ss::KindId>> {
-        let su::Term::Ann(su::Ann { ty: annotation, .. }) = tycker.scoped.terms[&bindee].to_owned()
-        else {
-            return Ok(None);
-        };
-        self.cbv_annotation_kind(tycker, scope, annotation)
-    }
-
-    /// The kind a `let`'s bindee is, when it is one: `VType` or `CType` written
-    /// with its intrinsic, a kind arrow, a named kind, or a kind name.
-    ///
-    /// None of these is a source term, so recognizing one decides the binding
-    /// before either term judgment runs, as a declared kind decides a type
-    /// binding. A kind name is told from a term name by its recorded
-    /// annotation, so a term variable is not synthesized here ahead of the term
-    /// judgment; one bound outside the block is refused by the kind judgment.
-    ///
-    /// Desugaring writes an omitted classifier as an ascription to a hole,
-    /// `let K = (VType : _)`, which says nothing and is looked through.
-    pub(super) fn cbv_kind_bindee<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, bindee: su::TermId,
-    ) -> Result<Option<ss::KindId>> {
-        zydeco_foundation::stack::maybe_grow(|| match tycker.scoped.terms[&bindee].to_owned() {
-            | su::Term::Ann(su::Ann { tm, ty })
-                if matches!(tycker.scoped.terms[&ty], su::Term::Hole(_)) =>
-            {
-                self.cbv_kind_bindee(tycker, scope, tm)
-            }
-            | su::Term::Internal(su::Internal::VType | su::Internal::CType)
-            | su::Term::Pi(_)
-            | su::Term::Label(_) => self.cbv_annotation_kind(tycker, scope, bindee),
-            | su::Term::Var(def)
-                if matches!(tycker.statics.annotations_var.get(&def), Some(AnnId::Set)) =>
-            {
-                self.cbv_annotation_kind(tycker, scope, bindee)
-            }
-            | _ => Ok(None),
-        })
+        while let su::Term::Ann(su::Ann { tm, ty }) = tycker.scoped.terms[&bindee]
+            && matches!(tycker.scoped.terms[&ty], su::Term::Hole(_))
+        {
+            bindee = tm;
+        }
+        self.cbv_annotation_kind(tycker, scope, bindee)
     }
 
     /// The kind-binding clause: `[[let K = κ in M]]v = [[M]]v[κ/K]`.
@@ -143,9 +95,10 @@ impl TermChecker<'_> {
         // kind has to be known before the group is, which is also what keeps
         // reading it from synthesizing the group's own name before its binder
         // has been checked.
-        for su::RecursiveDefinition { binder, bindee } in &definitions {
-            if BindingCycle::has_value_body(tycker, *bindee) {
-                tycker.err(TyckError::InvalidBindingCycle(*binder))?
+        let mut bindings = Vec::with_capacity(definitions.len());
+        for su::RecursiveDefinition { binder, bindee } in definitions {
+            if BindingCycle::has_value_body(tycker, bindee) {
+                tycker.err(TyckError::InvalidBindingCycle(binder))?
             }
             let known = bindee.syntactically_annotated(tycker).filter(|annotation| {
                 !matches!(tycker.scoped.terms[annotation], su::Term::Hole(_))
@@ -157,32 +110,18 @@ impl TermChecker<'_> {
             // A known name is not a known kind: the host requires the
             // annotation to denote one before it asks about the seal. One that
             // reaches outside the block is still reported as that first.
-            let kind = match known {
-                | Some(annotation) => {
-                    let kind = self.cbv_annotation_kind(tycker, scope, annotation)?;
-                    if kind.is_none() {
-                        self.cbv_classifier_shape(tycker, scope, annotation)?;
-                    }
-                    kind
-                }
-                | None => None,
+            let Some(annotation) = known else {
+                return tycker.err(TyckError::InvalidBindingCycle(binder));
             };
-            if kind.is_none() {
-                tycker.err(TyckError::InvalidBindingCycle(*binder))?
-            }
-            if bindee.syntactically_sealed(tycker).is_none() {
-                tycker.err(TyckError::MissingSeal)?
-            }
+            let Some(kind) = self.cbv_annotation_kind(tycker, scope, annotation)? else {
+                self.cbv_classifier_shape(tycker, scope, annotation)?;
+                return tycker.err(TyckError::InvalidBindingCycle(binder));
+            };
+            let Some(sealed) = bindee.syntactically_sealed(tycker) else {
+                return tycker.err(TyckError::MissingSeal);
+            };
+            bindings.push(CbvSealedBinding { binder, sealed, known_kind: Some(kind) });
         }
-        let bindings = definitions
-            .iter()
-            .map(|su::RecursiveDefinition { binder, bindee }| {
-                let Some(sealed) = bindee.syntactically_sealed(tycker) else {
-                    unreachable!("every member was required to be sealed")
-                };
-                CbvSealedBinding { binder: *binder, sealed }
-            })
-            .collect();
         self.cbv_sealed_bindings(tycker, scope, bindings, tail, expected)
     }
 
@@ -205,9 +144,8 @@ impl TermChecker<'_> {
     ) -> Result<(ss::CompuId, ss::TypeId)> {
         let (declared_scope, declared) = bindings.into_iter().try_fold(
             (scope.clone(), Vec::new()),
-            |(scope, mut declared), CbvSealedBinding { binder, sealed }| {
-                let definition = self.cbv_sealed_definition(tycker, sealed)?;
-                let (scope, seal) = self.cbv_declare_seal(tycker, &scope, binder, definition)?;
+            |(scope, mut declared), binding| {
+                let (scope, seal) = self.cbv_declare_seal(tycker, &scope, binding)?;
                 declared.push(seal);
                 Ok((scope, declared))
             },
@@ -233,19 +171,14 @@ impl TermChecker<'_> {
         Ok((tail, tail_ty))
     }
 
-    /// Read a sealed definition's parts off its bindee, the term inside the
-    /// seal: an optional kind, type parameters, and a `data` or `codata`
-    /// declaration. Any other body is refused, because a seal is inhabited
-    /// only through the `data` or `codata` shape its typing exposes.
-    pub(super) fn cbv_sealed_definition<'db>(
-        &self, tycker: &mut Tycker<'db>, sealed: su::TermId,
-    ) -> Result<CbvSealedDefinition> {
+    /// Read the classifier and parameters before opening any of their witnesses.
+    /// A kind cannot depend on a type parameter. Ascriptions in the body can
+    /// refer to earlier parameters and are checked later at their original depth.
+    fn cbv_declare_seal<'db>(
+        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binding: CbvSealedBinding,
+    ) -> Result<(CbvScope, CbvDeclaredSeal)> {
+        let CbvSealedBinding { binder, sealed, known_kind } = binding;
         use su::Term as Tm;
-        // Only the structure is read here; no annotation is. A kind may
-        // mention a parameter, wrongly, and reading it before the parameter is
-        // bound would reach the parameter ahead of its binder, which the
-        // checker refuses by panicking. The ascription desugaring puts around
-        // a declaration states its host sort and is no classifier.
         let (classifier, mut body) = match tycker.scoped.terms[&sealed].to_owned() {
             | Tm::Ann(su::Ann { tm, ty }) if Self::cbv_declaration_shape(tycker, tm).is_none() => {
                 (Some(ty), tm)
@@ -283,58 +216,107 @@ impl TermChecker<'_> {
                     "a sealed definition inside a call-by-value block declares a data or codata type, possibly under type parameters",
                 ));
         };
-        Ok(CbvSealedDefinition { classifier, parameters, ascriptions, declaration, shape })
+        let (kind, inferred) = match known_kind {
+            | Some(kind) => (kind, Vec::new()),
+            | None => self.cbv_definition_kind(tycker, scope, classifier, &parameters)?,
+        };
+        self.cbv_require_source_kind(tycker, kind)?;
+        let (parameters, result) =
+            self.cbv_seal_parameters(tycker, scope, &parameters, kind, inferred)?;
+        let definition = CbvSealedDefinition { parameters, ascriptions, declaration, shape };
+        let seal_kind = match shape {
+            | CbvDeclarationShape::Data => kind,
+            | CbvDeclarationShape::CoData => {
+                let vtype = ss::VType.build(tycker, &scope.env);
+                Lub::lub(vtype, result, tycker)?;
+                let ctype = ss::CType.build(tycker, &scope.env);
+                Self::cbv_kind_arrows(tycker, scope, &definition.parameters, ctype)
+            }
+        };
+        let seal: ss::AbstId = Alloc::alloc(tycker, None::<su::DefId>, seal_kind, &());
+        let sealed: ss::TypeId = Alloc::alloc(tycker, seal, seal_kind, &());
+        let denoted = match shape {
+            | CbvDeclarationShape::Data => sealed,
+            | CbvDeclarationShape::CoData => {
+                self.cbv_codata_name(tycker, &scope.env, sealed, &definition.parameters)
+            }
+        };
+        let bound = self.check_cbv_pattern(
+            tycker,
+            scope,
+            binder,
+            CbvPosition::Declaration,
+            Switch::Ana(kind.into()),
+        )?;
+        let (pattern, _kind) = bound.inner.as_type();
+        let (def, _) = pattern.try_destruct_def(tycker);
+        if let Some(def) = def {
+            tycker.statics.abst_hints.insert_new(seal, def);
+        }
+        let assigned =
+            TyEnvT::new(bound.info.clone(), Assign(pattern, denoted)).tyck(tycker, ())?;
+        let declared_scope = scope.type_binding(assigned.info.clone());
+        Ok((declared_scope, CbvDeclaredSeal { seal, seal_kind, def, definition }))
     }
 
-    /// The kind a sealed definition declares, read off its classifier.
-    ///
-    /// A hole stands for a part left to inference, and for nothing else.
-    /// Desugaring writes one for an omitted classifier — after the parameters'
-    /// telescope when the definition writes `: _` after them — and it is read
-    /// as the kinds of the parameters it covers over `VType`, the kind a
-    /// source `data` or `codata` has. Every part written before the hole is
-    /// read and guarded as any kind is, so `CType -> _` is refused rather than
-    /// taken for an omitted classifier.
-    pub(super) fn cbv_definition_kind<'db>(
+    /// The written prefix supplies expected kinds. The remaining patterns
+    /// have already supplied their own domains during inference.
+    fn cbv_seal_parameters(
+        &self, tycker: &mut Tycker<'_>, scope: &CbvScope, parameters: &[su::PatId],
+        kind: ss::KindId, inferred: Vec<ss::TPatId>,
+    ) -> Result<(Vec<ss::TPatId>, ss::KindId)> {
+        let prefix = parameters.len() - inferred.len();
+        let mut result = kind;
+        let mut checked = Vec::with_capacity(parameters.len());
+        for (index, &parameter) in parameters.iter().enumerate() {
+            let ss::Kind::Arrow(Arrow(domain, rest)) = tycker.kind_filled(&result)? else {
+                return tycker.err(TyckError::KindMismatch);
+            };
+            if index < prefix {
+                let bound = self.check_cbv_pattern(
+                    tycker,
+                    scope,
+                    parameter,
+                    CbvPosition::TypeAbstraction,
+                    Switch::Ana(domain.into()),
+                )?;
+                checked.push(bound.inner.as_type().0);
+            }
+            result = rest;
+        }
+        checked.extend(inferred);
+        Ok((checked, result))
+    }
+
+    /// Return the kind and the body parameters used to infer its missing suffix.
+    fn cbv_definition_kind<'db>(
         &self, tycker: &mut Tycker<'db>, scope: &CbvScope, classifier: Option<su::TermId>,
         parameters: &[su::PatId],
-    ) -> Result<ss::KindId> {
-        let Some(classifier) = classifier else {
-            return self.cbv_parameter_kinds(tycker, scope, parameters);
+    ) -> Result<(ss::KindId, Vec<ss::TPatId>)> {
+        let Some(classifier) =
+            classifier.filter(|id| !matches!(tycker.scoped.terms[id], su::Term::Hole(_)))
+        else {
+            let inferred = self.cbv_kind_domains(tycker, scope, parameters)?;
+            let result = ss::VType.build(tycker, &scope.env);
+            return Ok((Self::cbv_kind_arrows(tycker, scope, &inferred, result), inferred));
         };
-        match tycker.scoped.terms[&classifier].to_owned() {
-            | su::Term::Hole(_) => self.cbv_parameter_kinds(tycker, scope, parameters),
-            | su::Term::Pi(su::Pi(binders, codomain))
-                if Self::cbv_result_inferred(tycker, codomain) =>
-            {
-                self.cbv_sourced(
-                    tycker,
-                    classifier,
-                    |tycker| {
-                        self.cbv_definition_telescope(tycker, scope, &binders, codomain, parameters)
-                    },
-                    |_tycker, kind| Some(TermAnnId::Kind(*kind)),
-                )
-            }
-            | _ => self.cbv_require_annotation_kind(tycker, scope, classifier),
+        if let su::Term::Pi(su::Pi(binders, codomain)) = tycker.scoped.terms[&classifier].to_owned()
+            && Self::cbv_result_inferred(tycker, codomain)
+        {
+            return self.cbv_sourced(
+                tycker,
+                classifier,
+                |tycker| {
+                    let domains = self.cbv_kind_domains(tycker, scope, &binders)?;
+                    let rest = parameters.get(binders.len()..).unwrap_or_default();
+                    let (result, inferred) =
+                        self.cbv_definition_kind(tycker, scope, Some(codomain), rest)?;
+                    Ok((Self::cbv_kind_arrows(tycker, scope, &domains, result), inferred))
+                },
+                |_tycker, (kind, _)| Some(TermAnnId::Kind(*kind)),
+            );
         }
-    }
-
-    /// The kind arrows of a definition's telescope, one per binder.
-    pub(super) fn cbv_definition_telescope<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binders: &[su::PatId],
-        codomain: su::TermId, parameters: &[su::PatId],
-    ) -> Result<ss::KindId> {
-        let Some((binder, later)) = binders.split_first() else {
-            return self.cbv_definition_kind(tycker, scope, Some(codomain), parameters);
-        };
-        let bound =
-            self.check_cbv_pattern(tycker, scope, *binder, CbvPosition::KindDomain, Switch::Syn)?;
-        let (_, domain) = bound.inner.as_type();
-        self.cbv_require_source_kind(tycker, domain)?;
-        let rest = parameters.get(1..).unwrap_or_default();
-        let codomain = self.cbv_definition_telescope(tycker, scope, later, codomain, rest)?;
-        Ok(Arrow(domain, codomain).build(tycker, &scope.env))
+        Ok((self.cbv_require_annotation_kind(tycker, scope, classifier)?, Vec::new()))
     }
 
     /// Whether a classifier's result is left to inference: a hole, possibly
@@ -345,14 +327,6 @@ impl TermChecker<'_> {
             | su::Term::Pi(su::Pi(_, codomain)) => Self::cbv_result_inferred(tycker, *codomain),
             | _ => false,
         }
-    }
-
-    /// Infer the missing declaration kind from the written parameter kinds.
-    pub(super) fn cbv_parameter_kinds<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, parameters: &[su::PatId],
-    ) -> Result<ss::KindId> {
-        let vtype = ss::VType.build(tycker, &scope.env);
-        self.cbv_kind_arrows(tycker, scope, parameters, vtype)
     }
 
     /// The kind an annotation that must be one denotes. One that is not a kind
@@ -380,82 +354,13 @@ impl TermChecker<'_> {
         }
     }
 
-    /// The first half of `[[def X : K = fn (X1 : K1) … => D]]v`: a seal of
-    /// kind `K`, and `X` bound to the source type it stands for, with `D` left
-    /// for [`Self::cbv_define_seal`].
-    ///
-    /// For `data` the seal is on the value type, `σ : K`, and `X` denotes `σ`.
-    /// For `codata` it is on the computation type inside the thunk, `σ : K1
-    /// -> … -> CType`, and `X` denotes `fn (Y1 : K1) … => Thk (σ Y1 …)`: a
-    /// seal on the thunk would never be met, because a codata value is
-    /// introduced only by a thunk, whose type is synthesized as `Thk B` with
-    /// the codata seal inside it.
-    ///
-    /// Only the kind is read here, which is why a group can declare every
-    /// member before it defines any: what `X` denotes depends on `K` and on
-    /// which declaration `D` is, never on what `D` says.
-    pub(super) fn cbv_declare_seal<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
-        definition: CbvSealedDefinition,
-    ) -> Result<(CbvScope, CbvDeclaredSeal)> {
-        let CbvSealedDefinition { classifier, ref parameters, shape, .. } = definition;
-        let kind = self.cbv_definition_kind(tycker, scope, classifier, parameters)?;
-        self.cbv_require_source_kind(tycker, kind)?;
-        let domains =
-            parameters.iter().try_fold((Vec::new(), kind), |(mut domains, remaining), _| {
-                match tycker.kind_filled(&remaining)?.to_owned() {
-                    | ss::Kind::Arrow(Arrow(domain, codomain)) => {
-                        domains.push(domain);
-                        Ok((domains, codomain))
-                    }
-                    | _ => tycker.err(TyckError::KindMismatch),
-                }
-            });
-        let (domains, result) = domains?;
-        let seal_kind = match shape {
-            | CbvDeclarationShape::Data => kind,
-            | CbvDeclarationShape::CoData => {
-                let vtype = ss::VType.build(tycker, &scope.env);
-                Lub::lub(vtype, result, tycker)?;
-                let ctype = ss::CType.build(tycker, &scope.env);
-                domains.iter().rev().fold(ctype, |codomain, &domain| {
-                    Arrow(domain, codomain).build(tycker, &scope.env)
-                })
-            }
-        };
-        let seal: ss::AbstId = Alloc::alloc(tycker, None::<su::DefId>, seal_kind, &());
-        let sealed: ss::TypeId = Alloc::alloc(tycker, seal, seal_kind, &());
-        let denoted = match shape {
-            | CbvDeclarationShape::Data => sealed,
-            | CbvDeclarationShape::CoData => {
-                self.cbv_codata_name(tycker, &scope.env, sealed, &domains)
-            }
-        };
-        let bound = self.check_cbv_pattern(
-            tycker,
-            scope,
-            binder,
-            CbvPosition::Declaration,
-            Switch::Ana(kind.into()),
-        )?;
-        let (pattern, _kind) = bound.inner.as_type();
-        let (def, _) = pattern.try_destruct_def(tycker);
-        if let Some(def) = def {
-            tycker.statics.abst_hints.insert_new(seal, def);
-        }
-        let assigned =
-            TyEnvT::new(bound.info.clone(), Assign(pattern, denoted)).tyck(tycker, ())?;
-        let declared_scope = scope.type_binding(assigned.info.clone());
-        Ok((declared_scope, CbvDeclaredSeal { seal, seal_kind, domains, def, definition }))
-    }
-
     /// The second half: `D` translated where every name of its group is
     /// bound, and recorded as what the seal is over.
     pub(super) fn cbv_define_seal<'db>(
         &self, tycker: &mut Tycker<'db>, scope: &CbvScope, declared: CbvDeclaredSeal,
     ) -> Result<ss::AbstId> {
-        let CbvDeclaredSeal { seal, seal_kind, domains, def, definition } = declared;
-        let translated = self.cbv_seal_definition(tycker, scope, &definition, &domains, 0)?;
+        let CbvDeclaredSeal { seal, seal_kind, def, definition } = declared;
+        let translated = self.cbv_seal_definition(tycker, scope, &definition, 0)?;
         let translated_kind = tycker.statics.type_kind(translated);
         Lub::lub(seal_kind, translated_kind, tycker)?;
         tycker.record_seal(seal, translated);
@@ -486,10 +391,7 @@ impl TermChecker<'_> {
             return Ok(cs::Thk(operator).build(tycker, env));
         };
         let body = Self::cbv_thunk_beneath_parameters(tycker, env, body)?;
-        let domain = binder.domain_kind(tycker);
-        let body_kind = tycker.statics.type_kind(body);
-        let arrow: ss::KindId = Arrow(domain, body_kind).build(tycker, env);
-        Ok(Alloc::alloc(tycker, ss::TypeAbstraction { binder, body }, arrow, &()))
+        Ok(Self::cbv_type_abstraction(tycker, env, binder, body))
     }
 
     /// The type a codata declaration's source name denotes:
@@ -497,22 +399,22 @@ impl TermChecker<'_> {
     /// `Thk (σ A')` by the ordinary application rule.
     pub(super) fn cbv_codata_name<'db>(
         &self, tycker: &mut Tycker<'db>, env: &ss::TyEnv, sealed: ss::TypeId,
-        domains: &[ss::KindId],
+        parameters: &[ss::TPatId],
     ) -> ss::TypeId {
         let (applied, binders) =
-            domains.iter().fold((sealed, Vec::new()), |(applied, mut binders), &domain| {
+            parameters.iter().fold((sealed, Vec::new()), |(applied, mut binders), parameter| {
+                let domain = tycker.statics.annotations_tpat[parameter];
                 let pattern: ss::TPatId = cs::Pat(ss::Hole, domain).build(tycker, env);
                 let witness: ss::AbstId = Alloc::alloc(tycker, pattern, (), &());
                 let variable: ss::TypeId = Alloc::alloc(tycker, witness, domain, &());
-                binders.push((ss::TypeBinder { pattern, witness }, domain));
+                binders.push(ss::TypeBinder { pattern, witness });
                 (App(applied, variable).build(tycker, env), binders)
             });
         let thunk = cs::Thk(applied).build(tycker, env);
-        binders.into_iter().rev().fold(thunk, |body, (binder, domain)| {
-            let body_kind = tycker.statics.type_kind(body);
-            let arrow: ss::KindId = Arrow(domain, body_kind).build(tycker, env);
-            Alloc::alloc(tycker, ss::TypeAbstraction { binder, body }, arrow, &())
-        })
+        binders
+            .into_iter()
+            .rev()
+            .fold(thunk, |body, binder| Self::cbv_type_abstraction(tycker, env, binder, body))
     }
 
     /// The seal's definition: each parameter opened at the domain the kind
@@ -520,11 +422,10 @@ impl TermChecker<'_> {
     /// declaration is translated without its thunk, since the seal goes
     /// inside it.
     ///
-    /// `depth` parameters are open in `scope`, and `domains` gives every
-    /// parameter's.
+    /// `depth` parameters are open in `scope`.
     pub(super) fn cbv_seal_definition<'db>(
         &self, tycker: &mut Tycker<'db>, scope: &CbvScope, definition: &CbvSealedDefinition,
-        domains: &[ss::KindId], depth: usize,
+        depth: usize,
     ) -> Result<ss::TypeId> {
         let CbvSealedDefinition { parameters, ascriptions, declaration, shape, .. } = definition;
         let (declaration, shape) = (*declaration, *shape);
@@ -537,13 +438,10 @@ impl TermChecker<'_> {
         for &(_, ascription) in ascriptions.iter().filter(|(at, _)| *at == depth) {
             let ascribed = self.cbv_require_annotation_kind(tycker, scope, ascription)?;
             let vtype = ss::VType.build(tycker, &scope.env);
-            let expected = domains[depth..]
-                .iter()
-                .rev()
-                .fold(vtype, |codomain, &domain| Arrow(domain, codomain).build(tycker, &scope.env));
+            let expected = Self::cbv_kind_arrows(tycker, scope, &parameters[depth..], vtype);
             Lub::lub(ascribed, expected, tycker)?;
         }
-        let (Some(&parameter), Some(&domain)) = (parameters.get(depth), domains.get(depth)) else {
+        let Some(&parameter) = parameters.get(depth) else {
             return match shape {
                 | CbvDeclarationShape::Data => self.cbv_type(tycker, scope, declaration),
                 | CbvDeclarationShape::CoData => self.cbv_sourced(
@@ -557,19 +455,8 @@ impl TermChecker<'_> {
                 ),
             };
         };
-        let checked = self.check_cbv_pattern(
-            tycker,
-            scope,
-            parameter,
-            CbvPosition::TypeAbstraction,
-            Switch::Ana(domain.into()),
-        )?;
-        let opened = self.cbv_open_type_binder(tycker, scope, checked);
-        let body =
-            self.cbv_seal_definition(tycker, &opened.scope, definition, domains, depth + 1)?;
-        let body_kind = tycker.statics.type_kind(body);
-        let arrow: ss::KindId = Arrow(opened.kind, body_kind).build(tycker, &scope.env);
-        let binder = ss::TypeBinder { pattern: opened.pattern, witness: opened.witness };
-        Ok(Alloc::alloc(tycker, ss::TypeAbstraction { binder, body }, arrow, &()))
+        let (binder, body_scope) = Self::cbv_open_type_binder(tycker, scope, parameter);
+        let body = self.cbv_seal_definition(tycker, &body_scope, definition, depth + 1)?;
+        Ok(Self::cbv_type_abstraction(tycker, &scope.env, binder, body))
     }
 }

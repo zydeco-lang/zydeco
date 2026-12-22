@@ -218,23 +218,11 @@ impl Visitor for CbvMentions<'_> {
     }
 }
 
-/// A type binder opened by [`TermChecker::cbv_open_type_binder`]: its
-/// checked pattern, its kind, the skolem standing for it, and the scope the
-/// body is translated in.
-struct CbvTypeBinder {
-    pattern: ss::TPatId,
-    kind: ss::KindId,
-    witness: ss::AbstId,
-    scope: CbvScope,
-}
-
 /// A sealed definition's source parts: `def X : K = fn (X1 : K1) … => D`,
 /// with `D` a `data` or `codata` declaration and the parameters optional.
 struct CbvSealedDefinition {
-    /// `K`, the definition's classifier, unread: a hole in it is left to
-    /// inference.
-    classifier: Option<su::TermId>,
-    parameters: Vec<su::PatId>,
+    /// Checked parameters are opened only after the whole group is declared.
+    parameters: Vec<ss::TPatId>,
     /// The ascriptions the author wrote inside the definition, unread, each
     /// with the number of parameters outside it.
     ascriptions: Vec<(usize, su::TermId)>,
@@ -256,6 +244,8 @@ enum CbvDeclarationShape {
 struct CbvSealedBinding {
     binder: su::PatId,
     sealed: su::TermId,
+    /// Recursive groups establish the kind before declaring any member.
+    known_kind: Option<ss::KindId>,
 }
 
 /// A sealed declaration whose name is bound and whose seal is not yet
@@ -265,8 +255,6 @@ struct CbvDeclaredSeal {
     /// The declared kind for `data`; for `codata`, the parameters' kinds over
     /// `CType`, since the seal sits inside the thunk.
     seal_kind: ss::KindId,
-    /// Each parameter's kind, as the declared kind gives it.
-    domains: Vec<ss::KindId>,
     /// The name's definition, whose entry in the definition table is the
     /// checked body.
     def: Option<DefId>,

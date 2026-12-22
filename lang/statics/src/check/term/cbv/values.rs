@@ -623,11 +623,10 @@ impl TermChecker<'_> {
             CbvPosition::Signature { later, body },
             Switch::Syn,
         )?;
-        if let PatAnnId::Type(..) = checked.inner.annotation {
-            let opened = self.cbv_open_type_binder(tycker, scope, checked);
-            let inner = self.cbv_function_computation(tycker, &opened.scope, later, body)?;
+        if let PatAnnId::Type(pattern, _) = checked.inner.annotation {
+            let (binder, body_scope) = Self::cbv_open_type_binder(tycker, scope, pattern);
+            let inner = self.cbv_function_computation(tycker, &body_scope, later, body)?;
             let ctype = ss::CType.build(tycker, &scope.env);
-            let binder = ss::TypeBinder { pattern: opened.pattern, witness: opened.witness };
             return Ok(Alloc::alloc(tycker, ss::Forall(binder, inner), ctype, &()));
         }
         // Signature-only value domains contribute neither names nor witnesses.
@@ -680,23 +679,21 @@ impl TermChecker<'_> {
         };
         let checked =
             self.check_cbv_pattern(tycker, scope, *binder, CbvPosition::Parameter, switch)?;
-        if let PatAnnId::Type(..) = checked.inner.annotation {
-            let opened = self.cbv_open_type_binder(tycker, scope, checked);
-            let witness = opened.witness;
+        if let PatAnnId::Type(pattern, kind) = checked.inner.annotation {
+            let (binder, body_scope) = Self::cbv_open_type_binder(tycker, scope, pattern);
             let wanted = match quantifier {
                 | Some((quantifier, quantified)) => {
-                    let argument: ss::TypeId = Alloc::alloc(tycker, witness, opened.kind, &());
+                    let argument: ss::TypeId = Alloc::alloc(tycker, binder.witness, kind, &());
                     let payload = quantifier.pattern.bind_argument(tycker, argument)?;
                     Some(quantified.subst_abst(tycker, (quantifier.witness, payload))?)
                 }
                 | None => None,
             };
-            let inner = self.cbv_abstraction(tycker, &opened.scope, later, body, wanted)?;
+            let inner = self.cbv_abstraction(tycker, &body_scope, later, body, wanted)?;
             let body_ty = tycker.statics.annotations_compu[&inner];
             let ctype = ss::CType.build(tycker, &scope.env);
-            let binder = ss::TypeBinder { pattern: opened.pattern, witness };
             let ty = Alloc::alloc(tycker, ss::Forall(binder, body_ty), ctype, &());
-            return Ok(Alloc::alloc(tycker, ss::Abs(opened.pattern, inner), ty, &()));
+            return Ok(Alloc::alloc(tycker, ss::Abs(pattern, inner), ty, &()));
         }
         let (pattern, body_scope) = self.cbv_value_scope(tycker, scope, &checked);
         let inner =

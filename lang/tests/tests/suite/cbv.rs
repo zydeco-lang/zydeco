@@ -4,7 +4,6 @@
 //! arena the translation produced satisfies the arena invariants. Every
 //! restriction is paired with an accepted neighbour that differs by one thing,
 //! because a rejection on its own does not show that the rule is narrow enough.
-/// Only a package binder may name its field, even when the annotation declares a kind.
 use zydeco_statics::TyckDiagnosticCode;
 use zydeco_tests::utils::{CaseError, CbvBlock, SourceCase};
 
@@ -2102,6 +2101,26 @@ fn infers_the_result_of_a_written_telescope() {
     );
 }
 
+#[test]
+fn only_the_declared_prefix_supplies_expected_parameter_kinds() {
+    CbvCase::run_block(
+        "def D : VType -> _ = fn (X : _) (Y : VType) => data | +Mk : X * Y end in
+  match (+Mk (0, ()) : D Int Unit) | +Mk (x, y) => x end",
+    );
+    for (parameters, code, site) in [
+        ("(X : _) (Y : _)", TyckDiagnosticCode::Expressivity, "_"),
+        ("(X : VType -> VType) (Y : VType)", TyckDiagnosticCode::KindMismatch, "VType -> VType"),
+    ] {
+        CbvCase::reject_at(
+            &format!(
+                "@[cbv] (def D : VType -> _ = fn {parameters} => data | +Mk : X * Y end in 0)"
+            ),
+            code,
+            site,
+        );
+    }
+}
+
 /// Everything written before the hole is read and checked as any kind is. A
 /// classifier ending in `_` was taken for an omitted one whole, and its prefix
 /// was never read: `CType -> _` and `Int -> _` were accepted.
@@ -3995,10 +4014,7 @@ fn uses_a_field_projected_through_a_labeled_nested_package() {
     );
 }
 
-/// **Only a package's binder may name its field.** A term-level type
-/// abstraction is built from its witness, `Abs(cs::Ty(witness), …)`, which
-/// makes a plain binder at the witness's kind, so the field name would vanish
-/// from the type the block builds.
+/// Only a package binder may name its field, even when the annotation declares a kind.
 #[test]
 fn rejects_a_field_binder_at_a_type_abstraction() {
     CbvCase::reject("@[cbv] (fn (#C = (X : VType)) => 0)", TyckDiagnosticCode::Expressivity);

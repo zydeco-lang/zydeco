@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use zydeco_statics::{
-    AnnId, ArenaAccess, Computation, SourceCheckOutcome, StaticsArena, TermAnnId,
+    AnnId, ArenaAccess, Computation, SourceCheckOutcome, StaticsArena, TPatId, TermAnnId,
     TyckDiagnosticCode, Tycker, Type, TypeId, TypePattern, ValuePattern,
 };
 use zydeco_surface::{
@@ -100,12 +100,33 @@ impl CbvFacts {
         ann
     }
 
-    fn value(&self, root: su::PatId) -> TypeId {
+    fn variable(&self, root: su::PatId) -> su::DefId {
         let mut inner = root;
         while let su::Pattern::Ann(ann) = &self.scoped.pats[&inner] {
             inner = ann.tm;
         }
         let su::Pattern::Var(def) = self.scoped.pats[&inner] else { panic!("expected a variable") };
+        def
+    }
+
+    fn type_variable(&self, root: su::PatId) -> TPatId {
+        let def = self.variable(root);
+        let mut patterns =
+            self.statics.tpats.iter().filter_map(|(id, pat)| {
+                matches!(pat, TypePattern::Var(d) if *d == def).then_some(id)
+            });
+        let pattern = patterns.next().unwrap();
+        assert!(patterns.next().is_none(), "duplicate type binder for {root:?}");
+        assert_eq!(self.statics.pats.source(&pattern.into()), Some(root));
+        assert_eq!(
+            self.statics.annotations_var[&def].as_kind(),
+            self.statics.annotations_tpat[&pattern]
+        );
+        pattern
+    }
+
+    fn value(&self, root: su::PatId) -> TypeId {
+        let def = self.variable(root);
         let mut typed =
             self.statics.vpats.iter().filter_map(|(id, pat)| {
                 matches!(pat, ValuePattern::Var(d) if *d == def).then_some(id)
@@ -252,16 +273,8 @@ fn cbv_inherited_kind_and_synthetic_domain_keep_their_origins() {
     let facts = CbvFacts::check("((fn (X : _) => fn x => x) : forall (A : V) . A -> A)", None);
     let [root] = facts.annotations("X : _");
     let ann = facts.annotation(root);
-    let su::Pattern::Var(def) = facts.scoped.pats[&ann.tm] else { panic!() };
-    let kind = facts.statics.annotations_var[&def].as_kind();
-    let mut patterns = facts
-        .statics
-        .tpats
-        .iter()
-        .filter_map(|(id, pat)| matches!(pat, TypePattern::Var(d) if *d == def).then_some(id));
-    let pattern = patterns.next().unwrap();
-    assert!(patterns.next().is_none(), "the abstraction rebuilt its type binder");
-    assert_eq!(facts.statics.pats.source(&pattern.into()), Some(root));
+    let pattern = facts.type_variable(root);
+    let kind = facts.statics.annotations_tpat[&pattern];
     assert!(facts.statics.compus.iter().any(|(_, compu)| {
         matches!(compu, Computation::TAbs(su::Abs(binder, _)) if *binder == pattern)
     }));
@@ -273,6 +286,24 @@ fn cbv_inherited_kind_and_synthetic_domain_keep_their_origins() {
         matches!(pat, ValuePattern::Hole(_))
             && facts.statics.pats.source(&id.into()) == Some(domain)
     }));
+}
+
+#[test]
+fn cbv_sealed_parameters_have_one_typed_pattern_per_scoped_binder() {
+    for tail in ["end in 0", "| +Next : D X end that 0"] {
+        let facts = CbvFacts::check(&format!("def D (X : V) : V = data | +Mk : X {tail}"), None);
+        let [first, second] = facts.annotations("X : V");
+        assert_ne!(facts.type_variable(first), facts.type_variable(second));
+    }
+    for (body, source) in [
+        ("def D (X : V) = data | +Mk : X end in 0", "X : V"),
+        ("def D ((X : V) : _) = codata | .get : X end in 0", "(X : V) : _"),
+        ("def D : V -> _ = fn X (Y : V) => data | +Mk : X * Y end in 0", "Y : V"),
+    ] {
+        let facts = CbvFacts::check(body, None);
+        let [root] = facts.annotations(source);
+        facts.type_variable(root);
+    }
 }
 
 #[test]
