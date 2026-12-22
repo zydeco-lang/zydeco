@@ -8,6 +8,7 @@ use zydeco_foundation::prelude::IdAllocator;
 pub(super) struct ScopedBuilder {
     allocator: IdAllocator<ScopedScope>,
     pub origins: TextualOrigins,
+    pub binding_headers: ArenaAssoc<TermId, BindingHeader>,
     pub defs: ArenaSparse<ScopedScope, DefId>,
     pub pats: ArenaIndexed<ScopedScope, PatId>,
     pub terms: ArenaIndexed<ScopedScope, TermId>,
@@ -26,6 +27,7 @@ impl ScopedBuilder {
         Self {
             allocator: IdAllocator::new(),
             origins: TextualOrigins::default(),
+            binding_headers: ArenaAssoc::default(),
             defs: ArenaSparse::default(),
             pats: ArenaIndexed::default(),
             terms: ArenaIndexed::default(),
@@ -161,6 +163,7 @@ impl ScopedBuilder {
             terms: self.terms,
             blocks: self.blocks,
             origins: self.origins,
+            binding_headers: self.binding_headers,
             users,
             partial_binders: self.partial_binders,
             default_prelude_defs: self.default_prelude_defs,

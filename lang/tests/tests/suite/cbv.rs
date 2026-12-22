@@ -1048,12 +1048,7 @@ fn translates_a_recursive_binding_returning_a_function() {
     CbvCase::accept("@[cbv] (let fix f (x : Int) : Int -> Int = fn (y : Int) => y in (f 0) 7)");
 }
 
-/// Desugaring freshens one pattern into both the parameter and the telescope's
-/// binder, so a real header has them equal and comparing them is a tautology.
-/// It is not a tautology for the `let !` spelling, which produces the same
-/// shape — and before this the signature was read from one copy and the other
-/// ignored, so a declared domain that disagreed with its own parameter was
-/// accepted.
+/// An explicit `let !` can give the signature and the implementation different domains.
 #[test]
 fn rejects_a_recursive_signature_disagreeing_with_its_parameter() {
     CbvCase::reject(
@@ -1062,19 +1057,22 @@ fn rejects_a_recursive_signature_disagreeing_with_its_parameter() {
     );
 }
 
-/// A function that **does** call itself and stops, with no comparison
-/// anywhere: a higher-order argument decides whether to recur. The earlier
-/// terminating case only built a `fix` without using it.
+/// A higher-order argument makes one recursive call and then returns.
 #[test]
 fn a_recursive_function_that_recurs_and_stops_runs() {
-    SourceCase::assert_accepted(CbvCase::run(
-        "do case_result <- @[cbv] (
-  let fix f (k : (Int -> Int) -> Int) : Int =
-    k (fn (n : Int) => f (fn (r : Int -> Int) => n))
-  in f (fn (r : Int -> Int) => r 0)
-);
-! exit case_result",
-    ));
+    for placement in ["in", "that"] {
+        for (header, name) in [
+            ("let fix f (k : (Int -> Int) -> Int) : Int =", "f"),
+            ("let ! f : ((Int -> Int) -> Int) -> Int = fix g => fn k =>", "g"),
+        ] {
+            SourceCase::assert_accepted(CbvCase::run(&format!(
+                "do result <- @[cbv] (
+                    {header} k (fn (n : Int) => {name} (fn (r : Int -> Int) => n))
+                    {placement} f (fn (r : Int -> Int) => r 0)
+                ); ! exit result"
+            )));
+        }
+    }
 }
 
 /* ----------------------------- data and match ----------------------------- */
@@ -2329,6 +2327,24 @@ fn a_recursive_binding_that_does_not_recur_runs() {
     ));
 }
 
+#[test]
+fn fixed_functions_run_with_local_and_lifted_headers() {
+    for placement in ["in", "that"] {
+        for (binding, call) in [
+            ("let fix f (x : Int) (y : Int) : Int = y", "f 9 0"),
+            ("let ! f : pi (_ : Int) (_ : Int) . Int = fix g => fn x y => y", "f 9 0"),
+            ("let fix f : Int -> Int -> Int = fn x => fn y => y", "(f 9) 0"),
+            ("let ! f : Int -> Int -> Int = fix g => fn x => fn y => y", "(f 9) 0"),
+        ] {
+            let block = format!("@[cbv] ({binding} {placement} {call})");
+            CbvCase::accept(&block);
+            SourceCase::assert_accepted(CbvCase::run(&format!(
+                "do result <- {block}; ! exit result"
+            )));
+        }
+    }
+}
+
 /// A directly written `fix` stays refused: the source language is
 /// call-by-value and `fix` is call-by-push-value's own form.
 #[test]
@@ -2336,15 +2352,40 @@ fn rejects_a_directly_written_fix() {
     CbvCase::reject("@[cbv] (fix f => f)", TyckDiagnosticCode::Expressivity);
 }
 
-/// And a thunked fixed point that is *not* a header is not mistaken for one.
-/// Recognition requires the whole shape desugaring builds, including the
-/// `Internal::Thk` node that only it writes into a classifier.
-///
-/// The diagnostic is the source-type rule's rather than the unsupported-form
-/// one, and the path is: desugaring gives a bare thunk the classifier `Thk _`,
-/// the translation reads that classifier first, and the `Thk` desugaring writes
-/// there is an intrinsic that names no source primitive — so the term dispatch
-/// never reaches `Thunk` at all.
+#[test]
+fn fixed_bindings_require_a_signature_and_a_fixed_abstraction() {
+    use TyckDiagnosticCode::{Expressivity, MissingAnnotation, TypeMismatch};
+    for placement in ["in", "that"] {
+        for (binding, code, site) in [
+            ("let fix f (x : Int) = x", MissingAnnotation, "x"),
+            ("let fix f = fn x => x", MissingAnnotation, "fn x => x"),
+            ("let ! f = fix g => fn x => x", MissingAnnotation, "fix g => fn x => x"),
+            ("let ! f : Int = fix g => fn x => x", Expressivity, "Int"),
+            ("let ! f : Int -> Int = fn x => x", Expressivity, "fn x => x"),
+            ("let ! f : Int -> Int = fix g => g", Expressivity, "g"),
+            ("let fix f : Int -> Int = 0", Expressivity, "0"),
+            ("let ! f : Int -> Int = fix g => fn x => ()", TypeMismatch, "()"),
+            (
+                "let ! f : pi (_ : Int) (_ : Int) . Int = fix g => fn x (y : Unit) => x",
+                TypeMismatch,
+                "Unit",
+            ),
+        ] {
+            CbvCase::reject_at(&format!("@[cbv] ({binding} {placement} 0)"), code, site);
+        }
+        for (signature, function) in [
+            ("Int -> Int -> Int", "fn x y => y"),
+            ("pi (_ : Int) (_ : Int) . Int", "fn x => fn y => y"),
+        ] {
+            CbvCase::reject(
+                &format!("@[cbv] (let ! f : {signature} = fix g => {function} {placement} 0)"),
+                Expressivity,
+            );
+        }
+    }
+}
+
+/// An authored thunk stays on the ordinary binding path.
 #[test]
 fn rejects_a_thunked_fix_that_is_not_a_header() {
     CbvCase::reject(
@@ -2353,11 +2394,7 @@ fn rejects_a_thunked_fix_that_is_not_a_header() {
     );
 }
 
-/// A missing type is reported at the parameter itself, including the first.
-/// Recognition used to require its type, and the header fell through to the term
-/// rules, which refused the `Thk` desugaring writes into its classifier. In the
-/// `let !` spelling the signature supplies the parameter's type, as an expected
-/// arrow does, and is still compared with the body.
+/// An explicit signature can supply a missing parameter domain.
 #[test]
 fn recognizes_a_header_whose_first_parameter_has_no_type() {
     for (header, site) in [

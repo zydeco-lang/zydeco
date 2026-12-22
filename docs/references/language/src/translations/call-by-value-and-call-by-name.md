@@ -378,11 +378,13 @@ Any parameter may be a type, read as a quantifier in the same telescope, and sin
 at the whole quantified signature, a recursive call may instantiate it at another type:
 `let fix pick (X : VType) (n : Nest X) : X = … pick (X * X) m …` recurses through a nested data type.
 This is polymorphic recursion, and it needs no inference, because the signature is written.
-`fix` written directly is refused, with one exception the recognition cannot currently close:
-`let ! f : pi (x : A) . B = fix g => fn (x : A) => M` desugars to the shape a `let fix` header produces,
-so it is read as one.
-Its signature is checked against its parameter, so the spelling cannot declare a type it does not have;
-distinguishing the two entries would mean carrying the binding's flavor past desugaring, which erases it.
+A block also accepts an explicit fixed function in a computation binding,
+as in `let ! f : Int -> Int = fix g => fn x => x in f 1`.
+Both spellings require a function signature and a fixed abstraction.
+The signature supplies expected domains to unannotated parameters.
+The parameter sorts, domains, grouping and result must agree in order.
+A standalone `fix`, a plain binding of an authored thunk
+and other computation bindings remain outside the block language.
 
 Functions that call one another are not a group of `let fix` bindings, which would be a value cycle,
 but a single `let fix` returning a record of them, as the core takes a fixed point of codata.

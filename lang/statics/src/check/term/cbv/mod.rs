@@ -261,41 +261,6 @@ struct CbvDeclaredSeal {
     definition: CbvSealedDefinition,
 }
 
-/// A `let fix` header, in the shape desugaring gives it.
-///
-/// `let fix f p1 … pn : B = M` becomes
-/// `Ann(Thunk(Fix(g, Abs([p1 … pn], M))), App(Internal(Thk), [Pi([p1' … pn'], B)]))`,
-/// where `g` and each `pi'` are *freshened* copies of the names beside them.
-///
-/// **This shape does not establish provenance**: the `let !` header produces
-/// the same one, so `let ! f : pi (x : A) . B = fix g => fn (x : A) => M` is
-/// recognized as a header too, and the `fix` the block refuses is reachable
-/// through that spelling. The binding flavor that would tell the two apart is
-/// erased at desugaring, and type checking has no textual arena to recover it
-/// from, so telling them apart means carrying that fact forward. Both copies of
-/// the domain are translated and compared, so a `let !` signature that
-/// disagrees with its parameters is a type error.
-///
-/// The signature sits under the `Thk` desugaring writes, which no source type
-/// spells, so its telescope is read directly, by the rule every `pi` takes
-/// ([`TermChecker::cbv_function_computation`]): a term binder is read for its
-/// domain and otherwise checked as a parameter, binding nothing, since nothing
-/// in a source type can mention its name, and a type binder is opened as a
-/// quantifier's.
-struct CbvFixHeader {
-    /// The `fix` binder. A recursive occurrence in the body resolves to this
-    /// one, not to the outer name, which is the `f ↦ g` the derivation notes.
-    recursive: su::PatId,
-    /// The parameters as the abstraction writes them.
-    parameters: Vec<su::PatId>,
-    /// The parameters as the signature writes them. Desugaring freshens one
-    /// pattern into both, and the `let !` spelling writes them apart.
-    signature_binders: Vec<su::PatId>,
-    /// What the signature says the function returns.
-    codomain: su::TermId,
-    body: su::TermId,
-}
-
 /// A type binding's declared parts, as the `let` clause reads them off.
 struct CbvTypeBinding {
     binder: su::PatId,

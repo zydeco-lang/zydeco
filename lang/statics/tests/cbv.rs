@@ -18,6 +18,8 @@ fn cbv_requires_total_bindings_even_in_a_previously_marked_arena() {
         ("param (+T() : B) that 0", "+T() : B"),
         ("fn (f : pi (+T() : B) . I) => 0", "+T() : B"),
         ("let fix f (+T() : B) : I = 0 in 0", "+T() : B"),
+        ("let fix f (+T() : B) : I = 0 that 0", "+T() : B"),
+        ("let ! f : B -> I = fix g => fn (+T()) => 0 that 0", "+T()"),
     ] {
         let source = format!(
             "@[cbv] (let V = @(intrinsic(vtype)) that
@@ -211,6 +213,74 @@ fn cbv_editing_a_sibling_preserves_the_first_component_and_only_records_successf
 }
 
 #[test]
+fn cbv_fixed_functions_keep_one_checked_arrow_group() {
+    for placement in ["in", "that"] {
+        for binding in [
+            "let fix f (x : I) (y : U) : I = x",
+            "let ! f : pi (_ : I) (_ : U) . I = fix g => fn x y => x",
+        ] {
+            let facts = CbvFacts::check(&format!("{binding} {placement} f 3 ()"), None);
+            let s = &facts.statics;
+            let (fixed, recursive, body) = s
+                .compus
+                .iter()
+                .find_map(|(id, term)| {
+                    let Computation::Fix(su::Fix(name, body)) = term else { return None };
+                    Some((id, *name, *body))
+                })
+                .unwrap();
+            let computation = s.annotations_compu[&fixed];
+            let header = facts.scoped.binding_headers.iter().next().unwrap().1;
+            let ty = s.annotations_vpat[recursive];
+            assert_eq!(
+                s.term_annotation(header.classifier),
+                Some(TermAnnId::Type(ty, s.type_kind(ty)))
+            );
+            let Some(Type::App(su::App(thk, signature))) = s.normalized_at(ty) else { panic!() };
+            assert!(matches!(s.normalized_at(*thk), Some(Type::Thk(_))));
+            assert_eq!(*signature, computation);
+            let mut ty = computation;
+            let mut term = body;
+            for is_unit in [false, true] {
+                let Some(Type::Arrow(su::Arrow(domain, rest))) = s.normalized_at(ty) else {
+                    panic!()
+                };
+                let Computation::VAbs(su::Abs(parameter, inner)) = s.compus[&term] else {
+                    panic!()
+                };
+                assert_eq!(s.annotations_vpat[parameter], *domain);
+                assert_eq!(matches!(s.normalized_at(*domain), Some(Type::Unit(_))), is_unit);
+                (ty, term) = (*rest, inner);
+            }
+            let Some(Type::App(su::App(ret, result))) = s.normalized_at(ty) else { panic!() };
+            assert!(matches!(s.normalized_at(*ret), Some(Type::Ret(_))));
+            assert!(matches!(s.normalized_at(*result), Some(Type::Primitive(_))));
+        }
+    }
+}
+
+#[test]
+fn cbv_header_provenance_is_independent_of_the_generated_thunk_type() {
+    let mut facts = CbvFacts::check("let fix f (x : I) : I = x in f 1", None);
+    let (&bindee, _) = facts.scoped.binding_headers.iter().next().unwrap();
+    let su::Term::Ann(su::Ann { ty, .. }) = facts.scoped.terms[&bindee] else { panic!() };
+    let check = |arena: &su::ScopedArena| {
+        Tycker::new(&Default::default(), facts.root, &facts.spans, arena).check_source(facts.root)
+    };
+
+    // The expansion alone cannot grant a plain binding the recursion rule.
+    let headers = std::mem::take(&mut facts.scoped.binding_headers);
+    let Err(errors) = check(&facts.scoped) else { panic!("inferred a header from its expansion") };
+    assert!(errors.iter().any(|d| d.code == TyckDiagnosticCode::Expressivity));
+
+    // Conversely the stored classifier suffices even if the generated wrapper changes.
+    facts.scoped.binding_headers = headers;
+    let classifier = facts.scoped.binding_headers[&bindee].classifier;
+    facts.scoped.patch_term(ty, su::Term::Residual(su::Residual(classifier)));
+    check(&facts.scoped).unwrap();
+}
+
+#[test]
 fn cbv_signature_and_body_inherit_independent_witnesses_for_the_same_header() {
     let facts = CbvFacts::check("let fix f (X : V) (((x : _), y) : X * I) : X = x in 0", None);
     let [first, second] = facts.annotations("x : _");
@@ -235,17 +305,13 @@ fn cbv_signature_and_body_inherit_independent_witnesses_for_the_same_header() {
 fn cbv_rechecking_an_edited_body_domain_does_not_reuse_the_signature_fact() {
     let mut facts =
         CbvFacts::check("let fix f (x : I) ((y : _) : @(intrinsic(int))) : I = x in 0", None);
-    let copies: [_; 2] = facts.annotations("(y : _) : @(intrinsic(int))");
-    let body = facts
-        .scoped
-        .terms
-        .iter()
-        .find_map(|(_, term)| {
-            let su::Term::Abs(su::Abs(parameters, _)) = term else { return None };
-            parameters.last().copied().filter(|id| copies.contains(id))
-        })
-        .unwrap();
-    let signature = copies.into_iter().find(|id| *id != body).unwrap();
+    let terms = &facts.scoped.terms;
+    let header = facts.scoped.binding_headers.iter().next().unwrap().1;
+    let su::Term::Fix(su::Fix(_, function)) = terms[&header.body] else { panic!() };
+    let su::Term::Abs(su::Abs(params, _)) = &terms[&function] else { panic!() };
+    let su::Term::Pi(su::Pi(domains, _)) = &terms[&header.classifier] else { panic!() };
+    let (body, signature) = (params[1], domains[1]);
+    assert_ne!(body, signature);
     let hole = |root| facts.annotation(facts.annotation(root).tm).ty;
     let (body_hole, signature_hole) = (hole(body), hole(signature));
     for (root, hole) in [(body, body_hole), (signature, signature_hole)] {

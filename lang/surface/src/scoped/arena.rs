@@ -281,6 +281,21 @@ impl BindingContext {
     }
 }
 
+/// Source forms whose expansion introduces a thunk around the binding body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingHeaderFlavor {
+    Recursive,
+    Computation,
+}
+
+/// Existing scoped nodes immediately inside the generated `Thunk` and `Thk`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BindingHeader {
+    pub flavor: BindingHeaderFlavor,
+    pub body: TermId,
+    pub classifier: TermId,
+}
+
 /// Resolved arena plus name-resolution metadata and dependency analysis.
 #[derive(Clone, Debug, Default, AsRefSelf, AsMutSelf)]
 pub struct ScopedArena {
@@ -290,6 +305,8 @@ pub struct ScopedArena {
     pub terms: ArenaIndexed<ScopedScope, TermId>,
     /// Textual source origin of every resolved entity.
     pub origins: TextualOrigins,
+    /// Header provenance keyed by the final annotated right-hand side.
+    pub binding_headers: ArenaAssoc<TermId, BindingHeader>,
     /// Source binders explicitly opted in to refutable computation binding.
     pub partial_binders: std::collections::HashSet<t::PatId>,
     /// Default prelude definitions synthesized per unit without an editable token.
@@ -336,6 +353,10 @@ impl ScopedArena {
             self.terms.insert_new(id, term.clone());
         }
         self.origins.merge(&other.origins);
+        self.binding_headers.reserve(other.binding_headers.len());
+        for (bindee, header) in other.binding_headers.iter() {
+            self.binding_headers.insert_new(*bindee, *header);
+        }
         self.partial_binders.extend(other.partial_binders.iter().copied());
         self.default_prelude_defs.extend(other.default_prelude_defs.iter().copied());
         for (def, users) in other.users.iter() {

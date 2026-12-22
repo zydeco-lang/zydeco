@@ -261,10 +261,7 @@ impl TermChecker<'_> {
                     let binding = CbvSealedBinding { binder, sealed, known_kind: None };
                     return self.cbv_sealed_bindings(tycker, scope, vec![binding], tail, expected);
                 }
-                // A recursive binding, written `let fix f (x : A) : B = M`.
-                // Recognized before anything else a `let` can be, because its
-                // bindee is a shape no other binding produces.
-                if let Some(header) = self.cbv_fix_header(tycker, bindee) {
+                if let Some(&header) = tycker.scoped.binding_headers.get(&bindee) {
                     return self.cbv_fix_binding(tycker, scope, binder, header, tail, expected);
                 }
                 // A type binding, written `let X : K = A`. Decided before the
@@ -405,38 +402,6 @@ impl TermChecker<'_> {
         }
     }
 
-    /// Recognize a `let fix` header, exactly.
-    ///
-    /// Every part of the shape is required, so a bindee that merely happens to
-    /// be a thunked fixed point is not mistaken for one.
-    pub(super) fn cbv_fix_header(
-        &self, tycker: &Tycker<'_>, bindee: su::TermId,
-    ) -> Option<CbvFixHeader> {
-        use su::Term as Tm;
-        let Tm::Ann(su::Ann { tm, ty }) = tycker.scoped.terms[&bindee] else { return None };
-        let Tm::Thunk(su::Thunk(fixed)) = tycker.scoped.terms[&tm] else { return None };
-        let Tm::Fix(ref fixed) = tycker.scoped.terms[&fixed] else { return None };
-        let su::Fix(recursive, abstraction) = *fixed;
-        let Tm::Abs(su::Abs(parameters, body)) = &tycker.scoped.terms[&abstraction] else {
-            return None;
-        };
-        let Tm::App(su::App(function, arguments)) = &tycker.scoped.terms[&ty] else { return None };
-        let [telescope] = arguments[..] else { return None };
-        if !matches!(tycker.scoped.terms[function], Tm::Internal(su::Internal::Thk)) {
-            return None;
-        }
-        let Tm::Pi(su::Pi(signature_binders, codomain)) = &tycker.scoped.terms[&telescope] else {
-            return None;
-        };
-        Some(CbvFixHeader {
-            recursive,
-            parameters: parameters.clone(),
-            signature_binders: signature_binders.clone(),
-            codomain: *codomain,
-            body: *body,
-        })
-    }
-
     /// The recursion clause:
     /// `[[let fix f p1 … pn : B = M in N]]v = do f <- ret { fix g => fn p1' … pn' => [[M]]v }; [[N]]v`
     ///
@@ -449,13 +414,45 @@ impl TermChecker<'_> {
     /// surrounding expectation suggests. Recovering a recursive function's type
     /// from its own body is inference, and this judgment does not do inference.
     pub(super) fn cbv_fix_binding<'db>(
-        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId, header: CbvFixHeader,
-        tail: su::TermId, expected: Option<ss::TypeId>,
+        &self, tycker: &mut Tycker<'db>, scope: &CbvScope, binder: su::PatId,
+        header: su::BindingHeader, tail: su::TermId, expected: Option<ss::TypeId>,
     ) -> Result<(ss::CompuId, ss::TypeId)> {
-        let CbvFixHeader { recursive, parameters, signature_binders, codomain, body } = header;
+        use su::Term as Tm;
+        let su::BindingHeader { flavor, body, classifier } = header;
+        let Tm::Fix(su::Fix(recursive, abstraction)) = tycker.scoped.terms[&body] else {
+            tycker.tasks.push(TyckTask::Term(body, Switch::Syn));
+            return tycker.err(TyckError::Expressivity(
+                "a call-by-value `let !` binding requires a fixed function, as in `fix g => fn x => e`",
+            ));
+        };
+        let Tm::Abs(su::Abs(parameters, body)) = &tycker.scoped.terms[&abstraction] else {
+            tycker.tasks.push(TyckTask::Term(abstraction, Switch::Syn));
+            return tycker.err(TyckError::Expressivity(match flavor {
+                | su::BindingHeaderFlavor::Recursive => {
+                    "a call-by-value `let fix` binding requires a function body"
+                }
+                | su::BindingHeaderFlavor::Computation => {
+                    "a call-by-value `let !` binding requires a function under `fix`"
+                }
+            }));
+        };
+        let Tm::Pi(su::Pi(_, codomain)) = tycker.scoped.terms[&classifier] else {
+            tycker.tasks.push(TyckTask::Term(classifier, Switch::Syn));
+            return tycker.err(if matches!(tycker.scoped.terms[&classifier], Tm::Hole(_)) {
+                TyckError::MissingAnnotation
+            } else {
+                TyckError::Expressivity(
+                    "a call-by-value fixed function requires a function signature",
+                )
+            });
+        };
+        if matches!(tycker.scoped.terms[&codomain], Tm::Hole(_)) {
+            tycker.tasks.push(TyckTask::Term(codomain, Switch::Syn));
+            return tycker.err(TyckError::MissingAnnotation);
+        }
+        let signature = self.cbv_type(tycker, scope, classifier)?;
         let computation =
-            self.cbv_function_computation(tycker, scope, &signature_binders, codomain)?;
-        let signature = cs::Thk(computation).build(tycker, &scope.env);
+            signature.destruct_thk_app(tycker).expect("a CBV Pi translates to a thunk type");
         let bound = self.check_cbv_pattern(
             tycker,
             scope,
@@ -465,7 +462,7 @@ impl TermChecker<'_> {
         )?;
         let (recursive, recursive_scope) = self.cbv_value_scope(tycker, scope, &bound);
         let abstraction =
-            self.cbv_abstraction(tycker, &recursive_scope, &parameters, body, Some(computation))?;
+            self.cbv_abstraction(tycker, &recursive_scope, parameters, *body, Some(computation))?;
         let actual = tycker.statics.annotations_compu[&abstraction];
         Lub::lub(computation, actual, tycker)?;
         let fixed = Alloc::alloc(tycker, ss::Fix(recursive, abstraction), computation, &());

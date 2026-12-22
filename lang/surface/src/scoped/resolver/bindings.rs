@@ -19,11 +19,6 @@ pub(super) enum TextualCoPatItem {
     Dtor(DtorName),
 }
 
-enum Classifier {
-    Attached(TermId),
-    Telescope { result: TermId, value_flavor: bool },
-}
-
 enum SegmentKind {
     Plain(Vec<t::PatId>),
     Value(t::PatId),
@@ -135,23 +130,24 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
         );
         let binder_res = self.lower_pattern(binder, preallocated);
 
-        let mut body = body_res?;
-        let mut classifier = classifier_res?;
+        let body = body_res?;
+        let classifier = classifier_res?;
         let binder = binder_res?;
-
-        if matches!(flavor, t::BindingFlavor::Recursive | t::BindingFlavor::Computation) {
-            body = self.builder.alloc_term(Thunk(body), source);
-            if let Classifier::Telescope { result, value_flavor } = classifier {
-                let thunk = self.builder.thunk(source);
-                let result = self.builder.alloc_term(App(thunk, vec![result]), source);
-                classifier = Classifier::Telescope { result, value_flavor };
-            }
-        }
-
-        let bindee = match classifier {
-            | Classifier::Attached(ty) | Classifier::Telescope { result: ty, .. } => {
-                self.builder.alloc_term(Ann { tm: body, ty }, source)
-            }
+        let header_flavor = match flavor {
+            | t::BindingFlavor::Recursive => Some(BindingHeaderFlavor::Recursive),
+            | t::BindingFlavor::Computation => Some(BindingHeaderFlavor::Computation),
+            | t::BindingFlavor::Plain | t::BindingFlavor::Value => None,
+        };
+        let bindee = if let Some(flavor) = header_flavor {
+            let header = BindingHeader { flavor, body, classifier };
+            let tm = self.builder.alloc_term(Thunk(body), source);
+            let thunk = self.builder.thunk(source);
+            let ty = self.builder.alloc_term(App(thunk, vec![classifier]), source);
+            let bindee = self.builder.alloc_term(Ann { tm, ty }, source);
+            self.builder.binding_headers.insert_new(bindee, header);
+            bindee
+        } else {
+            self.builder.alloc_term(Ann { tm: body, ty: classifier }, source)
         };
         Ok(LoweredBinding { binder, bindee })
     }
@@ -183,7 +179,7 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
     fn lower_binding_classifier(
         &mut self, flavor: t::BindingFlavor, items: &[TextualCoPatItem], has_dtor: bool,
         follows_parameters: bool, ty: Option<t::TermId>, source: t::EntityId,
-    ) -> FoldResult<Classifier> {
+    ) -> FoldResult<TermId> {
         if has_dtor {
             if let Some(ty) = ty {
                 let _ = self.lower_term(ty)?;
@@ -203,11 +199,7 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
                 self.scope.rollback(mark);
                 cls = self.builder.alloc_term(Pi(pats, cls), source);
             }
-            return Ok(if follows_parameters {
-                Classifier::Telescope { result: cls, value_flavor: false }
-            } else {
-                Classifier::Attached(cls)
-            });
+            return Ok(cls);
         }
 
         let leading_pats = items
@@ -239,11 +231,7 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
                 self.builder.alloc_term(Pi(pats, cls), source)
             };
         }
-        Ok(if follows_parameters {
-            Classifier::Telescope { result: cls, value_flavor: flavor == t::BindingFlavor::Value }
-        } else {
-            Classifier::Attached(cls)
-        })
+        Ok(cls)
     }
 
     fn lower_classifier_pats(&mut self, pats: &[t::PatId]) -> FoldResult<Vec<PatId>> {

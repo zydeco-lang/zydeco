@@ -1499,6 +1499,55 @@ end
     }
 
     #[test]
+    fn cbv_header_edits_invalidate_the_binding_but_whitespace_reuses_it() {
+        use su::BindingHeaderFlavor::{Computation, Recursive};
+        use zydeco_statics::TyckDiagnosticCode::{Expressivity, TypeMismatch};
+
+        let fixture = Fixture::new();
+        let source = "@[cbv] (let V = @(intrinsic(vtype)) that
+            let I : V = @(intrinsic(int)) that let U : V = @(intrinsic(unit)) that
+            let ! f : pi (_ : I) (_ : I) . I = fix g => fn x (y : I) => y that f 3 7)";
+        let root = fixture.write("root.zy", source);
+        let mut session = CompilerSession::default();
+        let first = session.analyze(&root).unwrap();
+        assert_eq!(run_dynamics_int(&session, &first), 7);
+        let header = |analysis: &super::ProgramAnalysis| {
+            let scoped = analysis.scoped();
+            assert_eq!(scoped.binding_headers.len(), 1);
+            let (&id, &header) = scoped.binding_headers.iter().next().unwrap();
+            assert!(matches!(scoped.terms[&id], su::Term::Ann(_)));
+            assert!(matches!(scoped.terms[&header.body], su::Term::Fix(_)));
+            assert!(matches!(scoped.terms[&header.classifier], su::Term::Pi(_)));
+            (id, header)
+        };
+        let original = header(&first);
+        assert_eq!(original.1.flavor, Computation);
+        session.query_counters().reset();
+        session.set_overlay(&root, source.replace("let !", "let  !")).unwrap();
+        let spaced = session.analyze(&root).unwrap();
+        assert_eq!(header(&spaced), original);
+        let counts = session.query_counters().snapshot();
+        assert_eq!((counts.parse, counts.resolve, counts.check_unit), (1, 0, 0));
+
+        for (edit, flavor, code) in [
+            (source.replace("let !", "let fix"), Recursive, Expressivity),
+            (source.replace("(_ : I) . I", "(_ : U) . I"), Computation, TypeMismatch),
+        ] {
+            session.query_counters().reset();
+            session.set_overlay(&root, edit).unwrap();
+            let broken = session.analyze(&root).unwrap();
+            let counts = session.query_counters().snapshot();
+            assert_eq!((counts.resolve, counts.check_unit), (1, 1));
+            assert_eq!(header(&broken).1.flavor, flavor);
+            assert!(broken.outcome().diagnostics().unwrap().iter().any(|d| d.code == code));
+
+            session.clear_overlay(&root).unwrap();
+            let restored = session.analyze(&root).unwrap();
+            assert_eq!(run_dynamics_int(&session, &restored), 7);
+        }
+    }
+
+    #[test]
     fn thunk_body_edit_cuts_off_downstream_recheck_and_updates_runtime_behavior() {
         let fixture = Fixture::new();
         let provider = fixture.write(

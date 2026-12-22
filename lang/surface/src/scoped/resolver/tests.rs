@@ -302,6 +302,79 @@ fn intrinsic_inspection_requires_an_authored_hole_and_skips_rejected_payloads() 
 }
 
 #[test]
+fn binding_headers_preserve_both_scopes_through_lifting() {
+    for placement in ["in", "that"] {
+        let source = format!("@[cbv] (let fix f (X : _) (x : X) : X = f X x {placement} f)");
+        let program = Fixture::parse(&source).observe().program.unwrap();
+        let arena = &program.arena;
+        let block = arena.blocks.iter().next().unwrap().1;
+        let Term::Let(binding) = &arena.terms[&block.body.elaborated] else { panic!() };
+        let Let { binder, bindee, tail } = **binding;
+        assert_eq!(arena.binding_headers.len(), 1);
+        let header = arena.binding_headers[&bindee];
+        assert_eq!(header.flavor, BindingHeaderFlavor::Recursive);
+        let Term::Ann(Ann { tm, ty }) = arena.terms[&bindee] else { panic!() };
+        assert!(matches!(arena.terms[&tm], Term::Thunk(Thunk(id)) if id == header.body));
+        let Term::App(App(_, args)) = &arena.terms[&ty] else { panic!() };
+        assert_eq!(args, &[header.classifier]);
+        let Term::Fix(Fix(recursive, function)) = arena.terms[&header.body] else { panic!() };
+        let Term::Abs(Abs(params, body)) = &arena.terms[&function] else { panic!() };
+        let Term::Pi(Pi(domains, result)) = &arena.terms[&header.classifier] else { panic!() };
+        let variable = |id| {
+            let Pattern::Var(def) = arena.pats[&id] else { panic!() };
+            def
+        };
+        assert_ne!(variable(binder), variable(recursive));
+        let Term::App(App(call, _)) = &arena.terms[body] else { panic!() };
+        assert!(matches!(arena.terms[call], Term::Var(def) if def == variable(recursive)));
+        let continuation = if placement == "that" {
+            let node = block.context.nodes.iter().next().unwrap().1;
+            let BindingForm::Definition(ref lifted) = node.bindings()[0].inner else { panic!() };
+            assert_eq!((lifted.binder, lifted.bindee), (binder, bindee));
+            let Term::Residual(Residual(inner)) = arena.terms[&tail] else { panic!() };
+            inner
+        } else {
+            assert_eq!(block.context.nodes.len(), 0);
+            tail
+        };
+        assert!(matches!(arena.terms[&continuation], Term::Var(def) if def == variable(binder)));
+        assert_eq!((params.len(), domains.len()), (2, 2));
+        for (&p, &q) in params.iter().zip(domains) {
+            assert_ne!(p, q);
+            let origin = arena.origins.source(&p.into()).unwrap();
+            assert_eq!(arena.origins.source(&q.into()), Some(origin));
+            assert!(!arena.allows_partial_binding(p) && !arena.allows_partial_binding(q));
+        }
+        let telescope = |patterns: &[PatId]| {
+            let Pattern::Ann(Ann { tm, .. }) = arena.pats[&patterns[0]] else { panic!() };
+            let Pattern::Ann(Ann { ty, .. }) = arena.pats[&patterns[1]] else { panic!() };
+            let def = variable(tm);
+            assert!(matches!(arena.terms[&ty], Term::Var(id) if id == def));
+            def
+        };
+        let declared = telescope(domains);
+        assert_ne!(telescope(params), declared);
+        assert!(matches!(arena.terms[result], Term::Var(id) if id == declared));
+    }
+}
+
+#[test]
+fn only_generated_binding_thunks_have_headers() {
+    let source = "let plain = { fix g => fn x => x } in
+        let ! f : _ -> _ = fix g => fn x => x in f";
+    let program = Fixture::parse(source).observe().program.unwrap();
+    let arena = &program.arena;
+    assert_eq!(arena.binding_headers.len(), 1);
+    let Term::Let(plain) = &arena.terms[&program.root] else { panic!() };
+    assert!(arena.binding_headers.get(&plain.bindee).is_none());
+    let Term::Let(explicit) = &arena.terms[&plain.tail] else { panic!() };
+    let header = arena.binding_headers[&explicit.bindee];
+    assert_eq!(header.flavor, BindingHeaderFlavor::Computation);
+    assert!(matches!(arena.terms[&header.body], Term::Fix(_)));
+    assert!(matches!(arena.terms[&header.classifier], Term::Pi(_)));
+}
+
+#[test]
 fn partial_stops_at_cbv_before_marking_any_header() {
     for payload in [
         "@[cbv] (let x = 0 in x)",

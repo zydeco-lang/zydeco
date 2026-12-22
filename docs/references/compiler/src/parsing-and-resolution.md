@@ -205,6 +205,24 @@ Match arms receive independent environments. Monadic blocks resolve their basis 
 An exhaustive constructor classification delegates ordinary reconstruction to the shared structural folder;
 constructors with binding, boundary, or scheduling effects have explicit semantic handlers.
 
+The [CBV recursion rule](../../language/src/translations/call-by-value-and-call-by-name.md#data-codata-and-recursion)
+needs to distinguish a binding header from an authored thunk even after lifting.
+For each `let fix` or `let !`,
+[binding lowering](../../../../lang/surface/src/scoped/resolver/bindings.rs) records the written flavor
+and the scoped body and classifier immediately before inserting `Thunk` and `Thk`.
+[`ScopedArena::binding_headers`](../../../../lang/surface/src/scoped/arena.rs) keys these entries
+by the final annotated right-hand side, which both local `in` and lifted `that` bindings retain.
+Unit assembly preserves the key and both handles in their original key space.
+The expanded tree still owns all traversal and dependency edges.
+
+For `let fix f (x : A) : B = M in N`, the body points to `Fix(g, Abs([p], M))` and the classifier to `Pi([q], B)`.
+The recursive `g` and the outer `f` have distinct `DefId`s.
+The patterns `p` and `q` share a textual origin and have separate scoped identities and environments.
+After handling sealed definitions,
+the [CBV checker](../../../../lang/statics/src/check/term/cbv/terms.rs) forms the signature under `q`,
+binds `g` at that signature, checks `p` and `M` against it, and binds `f` in `N`.
+Resolution preserves the written parameter groups and leaves their type and totality checks to the checker.
+
 The generated default projection group installs a separate, lowest-priority `PreludeScope`.
 Ordinary lexical and block-wide definitions win before fallback lookup.
 A retained `none` annotation disables fallback in its payload; mobile candidates retain that policy when moved.
