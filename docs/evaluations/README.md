@@ -15,8 +15,7 @@ The [references](../references/README.md) describe current behavior.
 | 2026-12-16 | [Native performance](2026-12-16-native-performance/README.md) | Nursery GC, continuations, SPS passes and scalar emission |
 | 2026-12-18–19 | [SPS compiler audit and follow-ups](2026-12-18-sps-compiler-audit/README.md) | Branch sharing, returns, stack reuse, applications and text costs across 13 [archived studies](2026-12-18-sps-compiler-audit/README.md#original-studies) |
 | 2026-12-19 | [Overlapping native suspensions](2026-12-19-native-overlap/README.md) | Source reachability, capture traffic, GC roots and SPS capacity |
-| 2026-12-21 | [Recursive CBV bindings](2026-12-21-cbv-recursion/README.md) | Checking time and type nodes before and after signature reuse |
-| 2026-12-21 | [Recursive CBV programs](2026-12-21-cbv-programs/README.md) | Complete programs with imports, isolated blocks and scaled polymorphic recursion |
+| 2026-12-21 | [Recursive CBV bindings and programs](2026-12-21-cbv-recursion/README.md) | Signature reuse in generated bindings, isolated blocks and complete programs |
 
 The October 2026 cleanup and size studies remain in Git history.
 See [C1](../references/compiler/src/architecture.md) for the resulting architecture.
