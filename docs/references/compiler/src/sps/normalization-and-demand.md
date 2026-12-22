@@ -220,8 +220,27 @@ on tail-recursive procedures into local second-class `LetProc` join points befor
 In `SpsFragment::Full` every call receives `•`, so there is no trailing continuation on the call to contify.
 On `Duplicating` and `BranchJoin` programs, it clones an eligible recursive `LetProc` called
 with a trailing `Kont` (either at a single external call site or at up to four call sites
-for small value-closed leaf loops) into a local `LetProc` whose ambient `Ret` leaves jump directly to a hoisted `join`
-(or, when `Kont` immediately matches constructors returned by every recursive exit, Case-of-Join `join_arm` procedures).
+for small value-closed leaf loops) into a local `LetProc` whose ambient `Ret` leaves jump directly
+to a hoisted `join` (or, when `Kont` immediately matches constructors returned by every recursive exit,
+Case-of-Join `join_arm` procedures).
+
+Before removing the caller’s `Kont`, the pass must prove that it can redirect every returning path
+at a direct `Ret` to the ambient stack `•`.
+A nested `Kont` saves that stack and can still resume the caller.
+In the [nested return regression](../../../../../lib/tests/core/nested-return.zy) without arguments,
+the loop resumes after a helper call and returns `1`.
+Its [caller must then return `2`](../../../../../lang/tests/tests/suite/sps_fragments.rs).
+Skipping the caller exposes `1` as the final result.
+
+`TailRecBody::analyze` follows tail calls to the loop and its checked local helpers only
+when the call prefix leaves `•` as the remaining stack.
+It requires at least one direct return.
+Within the candidate body, the calls it follows must account for all reachable calls to those procedures.
+An extra call inside a closure or continuation prevents the rewrite.
+The pass also rejects a candidate if another reachable procedure binding shares its `DefId`,
+since the two bodies can have different exits.
+The pass rechecks the fresh copy and uses its recorded returns for both ordinary joins and Case-of-Join.
+
 Eligible procedures match a unified call prefix—either `1..=16` leading `LetArg`s (`Plain`) or a `CoCase` over `•`
 whose arms each peel `0..=16` `LetArg`s (`CoCase`)—and may contain nested helper `LetProc`s that forward `•`.
 For procedures with several external calls, the pass limits the body to `MAX_CLONE_COMPU_NODES = 24` computation nodes

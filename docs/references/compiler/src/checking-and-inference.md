@@ -63,6 +63,25 @@ Each match arm starts in the outer scope and closes its witnesses at the arm bod
 The [static tests](../../../../lang/statics/tests/cbv.rs) check source representatives,
 independent signature and body copies, and the association between package witnesses and their payloads.
 
+### Recursive Function Signatures
+
+For a CBV `let fix` or a `let !` binding of a fixed function,
+the checker uses the [binding header saved by resolution](parsing-and-resolution.md#name-resolution)
+after handling sealed definitions.
+The header identifies the function classifier and body even when lifting has moved the binding.
+The generated thunk alone cannot establish that the binding qualifies for this rule.
+
+[`cbv_fixed_function`](../../../../lang/statics/src/check/term/cbv/terms.rs) checks the classifier once
+to obtain a signature `Thk C`.
+The recursive name receives that signature while the abstraction is checked against `C`.
+The checker annotates `Fix` with `C` and its enclosing thunk with the original `Thk C`.
+The outer binding uses the same signature `TypeId` as the recursive name, although the two names have distinct `DefId`s.
+
+The signature and body still have separate parameter patterns.
+Each copy records annotation facts at its own scoped sites and opens fresh witnesses for quantified parameters.
+The [CBV regressions](../../../../lang/statics/tests/cbv.rs) check signature identity for both `in` and `that`
+and reject a change to a body parameter that conflicts with the unchanged signature.
+
 ## Inference and Reuse
 
 The [source inference rules](../../language/src/classification-and-inference.md) determine

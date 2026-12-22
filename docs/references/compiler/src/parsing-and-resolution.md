@@ -218,10 +218,9 @@ The expanded tree still owns all traversal and dependency edges.
 For `let fix f (x : A) : B = M in N`, the body points to `Fix(g, Abs([p], M))` and the classifier to `Pi([q], B)`.
 The recursive `g` and the outer `f` have distinct `DefId`s.
 The patterns `p` and `q` share a textual origin and have separate scoped identities and environments.
-After handling sealed definitions,
-the [CBV checker](../../../../lang/statics/src/check/term/cbv/terms.rs) forms the signature under `q`,
-binds `g` at that signature, checks `p` and `M` against it, and binds `f` in `N`.
-Resolution preserves the written parameter groups and leaves their type and totality checks to the checker.
+Resolution preserves the written parameter groups.
+The [CBV checker](checking-and-inference.md#recursive-function-signatures) checks their types and totality
+and shares the resulting function signature between `g` and `f`.
 
 The generated default projection group installs a separate, lowest-priority `PreludeScope`.
 Ordinary lexical and block-wide definitions win before fallback lookup.
