@@ -68,6 +68,20 @@ That single split lets a compact, mechanically verified six-pass pipeline accomp
 3. Compile strict (`@[cbv]`), non-strict (`@[cbn]`), effect-reinterpreted (`@[monadic]`),
    native, and structured WebAssembly targets through one shared IR that optimizes across paradigm boundaries.
 
+#### Two-Tier Stack-Passing Architecture and Syntactic Compiler Decisions
+
+Milestone M3's split between compile-time abstraction elimination (`0 B`, `1.34×–28.62×` user CPU)
+and run-time software-stack overhead (`fib(34)`, `stage_dispatch_k`, `tree_sum_i64(20)`) sharpens the thesis
+into a two-tier IR aligned with the neighboring *Stack-Passing Style* paper: **`SPS` is the algebraic control IR**,
+and **`SPSLow` (`zir`) is the structured managed assembly IR** (a C--/STAL analogue for CBPV).
+Together they express four orthogonal compiler decisions directly in syntax—stack sharing (`full`,
+`br`, `dup`), code escape and scope (`let • = S`, `LabelKind::Local`/`Closed`, existential packages),
+physical representation kind (`SlotKind` / `ValueRep`), and physical calling/return convention (`LocalJump`,
+`TailSps`, `PinnedTail`, `DirectCallRet`, `ExternC`/`HostControl`)—so each choice is local, composable,
+and mechanically verified rather than scattered across backend-private side tables.
+See [SPSLow as a structured managed assembly IR](../proposals/spslow-assembly-ir.md) for the canonical design,
+Bounded Stack Discipline rules, and paired rejection invariants.
+
 ## 2. Current Empirical Baseline in Zydeco
 
 Before proposing new passes or benchmarks, this section records the reproducible measurements already established
@@ -478,6 +492,17 @@ To keep conclusions honest, separate two independent variables in every report:
     `72/72` native, `14/14` `Boxed` vs `Local`).
   - [ ] Extend differential fuzzing to `zydeco-cbv-anf`,
     and connect [reachability regions](../proposals/reachability-regions.typ) to `SPSLow` verification.
+- **M6–M9 — `SPSLow` structured managed assembly IR, calling conventions, and paper synthesis**:
+  *Proposed in [spslow-assembly-ir.md](../proposals/spslow-assembly-ir.md#staged-implementation-milestones-and-paper-integration-m6m9).*
+  - [ ] **M6:** Promote `SlotKind`, `ValueRep`, and `EntryAbi` into verified `zydeco-stackir::low` contracts
+    with explicit scalar coercions, root-purity checks, and `zir` printing.
+  - [ ] **M7:** Add `PinnedTail` unboxed continuation returns (`RawScalar`, `Tuple`,
+    `SplitCtor`) to eliminate the `50.3 MB` return-boxing residual in `tree_sum_i64(20)`.
+  - [ ] **M8:** Implement `DirectCallRet` Bounded Stack Discipline inference, `SpsLowValidator` checking,
+    and Cranelift/Wasm direct call/return emission with `GcWord`-only shadow-stack roots (`fib(34)`).
+  - [ ] **M9:** Add an executable `SPSLow` abstract-machine oracle to `m5_differential_cbpv.rs`,
+    evaluate `stage_dispatch_k` dynamic-arm dispatch options, and fold the four-axis decision framework plus M3
+    and M6–M8 evidence into the *Stack-Passing Style* paper.
 
 ## 6. Session Log
 
@@ -489,3 +514,4 @@ To keep conclusions honest, separate two independent variables in every report:
 | 2026-12-23 | M5 (`387c0dda`): added `ClosedLabelAbi` (`RawScalar`, `Word`, `FlattenedTuple`) in `zydeco-cranelift` | [`plan.rs`](../../lang/cranelift/src/plan.rs) |
 | 2026-12-23 | M1 (`6fed8612`): added `zydeco-cbv-anf` (Pipeline A: direct CBV → ANF + join points → Cranelift) | [`lib.rs`](../../lang/cbv-anf/src/lib.rs) |
 | 2026-12-23 | M3 (`ab94b4bd`): ran 73-row `--release` head-to-head evaluation (2 warmups + 11 samples, stdout-verified) across 6 families. Pipeline A wins `fib(34)` (`46.7 vs 56.9 ms`) and `stage_dispatch_k` wall time (`8.1 vs 13.9 ms` at `k = 5`, `30 MB` zero-copy GC); Pipeline B achieves `0 B` on `if_fn_app_capture` (`48 MB → 0 B`), `wide_dispatch_5` (`36 MB → 0 B`), `stage_dispatch_k` (`O(k)` IR `321` vs `dup` `1,809`), `pull_iter` (`344 MB → 0 B`, `13.23×` user), `state_exn` (`722 MB → 0 B`, `11.43×` user), `cbn_thunk_elim` (`144 MB → 0 B`, `14.55×` user), and `cbn_stream_fusion` (`304 MB → 0 B`, `28.62×` user); M5 cuts `tree_sum_i64` `109.1 → 50.3 MB` | [`2026-12-23-cbv-anf-vs-cbpv-sps`](../evaluations/2026-12-23-cbv-anf-vs-cbpv-sps/README.md) |
+| 2026-12-24 | Skimmed neighboring *Stack-Passing Style* paper (`introduction.tex`, `cc.tex`, `conclusion.tex`, `compilation-problems.md`) and wrote the canonical `SPSLow` structured managed assembly IR proposal framing representation kinds (`SlotKind`/`ValueRep`) and calling conventions (`LocalJump`, `TailSps`, `PinnedTail`, `DirectCallRet`, `ExternC`/`HostControl`) as explicit compiler decisions (Milestones M6–M9) | [`spslow-assembly-ir.md`](../proposals/spslow-assembly-ir.md) |
