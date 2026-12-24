@@ -16,6 +16,7 @@ The [references](../references/README.md) describe current behavior.
 | 2026-12-18–19 | [SPS compiler audit and follow-ups](2026-12-18-sps-compiler-audit/README.md) | Branch sharing, returns, stack reuse, applications and text costs across 13 [archived studies](2026-12-18-sps-compiler-audit/README.md#original-studies) |
 | 2026-12-19 | [Overlapping native suspensions](2026-12-19-native-overlap/README.md) | Source reachability, capture traffic, GC roots and SPS capacity |
 | 2026-12-21 | [Recursive CBV bindings and programs](2026-12-21-cbv-recursion/README.md) | Signature reuse in generated bindings, isolated blocks and complete programs |
+| 2026-12-23 | [Direct CBV-ANF vs CBPV-SPS](2026-12-23-cbv-anf-vs-cbpv-sps/README.md) | Head-to-head `--release` evaluation across all six mission workload families, M2 Force-of-Join/uncurrying, M4 `@[cbn]`, and M5 `Closed`-label ABI |
 
 The October 2026 cleanup and size studies remain in Git history.
 See [C1](../references/compiler/src/architecture.md) for the resulting architecture.

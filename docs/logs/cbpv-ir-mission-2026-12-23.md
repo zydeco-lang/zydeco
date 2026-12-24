@@ -38,10 +38,10 @@ ICFP 2024)—along with the evidence Zydeco currently has and what remains missi
 
 | Perspective | Core claim | Strongest prior-art counter-argument | Current Zydeco evidence | Needed to prove or push further |
 | --- | --- | --- | --- | --- |
-| Raw performance | CBPV/SPS produces faster, lower-allocation native code on abstraction-heavy programs | On first-order code, ANF+SSA matches CBPV; backend codegen (LLVM vs Cranelift) dominates tight arithmetic | `state-exn` `@[monadic]` matches `direct` and `rustc` (`192 B`); `codata-pipeline` dropped `4.05 GB → 192 B`; `typed-array-view` dropped `516 MB → 1.9 KB` | Close the CBV branch-closure gap via Force-of-Join; add interprocedural raw scalar calls and reuse credits; run head-to-head ANF vs SPS benchmarks |
-| Optimization simplicity | Polarity and linear stacks make core optimizations local, composable, and directly closed under substitution | GHC Core with join points achieves local control sharing without introducing a separate `Stack` sort or SPS lowering phase | Six-pass default plan (`normalize,localize,specialize,contify,normalize,localize`) yields fusion, monad collapse, and sharing control via one `SpsFragment` knob | Unify positive and negative elimination-of-join rules; derive static code-growth and dynamic transfer bounds across nested splits |
-| Correctness and verification | Equational laws orient into passes, and `SPS_l` packages plus linear stack invariants enable mechanical inter-pass checking | Typed ANF/CPS compilers also verify IRs; `nested-return.zy` proved `Ret A` alone does not guarantee exit to the caller's frame | `FragmentValidator`, [word entry contracts](../references/compiler/src/closure-conversion/word-contracts-and-protocols.md#word-entry-contracts), [partial source protocols](../references/compiler/src/closure-conversion/word-contracts-and-protocols.md#partial-source-protocols), and release-checked `CallLayout` | Differential fuzzing across interpreter, ANF, and SPS; connect [reachability regions](../proposals/reachability-regions.typ) and representation kinds to `SPSLow` |
-| Multi-paradigm and CBN flexibility | One IR compiles strict (`@[cbv]`), non-strict (`@[cbn]`), codata, and effect-reinterpreted (`@[monadic]`) code and optimizes across boundaries | Strict languages rarely need CBN, and Haskell handles strictness via unlifted types plus demand analysis | `@[cbv]` inside `@[monadic]` compiles to zero-overhead loops; `@[cbn]` is reserved in the frontend and refused until implemented | Implement `@[cbn]` elaboration into `CoreProgram`; demonstrate cross-boundary thunk elimination and producer/consumer fusion with `@[cbv]` |
+| Raw performance | CBPV/SPS produces faster, lower-allocation native code on abstraction-heavy programs | On first-order code, ANF+SSA matches CBPV; backend codegen (LLVM vs Cranelift) dominates tight arithmetic | `state-exn` `@[monadic]` matches `direct` and `rustc` (`192 B`); M2 closed the 24 B branch-closure gap to `0 B` (`2026-12-23` study: `if_fn_app_capture` `48 MB → 0 B`, `wide_dispatch_5` `36 MB → 0 B`); M5 cut `tree_sum_i64` alloc `109.1 MB → 50.3 MB` | Extend `Closed`-label unboxing to `Ret` values; reduce dynamic-arm dispatch cost in `stage_dispatch_k`; add reuse credits for `persistent-map-churn` |
+| Optimization simplicity | Polarity and linear stacks make core optimizations local, composable, and directly closed under substitution | GHC Core with join points achieves local control sharing without introducing a separate `Stack` sort or SPS lowering phase | Six-pass default plan plus M2 Force-of-Join, Projection-of-Join, CoCase-of-Join, and `uncurry.rs` give `O(k)` IR/object scaling (`321` vs `1,809` nodes at `k = 5`) with `0 B` allocation | Collapse multi-layer curried chains in `try_uncurry_let`; handle intervening effects in `find_saturated_calls` |
+| Correctness and verification | Equational laws orient into passes, and `SPS_l` packages plus linear stack invariants enable mechanical inter-pass checking | Typed ANF/CPS compilers also verify IRs; `nested-return.zy` proved `Ret A` alone does not guarantee exit to the caller's frame | `FragmentValidator`, [word entry contracts](../references/compiler/src/closure-conversion/word-contracts-and-protocols.md#word-entry-contracts), [partial source protocols](../references/compiler/src/closure-conversion/word-contracts-and-protocols.md#partial-source-protocols), release-checked `CallLayout`, and 73-row stdout-verified M3 comparison | Differential fuzzing across interpreter, ANF, and SPS; connect [reachability regions](../proposals/reachability-regions.typ) and representation kinds to `SPSLow` |
+| Multi-paradigm and CBN flexibility | One IR compiles strict (`@[cbv]`), non-strict (`@[cbn]`), codata, and effect-reinterpreted (`@[monadic]`) code and optimizes across boundaries | Strict languages rarely need CBN, and Haskell handles strictness via unlifted types plus demand analysis | `@[cbn]` is implemented (`b298437a`); M3 measured `cbn_thunk_elim` (`144 MB → 0 B`, `14.55×` user CPU) and `cbn_stream_fusion` (`304 MB → 0 B`, `28.62×` user CPU) | Lift the 3 `specialize.rs` preconditions (`is_simple_discardable`, non-empty args, direct `SReturn`) for pure recursive `@[cbn]` streams |
 | Unified structural-polarity synthesis | Combining polarity (`Value` vs `Computation`), linear evaluation stacks (`Stack`), and typed ABI/control protocols delivers all four benefits in one IR | A combined claim risks seeming unfocused unless controlled experiments isolate what polarity and explicit stacks uniquely contribute | Shared `SpsLowProgram`, `CallLayout`, and `ScalarPlans` already feed both Cranelift (`aarch64`/`x86_64`) and structured WebAssembly | Controlled CBV-ANF vs CBPV-SPS study isolating compile-time IR wins, runtime stack effects, and cross-paradigm fusion |
 
 ### Recommended Overarching Thesis
@@ -432,36 +432,56 @@ To keep conclusions honest, separate two independent variables in every report:
 
 ## 5. Mission Roadmap and Status Checklist
 
-- **M1 — Shared typed CBV boundary and Pipeline A (ANF + join points → Cranelift)**: *Not started.*
-  - [ ] Decouple typed CBV checking and telescope grouping from CBPV term emission for the closed monomorphic subset.
-  - [ ] Build ANF + multi-argument join-point lowering, competitive CBV optimizations, closure conversion,
+- **M1 — Shared typed CBV boundary and Pipeline A (ANF + join points → Cranelift)**: *Completed (`6fed8612`).*
+  - [x] Decouple typed CBV checking and telescope grouping from CBPV term emission
+    for the closed monomorphic subset (`zydeco-cbv-anf`).
+  - [x] Build ANF + multi-argument join-point lowering, competitive CBV optimizations, closure conversion,
     and Cranelift emission sharing `RawScalarPlan` and `zydeco-runtime`.
-  - [ ] Validate Pipeline A differentially against `zydeco-dynamics` and `SPS` (`none` and `default`).
-- **M2 — Push SPS higher-order CBV optimizations**: *Not started (gap pinpointed in `branch_joins.rs`).*
-  - [ ] Implement Force-of-Join (and `Projection-of-Join` / `CoCase-of-Join` generalizations)
-    in [`branch_joins.rs`](../../lang/stackir/src/high/localize/branch_joins.rs), closing the 24-byte closure gap
-    from the [December 18 audit](../evaluations/2026-12-18-sps-compiler-audit/README.md#what-crosses-a-branch).
-  - [ ] Prototype polarity-directed arity raising for pure curried functions while preserving effect order
+  - [x] Validate Pipeline A differentially against `zydeco-dynamics` and `SPS` (`none` and `default`).
+- **M2 — Push SPS higher-order CBV optimizations**: *Core passes completed (`dd66e3be`); multi-layer uncurrying open.*
+  - [x] Implement Force-of-Join, `Projection-of-Join`, and `CoCase-of-Join` in
+    [`branch_joins.rs`](../../lang/stackir/src/high/localize/branch_joins.rs), closing the 24-byte closure gap from the
+    [December 18 audit](../evaluations/2026-12-18-sps-compiler-audit/README.md#what-crosses-a-branch) to `0 B` in the
+    [December 23 evaluation](../evaluations/2026-12-23-cbv-anf-vs-cbpv-sps/README.md#2-higher-order-branches-and-k-stage-dispatch).
+  - [x] Prototype polarity-directed arity raising ([`uncurry.rs`](../../lang/stackir/src/high/localize/uncurry.rs))
+    for pure curried functions while preserving effect order
     in [`multi-argument-effects.zy`](../../lib/tests/cbv/multi-argument-effects.zy).
-  - [ ] Derive and verify static code-size and dynamic transfer bounds for `k` nested splits across ANF+JP,
-    `br` SPS, and `dup` SPS.
-- **M3 — Controlled head-to-head evaluation (Pipeline A vs Pipeline B)**: *Not started.*
-  - [ ] Implement the six workload families, separating post-optimization IR metrics,
-    allocation and GC root telemetry, code size, and wall/CPU time.
-  - [ ] Publish reproducible results and artifacts under `docs/evaluations/`.
-- **M4 — Multi-paradigm proof (`@[cbn]` + cross-boundary optimization)**: *Not started (`@[cbn]` reserved).*
-  - [ ] Implement `@[cbn]` elaboration into `CoreProgram` with paired accepted and rejected fixtures.
-  - [ ] Verify cross-boundary `{ ret v }` thunk elimination and CBN-stream/CBV-consumer fusion through SPS.
-- **M5 — Interprocedural representation and verification tightening**: *Open proposals.*
-  - [ ] Prototype cross-block raw scalar/unboxed call contracts
-    and reuse credits per [escape and unboxing](../proposals/escape-unboxing.md)
-    and [procedure environment sharing](../proposals/procedure-environments.md) to drive down `persistent-map-churn`
-    and `avl-map` allocations.
+  - [x] Empirically verify static IR/object scaling for `k = 1..5` nested splits across `anf-default` (`22 + 18k`,
+    `6 MB × k`), `cbpv-br-default` (`106 + 43k`, `0 B`), and `cbpv-dup-default` (`49 + 55 × 2^k`, `0 B`).
+  - [ ] Follow-up: collapse multi-layer curried chains in `try_uncurry_let` and handle intervening pure bindings
+    in `find_saturated_calls` (`curried_multi_use` still allocates `43.2 MB`, `curried_rec` `24.0 MB`).
+- **M3 — Controlled head-to-head evaluation (Pipeline A vs Pipeline B)**: *Completed.*
+  - [x] Implement the six workload families
+    in [`compare_pipelines.rs`](../../lang/cbv-anf/examples/compare_pipelines.rs),
+    separating post-optimization IR metrics, allocation and GC root telemetry, code size, and wall/CPU time.
+  - [x] Publish reproducible results and artifacts
+    under [`docs/evaluations/2026-12-23-cbv-anf-vs-cbpv-sps/`](../evaluations/2026-12-23-cbv-anf-vs-cbpv-sps/README.md).
+- **M4 — Multi-paradigm proof (`@[cbn]` + cross-boundary optimization)**:
+  *Implemented (`b298437a`); pure recursive specialization follow-up open.*
+  - [x] Implement `@[cbn]` elaboration into `CoreProgram` with paired accepted and rejected fixtures.
+  - [x] Verify cross-boundary `{ ret v }` thunk elimination (`144 MB → 0 B`)
+    and CBN-stream/CBV-consumer fusion (`304 MB → 0 B`) through SPS.
+  - [ ] Follow-up: lift the three `specialize.rs` preconditions (`is_simple_discardable`, non-empty wrapper args,
+    direct `SReturn` to ambient `•`) that currently prevent pure recursive 0-param/thunk-arg `@[cbn]` streams
+    from triggering Stage S2 without an unthunked core adapter.
+- **M5 — Interprocedural representation and verification tightening**:
+  *`Closed`-label ABI completed (`387c0dda`); returns, reuse, fuzzing, and region typing open.*
+  - [x] Implement `ClosedLabelAbi` (`RawScalar`, `Word`, `FlattenedTuple`) for reachable `LabelKind::Closed` labels
+    in [`plan.rs`](../../lang/cranelift/src/plan.rs) (cutting `tree_sum_i64(20)` allocations `109.1 MB → 50.3 MB`).
+  - [ ] Extend unboxing across `Ret` continuation returns (`tree_sum_i64` still boxes `24 B`
+    per call) and implement reuse credits per [escape and unboxing](../proposals/escape-unboxing.md)
+    and [procedure environment sharing](../proposals/procedure-environments.md) for `persistent-map-churn`
+    and `avl-map`.
   - [ ] Add differential property/fuzz testing across interpreter, ANF, and SPS backends,
-    and explore connecting [reachability regions](../proposals/reachability-regions.typ) to `SPSLow` verification.
+    and connect [reachability regions](../proposals/reachability-regions.typ) to `SPSLow` verification.
 
 ## 6. Session Log
 
 | Date | Milestone / note | Durable pointer |
 | --- | --- | --- |
-| 2026-12-23 | Created mission log; audited existing evaluations and source; pinpointed `try_plain_join` vs Force-of-Join as the cause of the 24-byte translated CBV branch closure gap; verified `state-exn` `monadic.zy` and `direct.zy` compile to identical `run_loop_local` IR | This document; [`branch_joins.rs`](../../lang/stackir/src/high/localize/branch_joins.rs) |
+| 2026-12-23 | Created mission log (`be86fd1a`); audited existing evaluations and source; pinpointed `try_plain_join` vs Force-of-Join as the cause of the 24-byte translated CBV branch closure gap; verified `state-exn` `monadic.zy` and `direct.zy` compile to identical `run_loop_local` IR | This document; [`branch_joins.rs`](../../lang/stackir/src/high/localize/branch_joins.rs) |
+| 2026-12-23 | M2 (`dd66e3be`): implemented Force-of-Join, `Projection-of-Join`, `CoCase-of-Join`, and polarity-directed arity raising (`uncurry.rs`) | [`branch_joins.rs`](../../lang/stackir/src/high/localize/branch_joins.rs); [`uncurry.rs`](../../lang/stackir/src/high/localize/uncurry.rs) |
+| 2026-12-23 | M4 (`b298437a`): implemented `@[cbn]` elaboration with `thunk-elim.zy` and `stream-fusion.zy`; documented 3 `specialize.rs` preconditions | [`thunk-elim.zy`](../../lib/tests/cbn/thunk-elim.zy); [`stream-fusion.zy`](../../lib/tests/cbn/stream-fusion.zy) |
+| 2026-12-23 | M5 (`387c0dda`): added `ClosedLabelAbi` (`RawScalar`, `Word`, `FlattenedTuple`) in `zydeco-cranelift` | [`plan.rs`](../../lang/cranelift/src/plan.rs) |
+| 2026-12-23 | M1 (`6fed8612`): added `zydeco-cbv-anf` (Pipeline A: direct CBV → ANF + join points → Cranelift) | [`lib.rs`](../../lang/cbv-anf/src/lib.rs) |
+| 2026-12-23 | M3: ran 73-row `--release` head-to-head evaluation (2 warmups + 11 samples, stdout-verified) across 6 families. Pipeline A wins `fib(34)` (`46.7 vs 56.9 ms`) and `stage_dispatch_k` wall time (`8.1 vs 13.9 ms` at `k = 5`, `30 MB` zero-copy GC); Pipeline B achieves `0 B` on `if_fn_app_capture` (`48 MB → 0 B`), `wide_dispatch_5` (`36 MB → 0 B`), `stage_dispatch_k` (`O(k)` IR `321` vs `dup` `1,809`), `pull_iter` (`344 MB → 0 B`, `13.23×` user), `state_exn` (`722 MB → 0 B`, `11.43×` user), `cbn_thunk_elim` (`144 MB → 0 B`, `14.55×` user), and `cbn_stream_fusion` (`304 MB → 0 B`, `28.62×` user); M5 cuts `tree_sum_i64` `109.1 → 50.3 MB` | [`2026-12-23-cbv-anf-vs-cbpv-sps`](../evaluations/2026-12-23-cbv-anf-vs-cbpv-sps/README.md) |
