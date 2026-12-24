@@ -1,0 +1,34 @@
+[package]
+name = "zydeco-cbv-anf"
+version = { workspace = true }
+rust-version = { workspace = true }
+edition = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+description = "Direct CBV -> ANF with multi-argument local join points -> Cranelift baseline compiler"
+
+[dependencies]
+zydeco-foundation = { workspace = true }
+zydeco-abi = { workspace = true }
+zydeco-machine = { workspace = true }
+zydeco-syntax = { workspace = true }
+zydeco-surface = { workspace = true }
+zydeco-statics = { workspace = true }
+zydeco-ir = { workspace = true }
+zydeco-dynamics = { workspace = true }
+zydeco-session = { workspace = true }
+zydeco-stackir = { workspace = true }
+zydeco-cranelift = { workspace = true }
+cranelift-codegen = { workspace = true }
+cranelift-frontend = { workspace = true }
+cranelift-module = { workspace = true }
+cranelift-object = { workspace = true }
+target-lexicon = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

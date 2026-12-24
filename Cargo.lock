@@ -2822,6 +2822,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "zydeco-cbv-anf"
+version = "0.3.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-module",
+ "cranelift-object",
+ "serde",
+ "serde_json",
+ "target-lexicon",
+ "tempfile",
+ "thiserror",
+ "zydeco-abi",
+ "zydeco-cranelift",
+ "zydeco-dynamics",
+ "zydeco-foundation",
+ "zydeco-ir",
+ "zydeco-machine",
+ "zydeco-session",
+ "zydeco-stackir",
+ "zydeco-statics",
+ "zydeco-surface",
+ "zydeco-syntax",
+]
+
+[[package]]
 name = "zydeco-cli"
 version = "0.3.0"
 dependencies = [
