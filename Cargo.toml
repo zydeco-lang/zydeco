@@ -55,7 +55,6 @@ zydeco-statics = { path = "lang/statics" }
 zydeco-ir = { path = "lang/ir" }
 zydeco-dynamics = { path = "lang/dynamics" }
 zydeco-cranelift = { path = "lang/cranelift" }
-zydeco-cbv-anf = { path = "lang/cbv-anf" }
 zydeco-wasm-sps = { path = "lang/wasm-sps" }
 zydeco-stackir = { path = "lang/stackir" }
 zydeco-session = { path = "lang/session" }

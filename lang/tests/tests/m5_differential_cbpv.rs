@@ -199,7 +199,7 @@ fn gen_curried_effects(rng: &mut SplitMix64, idx: usize) -> GeneratedCase {
     let z = rng.range(1, 20);
     let w = rng.range(1, 10);
     let op = rng.pick(&["add", "sub", "mul"]);
-    let body = if idx % 2 == 0 {
+    let body = if idx.is_multiple_of(2) {
         format!(
             r#"begin
   def ! emit (tag : Int) (num : Int) (cont : Thk (Int -> OS)) : OS =
@@ -358,7 +358,7 @@ fn gen_data_products(rng: &mut SplitMix64, idx: usize) -> GeneratedCase {
     let b = rng.range(-20, 40);
     let c = rng.range(1, 20);
     let d = rng.range(1, 20);
-    let body = if idx % 2 == 0 {
+    let body = if idx.is_multiple_of(2) {
         format!(
             r#"begin
   def Opt (A : VType) : VType =
@@ -506,7 +506,7 @@ end"#
 fn gen_div_zero_trap(rng: &mut SplitMix64, idx: usize) -> GeneratedCase {
     let a = rng.range(1, 50);
     let b = rng.range(1, 20);
-    let op = if idx % 2 == 0 { "div" } else { "mod" };
+    let op = if idx.is_multiple_of(2) { "div" } else { "mod" };
     let body = match idx % 3 {
         | 0 => {
             format!(
