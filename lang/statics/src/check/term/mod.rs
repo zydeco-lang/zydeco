@@ -22,6 +22,7 @@ mod abstraction;
 mod application;
 mod atomic;
 mod boundary;
+mod cbn;
 mod cbv;
 mod classifiers;
 mod computation;
@@ -276,6 +277,7 @@ impl TermChecker<'_> {
             }
             | Tm::MoBlock(term) => self.check_mo_block(tycker, *term, switch)?,
             | Tm::CbvBlock(term) => self.check_cbv_block(tycker, term, switch)?,
+            | Tm::CbnBlock(term) => self.check_cbn_block(tycker, term, switch)?,
             | Tm::Data(term) => self.check_data(tycker, term, switch)?,
             | Tm::CoData(term) => self.check_co_data(tycker, term, switch)?,
             | Tm::Ctor(term) => self.check_ctor(tycker, term, switch)?,

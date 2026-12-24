@@ -2,7 +2,7 @@
 
 use super::{FoldResult, ResolveFolder};
 use crate::metadata::{
-    BuiltinMeta, CbvMeta, CorePrelude, FfiMeta, IntrinsicMeta, MetadataKind, MonadicMeta,
+    BuiltinMeta, CbnMeta, CbvMeta, CorePrelude, FfiMeta, IntrinsicMeta, MetadataKind, MonadicMeta,
     PartialMeta, PreludeMeta, TypeOfMeta,
 };
 use crate::scoped::syntax::*;
@@ -19,6 +19,7 @@ enum MetaAction {
     TypeOf,
     Monadic,
     Cbv,
+    Cbn,
     Builtin(BuiltinRole),
     Ffi(ForeignTarget),
     Debug(Meta),
@@ -111,7 +112,12 @@ impl MetaRules<'_> {
                 })?;
                 Ok(MetaAction::Cbv)
             }
-            | Some(MetadataKind::Cbn) => Err(super::ResolveError::CbnNotImplemented(annotation)),
+            | Some(MetadataKind::Cbn) => {
+                CbnMeta::from_arguments(meta.arguments()).map_err(|source| {
+                    super::ResolveError::InvalidCbnMeta { term: annotation, source }
+                })?;
+                Ok(MetaAction::Cbn)
+            }
             | Some(MetadataKind::Debug) => Ok(MetaAction::Debug(meta)),
             | Some(MetadataKind::Import) => Ok(MetaAction::Import(meta)),
             | Some(MetadataKind::Literal) => Ok(MetaAction::Literal(meta)),
@@ -150,8 +156,10 @@ impl MetaRules<'_> {
             | t::Term::Paren(t::Paren(terms)) if terms.len() == 1 => {
                 return self.partial_binders(terms[0]);
             }
-            // A CBV block owns its headers, including bindings lifted from its payload.
-            | t::Term::Meta(t::MetaTerm(meta, _)) if self.textual.metas[meta].is(CbvMeta::name()) =>
+            // CBV and CBN blocks own their headers, including bindings lifted from their payloads.
+            | t::Term::Meta(t::MetaTerm(meta, _))
+                if self.textual.metas[meta].is(CbvMeta::name())
+                    || self.textual.metas[meta].is(CbnMeta::name()) =>
             {
                 return None;
             }
@@ -247,6 +255,10 @@ impl<O: super::ResolutionObserver> ResolveFolder<'_, O> {
             | MetaAction::Cbv => {
                 let block_body = self.resolve_block(id, payload)?;
                 Ok(self.builder.cbv(block_body, id.into()))
+            }
+            | MetaAction::Cbn => {
+                let block_body = self.resolve_block(id, payload)?;
+                Ok(self.builder.cbn(block_body, id.into()))
             }
             | MetaAction::Builtin(role) => {
                 let body = self.lower_term(payload)?;

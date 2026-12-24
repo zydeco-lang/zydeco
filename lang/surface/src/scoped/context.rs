@@ -244,6 +244,7 @@ impl ContextCollector {
             | Term::Residual(Residual(inner))
             | Term::Block(Block(inner))
             | Term::CbvBlock(CbvBlock { body: inner })
+            | Term::CbnBlock(CbnBlock { body: inner })
             | Term::Ctor(Ctor(_, inner))
             | Term::Dtor(Dtor(inner, _))
             | Term::Proj(Proj(inner, _)) => self.boundary_terms.contains(inner),
@@ -518,6 +519,11 @@ impl ContextCollector {
             }
             | Term::CbvBlock(inner) => {
                 let CbvBlock { body } = inner;
+                let co_body = self.coctxs_term_local[body].to_owned();
+                self.coctxs_term_local.insert_new(term, co_body);
+            }
+            | Term::CbnBlock(inner) => {
+                let CbnBlock { body } = inner;
                 let co_body = self.coctxs_term_local[body].to_owned();
                 self.coctxs_term_local.insert_new(term, co_body);
             }

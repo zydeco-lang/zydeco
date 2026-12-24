@@ -19,6 +19,8 @@ mod discovery;
 pub use discovery::*;
 mod cbv;
 pub use cbv::*;
+mod cbn;
+pub use cbn::*;
 
 /// A compiler-recognized metadata annotation.
 ///
@@ -90,9 +92,7 @@ impl MetadataKind {
                 "Translate a type, value, or computation using the lexical monadic basis."
             }
             | Self::Cbv => "Elaborate a call-by-value expression into the CBPV core.",
-            | Self::Cbn => {
-                "Reserved for elaborating a call-by-name expression into the CBPV core; refused until implemented."
-            }
+            | Self::Cbn => "Elaborate a call-by-name expression into the CBPV core.",
             | Self::Prelude => "Disable or replace the implicit core prelude.",
             | Self::TypeOf => "Extract an expression's type or kind without running it.",
             | Self::Partial => "Allow the annotated computation's own binding patterns to fail.",

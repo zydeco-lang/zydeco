@@ -7,7 +7,7 @@ use super::observers::ResolutionObserver;
 use super::resolver::{FoldResult, ResolveFolder};
 use super::scope::BindingSite;
 use super::syntax::*;
-use crate::metadata::{CbvMeta, PreludeMeta};
+use crate::metadata::{CbnMeta, CbvMeta, PreludeMeta};
 use crate::textual::syntax as t;
 use rustc_hash::FxHashMap;
 use zydeco_foundation::err::{CollectReported, Report, ReportedError};
@@ -118,7 +118,7 @@ impl<'a> TextualBlockCollector<'a> {
                 if node.is(CbvMeta::name())
                     || node.is("intrinsic")
                     || node.is("ffi")
-                    || node.is("cbn")
+                    || node.is(CbnMeta::name())
                     || node.is("import")
                     || node.is("literal")
                 {

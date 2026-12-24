@@ -115,6 +115,11 @@ impl ScopedBuilder {
         self.alloc_term(CbvBlock { body: block_body }, origin)
     }
 
+    /// Build a call-by-name block node over a `Block` boundary term.
+    pub fn cbn(&mut self, block_body: TermId, origin: t::EntityId) -> TermId {
+        self.alloc_term(CbnBlock { body: block_body }, origin)
+    }
+
     pub fn intrinsic(&mut self, role: IntrinsicRole, origin: t::EntityId) -> TermId {
         match role {
             | IntrinsicRole::VType => self.vtype(origin),

@@ -1,6 +1,6 @@
 use crate::metadata::{
-    BuiltinMetaError, CbvMetaError, FfiMetaError, IntrinsicMetaError, MetadataValidationError,
-    MonadicMetaError,
+    BuiltinMetaError, CbnMetaError, CbvMetaError, FfiMetaError, IntrinsicMetaError,
+    MetadataValidationError, MonadicMetaError,
 };
 use crate::textual::syntax as t;
 use ariadne::{Label, Report, ReportKind};
@@ -54,8 +54,12 @@ pub enum ResolveError {
         #[source]
         source: CbvMetaError,
     },
-    #[error("`@[cbn]` is reserved for call-by-name blocks, which are not implemented yet")]
-    CbnNotImplemented(Sp<t::TermId>),
+    #[error("Invalid cbn annotation: {source}")]
+    InvalidCbnMeta {
+        term: Sp<t::TermId>,
+        #[source]
+        source: CbnMetaError,
+    },
     #[error("Invalid typeof annotation: {source}")]
     InvalidTypeOfMeta {
         term: Sp<t::TermId>,
@@ -110,7 +114,7 @@ impl ResolveError {
             | Self::InvalidPreludeMeta { term, .. }
             | Self::InvalidMonadicMeta { term, .. }
             | Self::InvalidCbvMeta { term, .. }
-            | Self::CbnNotImplemented(term)
+            | Self::InvalidCbnMeta { term, .. }
             | Self::InvalidTypeOfMeta { term, .. }
             | Self::InvalidPartialMeta { term, .. }
             | Self::PartialPayloadNotBinding(term)
@@ -177,7 +181,9 @@ impl ResolveError {
             | Self::InvalidCbvMeta { term, source } => {
                 Self::InvalidCbvMeta { term: map_term(term), source }
             }
-            | Self::CbnNotImplemented(term) => Self::CbnNotImplemented(map_term(term)),
+            | Self::InvalidCbnMeta { term, source } => {
+                Self::InvalidCbnMeta { term: map_term(term), source }
+            }
             | Self::InvalidTypeOfMeta { term, source } => {
                 Self::InvalidTypeOfMeta { term: map_term(term), source }
             }

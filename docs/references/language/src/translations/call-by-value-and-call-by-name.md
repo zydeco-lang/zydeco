@@ -538,8 +538,57 @@ so a call-by-value block nested in a monadic block can recurse over a data type 
 
 ## Call-by-Name Blocks
 
-`@[cbn] e` is reserved for reading `e` as a call-by-name expression and elaborating it into the core,
-following Levy's call-by-name translation as `@[cbv]` follows his call-by-value one.
-It is not implemented, and it is refused during desugaring rather than ignored:
-an [unrecognized meta annotation](../meta-annotations.md) is accepted with no effect,
-so without the reservation a body written for call-by-name would run as plain call-by-push-value, with no diagnostic.
+A **call-by-name block**, `@[cbn] e`, reads `e` as a call-by-name expression and elaborates it
+into the core following Levy's call-by-name translation.
+Whereas `@[cbv]` sends every source type to a value type and every term to a returner `Ret A'`,
+`@[cbn]` sends every source type directly to a computation type of kind `CType`
+and every term directly to a computation of type `[[A]]^n`.
+Function arguments, `let`-bound expressions, tuple and record components, and constructor payloads are suspended
+as thunks and forced only when demanded, so unused arguments and diverging subexpressions are never evaluated.
+
+A block is closed over terms, types, and kinds alike, with the same closure boundary and import prohibition as `@[cbv]`.
+Inside a `@[cbn]` block, `VType` (`@(intrinsic(vtype))`) maps to `CType`, arrow kinds map pointwise,
+and labeled kinds keep their labels; `@(intrinsic(ctype))` is rejected.
+
+| Source kind or type | Core |
+| --- | --- |
+| `VType` | `CType` |
+| `K1 -> K2` | `[[K1]]^n -> [[K2]]^n` |
+| `#C :: K` | `#C :: [[K]]^n` |
+| Primitive `P`, `Unit` | `Ret P`, `Ret Unit` |
+| `A -> B`, `pi p1 ... pn . B`, `forall p1 ... pn . B` | `Thk [[A]]^n -> [[B]]^n`, `forall (X : [[K]]^n) . [[B]]^n` |
+| `A1 * ... * An`, `#f :: A` | `Ret (Thk [[A1]]^n * ... * Thk [[An]]^n)`, with direct record fields `#f :: Thk [[A]]^n` |
+| `exists (X : K) . A`, `exists (X as S : K) . A` | `Ret (exists (X : [[K]]^n) . Thk [[A]]^n)`, `Ret (exists (X as [[S]]^n : [[K]]^n) . Thk [[A]]^n)` |
+| `data \| +Ci : Ai end` | `Ret (data \| +Ci : Thk [[Ai]]^n end)`; a sealed `def` seals the inner `VType` data type and wraps applications in `Ret` |
+| `codata \| .di : Ai end` | `codata \| .di : [[Ai]]^n end`; a sealed `def` seals directly at `... -> CType` |
+
+Because curried arrows carry no intervening `Ret`, `Int -> Int -> Int` translates natively
+to `Thk (Ret Int) -> Thk (Ret Int) -> Ret Int`, so partial application and grouped parameters agree directly.
+
+| Source term | Core |
+| --- | --- |
+| `x` (bound at `Thk [[A]]^n`) | `! x` |
+| literal, `()`, `_` | `ret lit`, `ret ()`, hole at the expected computation type |
+| `fn p1 ... pn => e`, `param p : A that e` | `fn p1' ... pn' => [[e]]^n`, binding value vars at `Thk [[A]]^n` and type vars at `[[K]]^n` |
+| `e e1 ... en` | applies `[[e]]^n` to `{ [[ei]]^n }` for term args and `[[Ti]]^n` for type args |
+| `let x = e1 in e2` (variable or wildcard) | `let x = { [[e1]]^n } in [[e2]]^n` |
+| `let p = e1 in e2` (tuple, record, existential, or constructor pattern) | `do p <- [[e1]]^n; [[e2]]^n` |
+| `(e1, ..., en)`, `(#f = e1, ..., #g = en)` | `ret ({ [[e1]]^n }, ..., { [[en]]^n })`, `ret (#f = { [[e1]]^n }, ..., #g = { [[en]]^n })` |
+| `e/f` | `do r <- [[e]]^n; ! (r/f)` |
+| `+C e`, `match e \| +Ci pi => Ni end` | `ret (+C { [[e]]^n })`, `do s <- [[e]]^n; match s \| +Ci pi => [[Ni]]^n end` |
+| `comatch \| .di => ei end`, `e.d` | `comatch \| .di => [[ei]]^n end`, `([[e]]^n) .d` |
+| `let fix f p1 ... pn : B = e1 in e2` (0 or more parameters) | `let f = { fix f => fn p1' ... pn' => [[e1]]^n } in [[e2]]^n` |
+
+A plain variable or wildcard `let` binding suspends its bindee with `Computation::Let`,
+so unused bindings never run and repeated uses re-evaluate the thunk each time.
+Nested in `@[monadic]`, this re-evaluation is directly observable under `State`,
+distinguishing call-by-name from both call-by-value and call-by-need.
+Zero-parameter `let fix` supports both recursive lazy values (such as infinite `data` lists)
+and infinite `codata` streams.
+When a match arm or parameter uses a structured pattern inside a thunked position (such as `+Cons(h, t)` or `+Nil(())`),
+elaboration binds the thunked payload to a fresh variable and forces it at arm or function entry.
+
+`@[partial]` stops at `@[cbn]` just as it stops at `@[cbv]`.
+Type aliases, kind aliases, type operators, type applications, transparent `@[doc]`/`@[debug]`/`@[format]` annotations,
+`begin ... end` blocks, `that` residuals, and recursive `def` groups behave as in `@[cbv]`,
+with sealed declarations prohibited from escaping the block's result type.

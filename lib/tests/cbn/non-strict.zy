@@ -1,0 +1,94 @@
+-- Call-by-name blocks: non-strict evaluation, run end to end.
+--
+-- Passing a diverging binding `loop` to unused function parameters, lazy
+-- tuples, lazy records, lazy constructors, and unused `let` bindings must
+-- terminate with 42.
+begin
+  param (/Thk; /Ret; /Int; /Unit; /OS; /process) : @(import("../../std/builtin.zy")) that
+  let (/numeric = _prim_numeric) = @(import("../../std/primitive/package.zy")) that
+  let (/int) = _prim_numeric that
+
+  def ! require (want : Int) (got : Int) (k : Thk OS) : OS =
+    ! int/eq OS want got k { ! process/exit 1 }
+  that
+
+  -- unused function argument
+  do a <- @[cbn] (
+    let VType = @(intrinsic(vtype)) that
+    let Int : VType = @(intrinsic(int)) that
+    let fix loop : Int = loop in
+    (fn (x : Int) (y : Int) => x) 42 loop
+  );
+  ! require 42 a {
+    -- unused component of a lazy tuple
+    do b <- @[cbn] (
+      let VType = @(intrinsic(vtype)) that
+      let Int : VType = @(intrinsic(int)) that
+      let fix loop : Int = loop in
+      let (x, _) = (42, loop) in
+      x
+    );
+    ! require 42 b {
+      -- unused payload inside a lazy constructor
+      do c <- @[cbn] (
+        let VType = @(intrinsic(vtype)) that
+        let Int : VType = @(intrinsic(int)) that
+        let Unit : VType = @(intrinsic(unit)) that
+        def List (A : VType) : VType =
+          data
+          | +Nil : Unit
+          | +Cons : A * List A
+          end
+        that
+        let fix loop_list : List Int = loop_list in
+        let xs : List Int = +Cons(42, loop_list) in
+        match xs
+        | +Nil(_) => 0
+        | +Cons(x, _) => x
+        end
+      );
+      ! require 42 c {
+        -- unused lazy `let` binding
+        do d <- @[cbn] (
+          let VType = @(intrinsic(vtype)) that
+          let Int : VType = @(intrinsic(int)) that
+          let fix loop : Int = loop in
+          let _dead : Int = loop in
+          42
+        );
+        ! require 42 d {
+          -- unused lazy record field
+          do e <- @[cbn] (
+            let VType = @(intrinsic(vtype)) that
+            let Int : VType = @(intrinsic(int)) that
+            let fix loop : Int = loop in
+            (#ok = 42, #bad = loop)/ok
+          );
+          ! require 42 e {
+            -- native partial application of a curried CBN function
+            do f <- @[cbn] (
+              let VType = @(intrinsic(vtype)) that
+              let Int : VType = @(intrinsic(int)) that
+              let fix loop : Int = loop in
+              let keep42 : Int -> Int = (fn (x : Int) (y : Int) => x) 42 in
+              keep42 loop
+            );
+            ! require 42 f {
+              -- unused diverging element in an otherwise matching record
+              do g <- @[cbn] (
+                let VType = @(intrinsic(vtype)) that
+                let Int : VType = @(intrinsic(int)) that
+                let fix loop : Int = loop in
+                let (#ok = x, #bad = _) = (#ok = 42, #bad = loop) in
+                x
+              );
+              ! require 42 g {
+                ! process/exit 0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+end

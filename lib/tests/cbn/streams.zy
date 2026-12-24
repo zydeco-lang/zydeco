@@ -1,0 +1,178 @@
+-- Infinite codata streams and infinite lazy data lists defined in `@[cbn]`
+-- and consumed by strict core and `@[cbv]` consumers.
+begin
+  param (/Thk; /Ret; /Int; /Unit; /OS; /process) : @(import("../../std/builtin.zy")) that
+  let (/numeric = _prim_numeric) = @(import("../../std/primitive/package.zy")) that
+  let (/int) = _prim_numeric that
+
+  def ! require (want : Int) (got : Int) (k : Thk OS) : OS =
+    ! int/eq OS want got k { ! process/exit 1 }
+  that
+
+  def ! consume_pkg
+    (
+      pkg : Thk (
+        Ret (
+          exists (S : CType) .
+            Thk (
+              Ret (
+                (#init :: Thk S, #hd :: Thk (Thk S -> Ret Int), #tl :: Thk (Thk S -> S))
+              )
+            )
+        )
+      )
+    )
+    (count : Int)
+    (k : Thk (Int -> OS))
+  : OS =
+      do unpacked <- ! pkg;
+      let (S, ops_thunk) = unpacked in
+      do ops <- ! ops_thunk;
+      def fix loop (remaining : Int) (acc : Int) (state : Thk S) : OS =
+        ! int/eq OS remaining 0 {
+          ! k acc
+        } {
+          do head <- ! ops/hd state;
+          do acc' <- ! int/add acc head;
+          do remaining' <- ! int/sub remaining 1;
+          ! loop remaining' acc' { ! ops/tl state }
+        }
+      in
+      ! loop count 0 ops/init
+  that
+
+  let add_cbn : Thk (Thk (Ret Int) -> Thk (Ret Int) -> Ret Int) = {
+    fn (a : Thk (Ret Int)) (b : Thk (Ret Int)) =>
+      do x <- ! a;
+      do y <- ! b;
+      ! int/add x y
+  } in
+
+  -- Infinite codata stream: 1, 2, 3, 4, ... (sum of first 5 is 15)
+  let stream_pkg = {
+    @[cbn] (
+      let VType = @(intrinsic(vtype)) that
+      let Int : VType = @(intrinsic(int)) that
+      def Stream (A : VType) : VType =
+        codata
+        | .hd : A
+        | .tl : Stream A
+        end
+      that
+      let Pkg : VType =
+        exists (S : VType) . (#init :: S, #hd :: S -> Int, #tl :: S -> S)
+      that
+      fn (add : Int -> Int -> Int) =>
+        let fix from (n : Int) : Stream Int =
+          comatch
+          | .hd => n
+          | .tl => from (add n 1)
+          end
+        in
+        (
+          (
+            Stream Int,
+            (
+              #init = from 1,
+              #hd = fn (s : Stream Int) => s .hd,
+              #tl = fn (s : Stream Int) => s .tl
+            )
+          ) : Pkg
+        )
+    )
+  } in
+
+  -- Infinite lazy data list: 1, 2, 3, 4, ... (sum of first 5 is 15)
+  let list_pkg = {
+    @[cbn] (
+      let VType = @(intrinsic(vtype)) that
+      let Int : VType = @(intrinsic(int)) that
+      let Unit : VType = @(intrinsic(unit)) that
+      def List (A : VType) : VType =
+        data
+        | +Nil : Unit
+        | +Cons : A * List A
+        end
+      that
+      let Pkg : VType =
+        exists (S : VType) . (#init :: S, #hd :: S -> Int, #tl :: S -> S)
+      that
+      fn (add : Int -> Int -> Int) =>
+        let fix from (n : Int) : List Int = +Cons(n, from (add n 1)) in
+        (
+          (
+            List Int,
+            (
+              #init = from 1,
+              #hd = fn (xs : List Int) =>
+                match xs
+                | +Nil(_) => 0
+                | +Cons(x, _) => x
+                end,
+              #tl = fn (xs : List Int) =>
+                match xs
+                | +Nil(_) => +Nil(())
+                | +Cons(_, rest) => rest
+                end
+            )
+          ) : Pkg
+        )
+    )
+  } in
+
+  -- Infinite lazy list of ones: 1, 1, 1, 1, ... (sum of first 4 is 4)
+  let ones_pkg = {
+    @[cbn] (
+      let VType = @(intrinsic(vtype)) that
+      let Int : VType = @(intrinsic(int)) that
+      let Unit : VType = @(intrinsic(unit)) that
+      def List (A : VType) : VType =
+        data
+        | +Nil : Unit
+        | +Cons : A * List A
+        end
+      that
+      let Pkg : VType =
+        exists (S : VType) . (#init :: S, #hd :: S -> Int, #tl :: S -> S)
+      that
+      let fix ones : List Int = +Cons(1, ones) in
+      (
+        (
+          List Int,
+          (
+            #init = ones,
+            #hd = fn (xs : List Int) =>
+              match xs
+              | +Nil(_) => 0
+              | +Cons(x, _) => x
+              end,
+            #tl = fn (xs : List Int) =>
+              match xs
+              | +Nil(_) => +Nil(())
+              | +Cons(_, rest) => rest
+              end
+          )
+        ) : Pkg
+      )
+    )
+  } in
+
+  -- Strict `@[cbv]` consumer computing the step count 5 and checking the sum
+  do count5 <- @[cbv] 5;
+  ! consume_pkg { ! stream_pkg add_cbn } count5 {
+    fn s1 =>
+      ! require 15 s1 {
+        ! consume_pkg { ! list_pkg add_cbn } count5 {
+          fn s2 =>
+            ! require 15 s2 {
+              ! consume_pkg ones_pkg 4 {
+                fn s3 =>
+                  ! require 4 s3 {
+                    ! process/exit 0
+                  }
+              }
+            }
+        }
+      }
+  }
+end

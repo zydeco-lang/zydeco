@@ -164,6 +164,7 @@ impl<'a> Pretty<'a, Formatter<'a>> for TermId {
             | Term::RecGroup(t) => t.pretty(f),
             | Term::MoBlock(t) => t.pretty(f),
             | Term::CbvBlock(t) => t.pretty(f),
+            | Term::CbnBlock(t) => t.pretty(f),
             | Term::Data(t) => t.pretty(f),
             | Term::CoData(t) => t.pretty(f),
             | Term::Ctor(t) => t.pretty(f),
@@ -558,6 +559,13 @@ impl<'a> Pretty<'a, Formatter<'a>> for CbvBlock {
     fn pretty(&self, f: &'a Formatter<'a>) -> RcDoc<'a> {
         let CbvBlock { body } = self;
         RcDoc::concat([RcDoc::text("(@[cbv] "), body.pretty(f), RcDoc::text(")")])
+    }
+}
+
+impl<'a> Pretty<'a, Formatter<'a>> for CbnBlock {
+    fn pretty(&self, f: &'a Formatter<'a>) -> RcDoc<'a> {
+        let CbnBlock { body } = self;
+        RcDoc::concat([RcDoc::text("(@[cbn] "), body.pretty(f), RcDoc::text(")")])
     }
 }
 

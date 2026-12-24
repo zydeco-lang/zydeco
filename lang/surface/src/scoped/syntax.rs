@@ -165,6 +165,16 @@ pub struct CbvBlock {
     pub body: TermId,
 }
 
+/// Call-by-name block body kept as a single node until type checking.
+///
+/// Like [`CbvBlock`], the target of this translation is the CBPV core itself,
+/// so there is no basis to carry: `Thk` and `Ret` are the only structure the
+/// elaboration needs.
+#[derive(Clone, Debug)]
+pub struct CbnBlock {
+    pub body: TermId,
+}
+
 /// A term whose nested `that` forms contribute to one block context.
 #[derive(Clone, Debug)]
 pub struct Block(pub TermId);
@@ -274,6 +284,7 @@ pub enum Term {
     RecGroup(RecGroup),
     MoBlock(Box<MoBlock>),
     CbvBlock(CbvBlock),
+    CbnBlock(CbnBlock),
     Data(Data),
     CoData(CoData),
     Ctor(Ctor<CtorName, TermId>),

@@ -128,6 +128,10 @@ impl Node<'_> {
                     let CbvBlock { body } = inner;
                     child((*body).into());
                 }
+                | Term::CbnBlock(inner) => {
+                    let CbnBlock { body } = inner;
+                    child((*body).into());
+                }
                 | Term::Data(Data { arms }) => {
                     arms.iter().for_each(|DataArm { name: _, param }| child((*param).into()));
                 }

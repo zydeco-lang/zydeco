@@ -633,3 +633,47 @@ fn unit_resolution_records_imports_prelude_and_signature_boundaries() {
         .expect("unbound name must fail unit resolution");
     assert_eq!(err.len(), 1);
 }
+
+#[test]
+fn cbn_rejects_arguments_and_stops_partial_propagation() {
+    let errors = Fixture::errors("@[cbn(1)] 5");
+    assert_eq!(errors.len(), 1);
+    assert!(matches!(
+        errors.iter().next().unwrap(),
+        ResolveError::InvalidCbnMeta {
+            source: crate::metadata::CbnMetaError::Arguments { found: 1 },
+            ..
+        }
+    ));
+
+    for payload in [
+        "@[cbn] (let x = 0 in x)",
+        "@[cbn] (let x = 0 that x)",
+        "@[cbn] (fn x => x)",
+        "@[cbn] (param x that x)",
+        "(@[debug] ((@[format] @[cbn] (fn x => x)) : _))",
+    ] {
+        let source = format!("@[partial] {payload}");
+        let fixture = Fixture::parse(&source);
+        let mut folder = ResolveFolder::new(&fixture.spans, &fixture.textual);
+        assert!(folder.lower_term(fixture.root).is_err(), "{source}");
+        let [error @ ResolveError::PartialPayloadNotBinding(_)] = folder.diagnostics.as_slice()
+        else {
+            panic!("unexpected diagnostics for {source}: {:?}", folder.diagnostics);
+        };
+        assert_eq!(&source[error.primary_span().range()], payload);
+        assert!(folder.builder.partial_binders.is_empty(), "{source}");
+    }
+
+    let fixture = Fixture::parse("@[cbn] (let fix ones : Int = ones in ones)");
+    let result = ResolveFolder::new(&fixture.spans, &fixture.textual)
+        .run_open_fragment(fixture.root)
+        .unwrap();
+    let Term::CbnBlock(CbnBlock { body }) = result.arena.terms[&result.root] else { panic!() };
+    let block = result.arena.blocks[&body].body.elaborated;
+    let Term::Let(binding) = &result.arena.terms[&block] else { panic!() };
+    assert_eq!(
+        result.arena.binding_headers[&binding.bindee].flavor,
+        BindingHeaderFlavor::Recursive
+    );
+}

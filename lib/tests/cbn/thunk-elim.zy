@@ -1,0 +1,23 @@
+-- Cross-boundary thunk elimination: a `@[cbn]` thunk `{ ret 42 }` passed into
+-- a strict core consumer and eliminated by the default SPS pipeline.
+begin
+  param (/Thk; /Ret; /Int; /Unit; /OS; /process) : @(import("../../std/builtin.zy")) that
+  let (/numeric = _prim_numeric) = @(import("../../std/primitive/package.zy")) that
+  let (/int) = _prim_numeric that
+
+  let ! consume (x : Thk (Ret Int)) (k : Thk (Int -> OS)) : OS =
+    do n <- ! x;
+    ! k n
+  in
+  let id_cbn = {
+    @[cbn] (
+      let VType = @(intrinsic(vtype)) that
+      let Int : VType = @(intrinsic(int)) that
+      fn (x : Int) => x
+    )
+  } in
+  ! consume { ! id_cbn { @[cbn] 42 } } {
+    fn n =>
+      ! int/eq OS 42 n { ! process/exit 0 } { ! process/exit 1 }
+  }
+end

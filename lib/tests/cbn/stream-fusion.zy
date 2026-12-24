@@ -1,0 +1,80 @@
+-- Cross-boundary pull-stream fusion: a `@[cbn]` `codata` stream cell feeds a
+-- recursive pull stream fused with a strict core consumer by `specialize`.
+--
+-- The core adapter holds the unthunked `Int` parameter required by
+-- `specialize`'s `is_simple_discardable` and direct-`SReturn` checks (since
+-- pure `@[cbn]` functions wrap parameters in thunks and recursive CBN `def`
+-- calls pass a continuation frame), while `.head` and `.next` come from the
+-- `@[cbn]` `codata` definition.
+begin
+  param (/VType; /CType; /Thk; /Ret; /Int; /Unit; /OS; /process) : @(import(
+    "../../std/builtin.zy"
+  )) that
+  let (/numeric = _prim_numeric) = @(import("../../std/primitive/package.zy")) that
+  let (/int) = _prim_numeric that
+
+  def Stream : CType =
+    codata
+    | .next : Ret Step
+    end
+  that
+  def Step : VType =
+    data
+    | +Done : Unit
+    | +Yield : Int * Thk Stream
+    end
+  that
+
+  let add_cbn : Thk (Thk (Ret Int) -> Thk (Ret Int) -> Ret Int) = {
+    fn a b =>
+      do x <- ! a;
+      do y <- ! b;
+      ! int/add x y
+  } in
+
+  let cbn_cell = {
+    @[cbn] (
+      let VType = @(intrinsic(vtype)) that
+      let Int : VType = @(intrinsic(int)) that
+      let Cell : VType =
+        codata
+        | .head : Int
+        | .next : Int
+        end
+      that
+      fn (add : Int -> Int -> Int) (n : Int) =>
+        (
+          comatch
+          | .head => n
+          | .next => add n 1
+          end : Cell
+        )
+    )
+  } in
+
+  def fix nats (cur : Int) (limit : Int) : Stream =
+    comatch
+    | .next =>
+      ! int/gt (Ret Step) cur limit {
+        ret +Done(())
+      } {
+        do head <- ! cbn_cell add_cbn { ret cur } .head;
+        do next <- ! cbn_cell add_cbn { ret cur } .next;
+        ret +Yield(head, { ! nats next limit })
+      }
+    end
+  in
+
+  def fix fold_stream (s : Thk Stream) (acc : Int) : Ret Int =
+    do step <- ! s .next;
+    match step
+    | +Done() => ret acc
+    | +Yield(v, rest) =>
+      do next_acc <- ! int/add acc v;
+      ! fold_stream rest next_acc
+    end
+  in
+  let s : Thk Stream = { ! nats 1 10 } in
+  do answer <- ! fold_stream s 0;
+  ! int/eq OS 55 answer { ! process/exit 0 } { ! process/exit 1 }
+end

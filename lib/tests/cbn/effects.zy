@@ -1,0 +1,152 @@
+-- Call-by-name blocks inside `@[monadic]` `State Int`.
+--
+-- Re-evaluating an effectful thunk distinguishes call-by-name from both
+-- call-by-value and call-by-need: when `inc ()` increments the state and
+-- returns the new value, `let x = inc () in add x x` executes `inc ()` twice
+-- (yielding 1 + 2 = 3 and final state 2), whereas an unused binding leaves
+-- the state at 0.
+begin
+  let (/Monad; /Algebra) = @(import("../../std/effect/monad.zy")) that
+  param (/VType; /CType; /Thk; /Ret; /Unit; /OS; /Int; /process) : @(import(
+    "../../std/builtin.zy"
+  )) that
+  let (/numeric = _prim_numeric) = @(import("../../std/primitive/package.zy")) that
+  let (/int) = _prim_numeric that
+  let (/State; /instance; /run_state) = @(import("../../std/effect/state.zy")) in
+  let (_, state_instance) = instance Int in
+  begin
+    def ! require (want : Int) (got : Int) (k : Thk OS) : OS =
+      ! int/eq OS want got k { ! process/exit 1 }
+    that
+
+    def ! reeval_let =
+      @[monadic] begin
+        fn (inc : Thk (Unit -> Ret Int)) =>
+          fn (add : Thk (Int -> Int -> Ret Int)) =>
+            let f = {
+              @[cbn] (
+                let VType = @(intrinsic(vtype)) that
+                let Int : VType = @(intrinsic(int)) that
+                let Unit : VType = @(intrinsic(unit)) that
+                fn (inc : Unit -> Int) (add : Int -> Int -> Int) =>
+                  let x = inc () in
+                  add x x
+              )
+            } in
+            ! f {
+              fn u =>
+                do _ <- ! u;
+                ! inc ()
+            } {
+              fn a b =>
+                do av <- ! a;
+                do bv <- ! b;
+                ! add av bv
+            }
+      end
+    that
+
+    def ! unused_let =
+      @[monadic] begin
+        fn (inc : Thk (Unit -> Ret Int)) =>
+          let f = {
+            @[cbn] (
+              let VType = @(intrinsic(vtype)) that
+              let Int : VType = @(intrinsic(int)) that
+              let Unit : VType = @(intrinsic(unit)) that
+              fn (inc : Unit -> Int) =>
+                let _x = inc () in
+                0
+            )
+          } in
+          ! f {
+            fn u =>
+              do _ <- ! u;
+              ! inc ()
+          }
+      end
+    that
+
+    def ! reeval_arg =
+      @[monadic] begin
+        fn (inc : Thk (Unit -> Ret Int)) =>
+          fn (add : Thk (Int -> Int -> Ret Int)) =>
+            let f = {
+              @[cbn] (
+                let VType = @(intrinsic(vtype)) that
+                let Int : VType = @(intrinsic(int)) that
+                let Unit : VType = @(intrinsic(unit)) that
+                fn (inc : Unit -> Int) (add : Int -> Int -> Int) =>
+                  (fn (x : Int) => add x x) (inc ())
+              )
+            } in
+            ! f {
+              fn u =>
+                do _ <- ! u;
+                ! inc ()
+            } {
+              fn a b =>
+                do av <- ! a;
+                do bv <- ! b;
+                ! add av bv
+            }
+      end
+    that
+
+    def ! reeval_tuple =
+      @[monadic] begin
+        fn (inc : Thk (Unit -> Ret Int)) =>
+          fn (add : Thk (Int -> Int -> Ret Int)) =>
+            let f = {
+              @[cbn] (
+                let VType = @(intrinsic(vtype)) that
+                let Int : VType = @(intrinsic(int)) that
+                let Unit : VType = @(intrinsic(unit)) that
+                fn (inc : Unit -> Int) (add : Int -> Int -> Int) =>
+                  let (a, _b) = (inc (), inc ()) in
+                  add a a
+              )
+            } in
+            ! f {
+              fn u =>
+                do _ <- ! u;
+                ! inc ()
+            } {
+              fn a b =>
+                do av <- ! a;
+                do bv <- ! b;
+                ! add av bv
+            }
+      end
+    that
+
+    let inc_state : Thk (Unit -> State Int Int) = {
+      fn (_u : Unit) s =>
+        do next <- ! int/add s 1;
+        ret (next, next)
+    } in
+    let add_state : Thk (Int -> Int -> State Int Int) = {
+      fn a b s =>
+        do sum <- ! int/add a b;
+        ret (sum, s)
+    } in
+
+    let ! check (want_s : Int) (want_v : Int) (comp : Thk (State Int Int)) (k : Thk OS) : OS =
+      ! run_state Int Int OS 0 comp {
+        fn s v =>
+          ! require want_s s {
+            ! require want_v v k
+          }
+      }
+    in
+    ! check 2 3 { ! reeval_let (State Int) state_instance/monad inc_state add_state } {
+      ! check 0 0 { ! unused_let (State Int) state_instance/monad inc_state } {
+        ! check 2 3 { ! reeval_arg (State Int) state_instance/monad inc_state add_state } {
+          ! check 2 3 { ! reeval_tuple (State Int) state_instance/monad inc_state add_state } {
+            ! process/exit 0
+          }
+        }
+      }
+    }
+  end
+end
