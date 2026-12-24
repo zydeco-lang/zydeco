@@ -264,11 +264,11 @@ Polarity suggests unifying all four into one elimination-of-join principle:
 - **Positive sum (`Case-of-Join`)**: push a constructor match into arms returning known constructors,
   factoring shared arm bodies into `LetProc`s (implemented).
 - **Positive product (`Projection-of-Join`)**: push field selection or tuple unpacking into arms returning known tuples,
-  avoiding tuple packing across branches (open).
+  avoiding tuple packing across branches (implemented in `dd66e3be`).
 - **Negative thunk (`Force-of-Join`)**: hoist the pending stack `S` above the branch and push forcing
-  into arms returning known closures (open; fixes the 24-byte audit gap).
+  into arms returning known closures (implemented in `dd66e3be`; closes the 24-byte audit gap).
 - **Negative codata (`CoCase-of-Join`)**: push a known destructor tag and continuation spine
-  into arms returning known `comatch` dictionaries (open).
+  into arms returning known `comatch` dictionaries (implemented in `dd66e3be`).
 
 In parallel, we should derive closed-form bounds on static code growth and dynamic argument/capture traffic
 for `k` nested splits under ANF with join points, `br` SPS, and `dup` SPS.
@@ -334,8 +334,8 @@ CBPV was designed to subsume both call-by-value and call-by-name in one calculus
 [`@[cbv]`](../references/language/src/translations/call-by-value-and-call-by-name.md#call-by-value-blocks) is
 implemented, [`@[monadic]`](../references/language/src/translations/monadic-blocks.md) composes cleanly around it
 ([composing with monadic blocks](../references/language/src/translations/call-by-value-and-call-by-name.md#composing-with-monadic-blocks)),
-and [`@[cbn]`](../references/language/src/translations/call-by-value-and-call-by-name.md#call-by-name-blocks) is
-reserved in the frontend and currently rejected at resolution until implemented.
+and [`@[cbn]`](../references/language/src/translations/call-by-value-and-call-by-name.md#call-by-name-blocks) is now
+implemented (`b298437a`), elaborating call-by-name blocks into `CoreProgram`.
 
 #### Call-by-Name as Native Stack-Passing Computation
 
@@ -450,7 +450,7 @@ To keep conclusions honest, separate two independent variables in every report:
     `6 MB × k`), `cbpv-br-default` (`106 + 43k`, `0 B`), and `cbpv-dup-default` (`49 + 55 × 2^k`, `0 B`).
   - [ ] Follow-up: collapse multi-layer curried chains in `try_uncurry_let` and handle intervening pure bindings
     in `find_saturated_calls` (`curried_multi_use` still allocates `43.2 MB`, `curried_rec` `24.0 MB`).
-- **M3 — Controlled head-to-head evaluation (Pipeline A vs Pipeline B)**: *Completed.*
+- **M3 — Controlled head-to-head evaluation (Pipeline A vs Pipeline B)**: *Completed (`ab94b4bd`).*
   - [x] Implement the six workload families
     in [`compare_pipelines.rs`](../../lang/cbv-anf/examples/compare_pipelines.rs),
     separating post-optimization IR metrics, allocation and GC root telemetry, code size, and wall/CPU time.
@@ -472,7 +472,11 @@ To keep conclusions honest, separate two independent variables in every report:
     per call) and implement reuse credits per [escape and unboxing](../proposals/escape-unboxing.md)
     and [procedure environment sharing](../proposals/procedure-environments.md) for `persistent-map-churn`
     and `avl-map`.
-  - [ ] Add differential property/fuzz testing across interpreter, ANF, and SPS backends,
+  - [x] Run 84-program deterministic differential suite
+    in [`m5_differential_cbpv.rs`](../../lang/tests/tests/m5_differential_cbpv.rs) (`387c0dda`)
+    across the interpreter and SPS/Cranelift configurations (`504/504` IR validations, `84/84` interpreter,
+    `72/72` native, `14/14` `Boxed` vs `Local`).
+  - [ ] Extend differential fuzzing to `zydeco-cbv-anf`,
     and connect [reachability regions](../proposals/reachability-regions.typ) to `SPSLow` verification.
 
 ## 6. Session Log
@@ -484,4 +488,4 @@ To keep conclusions honest, separate two independent variables in every report:
 | 2026-12-23 | M4 (`b298437a`): implemented `@[cbn]` elaboration with `thunk-elim.zy` and `stream-fusion.zy`; documented 3 `specialize.rs` preconditions | [`thunk-elim.zy`](../../lib/tests/cbn/thunk-elim.zy); [`stream-fusion.zy`](../../lib/tests/cbn/stream-fusion.zy) |
 | 2026-12-23 | M5 (`387c0dda`): added `ClosedLabelAbi` (`RawScalar`, `Word`, `FlattenedTuple`) in `zydeco-cranelift` | [`plan.rs`](../../lang/cranelift/src/plan.rs) |
 | 2026-12-23 | M1 (`6fed8612`): added `zydeco-cbv-anf` (Pipeline A: direct CBV → ANF + join points → Cranelift) | [`lib.rs`](../../lang/cbv-anf/src/lib.rs) |
-| 2026-12-23 | M3: ran 73-row `--release` head-to-head evaluation (2 warmups + 11 samples, stdout-verified) across 6 families. Pipeline A wins `fib(34)` (`46.7 vs 56.9 ms`) and `stage_dispatch_k` wall time (`8.1 vs 13.9 ms` at `k = 5`, `30 MB` zero-copy GC); Pipeline B achieves `0 B` on `if_fn_app_capture` (`48 MB → 0 B`), `wide_dispatch_5` (`36 MB → 0 B`), `stage_dispatch_k` (`O(k)` IR `321` vs `dup` `1,809`), `pull_iter` (`344 MB → 0 B`, `13.23×` user), `state_exn` (`722 MB → 0 B`, `11.43×` user), `cbn_thunk_elim` (`144 MB → 0 B`, `14.55×` user), and `cbn_stream_fusion` (`304 MB → 0 B`, `28.62×` user); M5 cuts `tree_sum_i64` `109.1 → 50.3 MB` | [`2026-12-23-cbv-anf-vs-cbpv-sps`](../evaluations/2026-12-23-cbv-anf-vs-cbpv-sps/README.md) |
+| 2026-12-23 | M3 (`ab94b4bd`): ran 73-row `--release` head-to-head evaluation (2 warmups + 11 samples, stdout-verified) across 6 families. Pipeline A wins `fib(34)` (`46.7 vs 56.9 ms`) and `stage_dispatch_k` wall time (`8.1 vs 13.9 ms` at `k = 5`, `30 MB` zero-copy GC); Pipeline B achieves `0 B` on `if_fn_app_capture` (`48 MB → 0 B`), `wide_dispatch_5` (`36 MB → 0 B`), `stage_dispatch_k` (`O(k)` IR `321` vs `dup` `1,809`), `pull_iter` (`344 MB → 0 B`, `13.23×` user), `state_exn` (`722 MB → 0 B`, `11.43×` user), `cbn_thunk_elim` (`144 MB → 0 B`, `14.55×` user), and `cbn_stream_fusion` (`304 MB → 0 B`, `28.62×` user); M5 cuts `tree_sum_i64` `109.1 → 50.3 MB` | [`2026-12-23-cbv-anf-vs-cbpv-sps`](../evaluations/2026-12-23-cbv-anf-vs-cbpv-sps/README.md) |
