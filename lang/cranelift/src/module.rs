@@ -1,6 +1,7 @@
 use crate::externs;
 use crate::lower;
-use crate::plan::ModulePlan;
+use crate::plan::{ClosedLabelAbi, ClosedParamAbi, ModulePlan};
+use crate::raw_scalars::raw_clif_type;
 use crate::target::create_object_module;
 use crate::{CExportEntry, EmitError, NativeArtifact, NativeEntry, NativeTarget};
 use cranelift_codegen::Context;
@@ -41,6 +42,7 @@ pub fn emit_guard_object(
 
 pub(crate) struct DeclaredSymbols {
     pub(crate) tail_sig: Signature,
+    pub(crate) case_sigs: Vec<Signature>,
     pub(crate) cases: Vec<FuncId>,
     pub(crate) strings: Vec<DataId>,
     closures: HashMap<usize, DataId>,
@@ -104,7 +106,7 @@ impl<'a> ModuleEmitter<'a> {
 
         for &case in &self.plan.cases {
             ctx.clear();
-            ctx.func.signature = self.symbols.tail_sig.clone();
+            ctx.func.signature = self.symbols.case_sigs[case.index].clone();
             lower::emit_case(
                 &self.plan,
                 &mut self.symbols,
@@ -206,7 +208,7 @@ fn declare_symbols(
     let default_cc = module.isa().default_call_conv();
     let tail_sig = simple_sig(CallConv::Tail, &[types::I64, types::I64], &[types::I64]);
 
-    let cases = declare_cases(module, entry, plan, &tail_sig)?;
+    let (cases, case_sigs) = declare_cases(module, entry, plan, &tail_sig)?;
     let strings = declare_strings(module, plan)?;
 
     let alloc_slow = module.declare_function(
@@ -238,6 +240,7 @@ fn declare_symbols(
 
     Ok(DeclaredSymbols {
         tail_sig,
+        case_sigs,
         cases,
         strings,
         closures: HashMap::new(),
@@ -256,26 +259,50 @@ fn declare_symbols(
     })
 }
 
+fn closed_label_sig(closed: &ClosedLabelAbi) -> Signature {
+    let mut sig = Signature::new(CallConv::Tail);
+    sig.params.push(AbiParam::new(types::I64));
+    sig.params.push(AbiParam::new(types::I64));
+    for param in &closed.params {
+        match *param {
+            | ClosedParamAbi::RawScalar(ty) => sig.params.push(AbiParam::new(raw_clif_type(ty))),
+            | ClosedParamAbi::Word => sig.params.push(AbiParam::new(types::I64)),
+            | ClosedParamAbi::FlattenedTuple { arity } => {
+                for _ in 0..arity {
+                    sig.params.push(AbiParam::new(types::I64));
+                }
+            }
+        }
+    }
+    sig.returns.push(AbiParam::new(types::I64));
+    sig
+}
+
 fn declare_cases(
     module: &mut cranelift_object::ObjectModule, entry: &NativeEntry, plan: &ModulePlan<'_>,
     tail_sig: &Signature,
-) -> Result<Vec<FuncId>, EmitError> {
+) -> Result<(Vec<FuncId>, Vec<Signature>), EmitError> {
     let mut cases = Vec::with_capacity(plan.cases.len());
+    let mut sigs = Vec::with_capacity(plan.cases.len());
     for case in &plan.cases {
+        let sig = if let Some(label) = case.label
+            && let Some(closed) = plan.closed_label(label)
+        {
+            closed_label_sig(closed)
+        } else {
+            tail_sig.clone()
+        };
         let id = if case.index == 0
             && let NativeEntry::Unit(symbol) = entry
         {
-            module.declare_function(symbol.as_str(), Linkage::Export, tail_sig)?
+            module.declare_function(symbol.as_str(), Linkage::Export, &sig)?
         } else {
-            module.declare_function(
-                &format!("zydeco_case_{}", case.index),
-                Linkage::Local,
-                tail_sig,
-            )?
+            module.declare_function(&format!("zydeco_case_{}", case.index), Linkage::Local, &sig)?
         };
         cases.push(id);
+        sigs.push(sig);
     }
-    Ok(cases)
+    Ok((cases, sigs))
 }
 
 fn declare_strings(

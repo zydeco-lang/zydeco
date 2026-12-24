@@ -6,10 +6,11 @@
 //! `AddrOffset`, and peeled local `LetLabel` / `CoCase` arm parameters. Every promoted `DefId`
 //! is excluded from GC root spilling (`live_root_variables`).
 
-use crate::plan::{Case, ModulePlan};
+use crate::plan::{Case, ClosedParamAbi, ModulePlan};
 use cranelift_codegen::ir::{Type, types};
 use std::collections::{HashMap, HashSet};
 use zydeco_machine::word::ScalarRepresentation;
+use zydeco_stackir::low::LocalUnboxing;
 use zydeco_stackir::low::layout::StackWord;
 use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, LabelKind, SpsLowArena, Stack, StackId, VPatId,
@@ -22,21 +23,36 @@ use zydeco_syntax::{FloatType, IntegerType, PrimitiveType};
 
 pub(crate) const MAX_PEELED_LABEL_ARGS: usize = 16;
 
-/// Peel up to `MAX_PEELED_LABEL_ARGS` leading `LetArg`s consuming the ambient stack `•`.
-pub(crate) fn peel_leading_let_args(
-    plan: &ModulePlan<'_>, mut body: CompuId,
-) -> (Vec<VPatId>, CompuId) {
+/// Peel up to `limit` leading `LetArg`s consuming the ambient stack `•`, returning `(pat, tail)`.
+pub(crate) fn peel_leading_let_args_with_tails(
+    arena: &SpsLowArena, unboxing: &LocalUnboxing, mut body: CompuId, limit: usize,
+) -> Vec<(VPatId, CompuId)> {
     let mut peeled = Vec::new();
-    while peeled.len() < MAX_PEELED_LABEL_ARGS
+    while peeled.len() < limit
         && let Computation::LetArg(sps::LetArg { binder: sps::Cons(pat, _), bindee, tail }) =
-            plan.arena.inner.compus[&body]
-        && matches!(plan.arena.inner.stacks[&bindee], Stack::Var(_))
-        && !plan.layout.unboxing().patterns.contains(pat)
+            arena.inner.compus[&body]
+        && matches!(arena.inner.stacks[&bindee], Stack::Var(_))
+        && !unboxing.patterns.contains(pat)
     {
-        peeled.push(pat);
+        peeled.push((pat, tail));
         body = tail;
     }
-    (peeled, body)
+    peeled
+}
+
+/// Peel up to `MAX_PEELED_LABEL_ARGS` leading `LetArg`s consuming the ambient stack `•`.
+pub(crate) fn peel_leading_let_args(
+    plan: &ModulePlan<'_>, body: CompuId,
+) -> (Vec<VPatId>, CompuId) {
+    let pairs = peel_leading_let_args_with_tails(
+        plan.arena,
+        plan.layout.unboxing(),
+        body,
+        MAX_PEELED_LABEL_ARGS,
+    );
+    let inner_body = pairs.last().map_or(body, |&(_, tail)| tail);
+    let patterns = pairs.into_iter().map(|(pat, _)| pat).collect();
+    (patterns, inner_body)
 }
 
 /// If `body` is a `CoCase` over ambient `•`, return each unique `dtor.idx` arm with its
@@ -85,17 +101,37 @@ impl RawScalarPlan {
             plan,
             def_origins: HashMap::new(),
             def_loop_depth: HashMap::new(),
+            pinned_raw: HashSet::new(),
             known_boxed_scalars: HashMap::new(),
             local_labels: HashMap::new(),
             uses: HashMap::new(),
             visited: HashSet::new(),
         };
+        let mut start_body = case.body;
         if let Some(entry) = case.entry {
             for (_, pat) in plan.layout.entry(entry) {
                 collector.record_pattern_protocols(pat);
             }
+        } else if let Some(label) = case.label
+            && let Some(closed) = plan.closed_label(label)
+        {
+            for (abi, &pat) in closed.params.iter().zip(&closed.patterns) {
+                match *abi {
+                    | ClosedParamAbi::RawScalar(ty) => {
+                        if let ValuePattern::Var(def) = plan.arena.inner.vpats[&pat] {
+                            collector.def_origins.insert(def, DefOrigin::Fixed(ty));
+                            collector.def_loop_depth.insert(def, 0);
+                            collector.pinned_raw.insert(def);
+                        }
+                    }
+                    | ClosedParamAbi::Word | ClosedParamAbi::FlattenedTuple { .. } => {
+                        collector.record_pattern_protocols(pat);
+                    }
+                }
+            }
+            start_body = closed.inner_body;
         }
-        collector.visit_compu(case.body, 0);
+        collector.visit_compu(start_body, 0);
         collector.solve()
     }
 
@@ -168,6 +204,7 @@ struct Collector<'a> {
     plan: &'a ModulePlan<'a>,
     def_origins: HashMap<DefId, DefOrigin>,
     def_loop_depth: HashMap<DefId, usize>,
+    pinned_raw: HashSet<DefId>,
     known_boxed_scalars: HashMap<DefId, ScalarType>,
     local_labels: HashMap<DefId, LocalLabelShape>,
     uses: HashMap<DefId, Vec<DefUse>>,
@@ -456,7 +493,39 @@ impl Collector<'_> {
 
     fn visit_jump_label(&mut self, jump: &sps::JumpLabel, loop_depth: usize) {
         let (table, stack) = match self.local_labels.get_mut(&jump.label) {
-            | None => return self.visit_escaping_stack(jump.stack, loop_depth),
+            | None => {
+                if let Some(closed) = self.plan.closed_label(jump.label) {
+                    let (syntactic, rest) =
+                        self.plan.layout.peel_args(jump.stack, closed.params.len());
+                    for (abi, val) in closed.params.iter().zip(syntactic) {
+                        match *abi {
+                            | ClosedParamAbi::RawScalar(ty) => {
+                                if let Value::Var(src) = self.arena.inner.values[&val] {
+                                    self.record_use(src, DefUse::RawOp(ty));
+                                } else {
+                                    self.visit_escaping_value(val, loop_depth);
+                                }
+                            }
+                            | ClosedParamAbi::Word => {
+                                self.visit_escaping_value(val, loop_depth);
+                            }
+                            | ClosedParamAbi::FlattenedTuple { .. } => {
+                                match &self.arena.inner.values[&val] {
+                                    | Value::VCons(sps::VCons { items }) => {
+                                        for &item in items {
+                                            self.visit_escaping_value(item, loop_depth);
+                                        }
+                                    }
+                                    | _ => self.visit_escaping_value(val, loop_depth),
+                                }
+                            }
+                        }
+                    }
+                    self.visit_escaping_stack(rest, loop_depth);
+                    return;
+                }
+                return self.visit_escaping_stack(jump.stack, loop_depth);
+            }
             | Some(LocalLabelShape::Plain(table)) => (table, jump.stack),
             | Some(LocalLabelShape::CoCase { fallback_reached, arms }) => {
                 if let Stack::Tag(sps::Cons(dtor, after_tag)) =
@@ -622,6 +691,9 @@ impl Collector<'_> {
             let candidates: Vec<(DefId, ScalarType)> =
                 raw_defs.iter().map(|(&d, &t)| (d, t)).collect();
             for (def, ty) in candidates {
+                if self.pinned_raw.contains(&def) {
+                    continue;
+                }
                 let def_depth = self.def_loop_depth[&def];
                 let mut raw_uses = 0usize;
                 let mut escape_count = 0usize;

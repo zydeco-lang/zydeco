@@ -1,15 +1,41 @@
 use crate::EmitError;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::raw_scalars::peel_leading_let_args_with_tails;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use zydeco_abi::DirectTextOp;
 use zydeco_stackir::SpsLowProgram;
-use zydeco_stackir::low::layout::CallLayout;
+use zydeco_stackir::low::layout::{CallLayout, StackWord};
 use zydeco_stackir::low::representation::{RepresentationPolicy, RepresentationStrategy};
 use zydeco_stackir::low::scalar::ScalarPlans;
 use zydeco_stackir::low::syntax::{
-    self as sps, CompuId, Computation, DefId, ExternalFunction, LetLabel, SpsLowArena, Value,
-    ValueExt, ValueId,
+    self as sps, CompuId, Computation, DefId, EntryProtocol, ExternalFunction, LabelKind, LetLabel,
+    SpsLowArena, StackId, VPatId, Value, ValueExt, ValueId, ValuePattern,
 };
-use zydeco_syntax::{ForeignImport, ForeignLibraryName, HostOp, Literal, UnitImport};
+use zydeco_stackir::protocol::ValueProtocol;
+use zydeco_syntax::scalar::ScalarType;
+use zydeco_syntax::{
+    ForeignImport, ForeignLibraryName, HostOp, Literal, PrimitiveOp, PrimitiveType, UnitImport,
+};
+
+pub(crate) const MAX_CLOSED_LABEL_REGS: usize = 8;
+
+/// ABI classification for one peeled leading `LetArg` parameter of a `LabelKind::Closed` case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ClosedParamAbi {
+    /// Passed directly in a raw Cranelift `I64`, `F32`, or `F64` register.
+    RawScalar(ScalarType),
+    /// Passed as one tagged machine `Word` (`I64`) register and rooted across GC safepoints.
+    Word,
+    /// A peeled `VCons` of simple fields flattened into `arity` direct `Word` registers.
+    FlattenedTuple { arity: usize },
+}
+
+/// Cross-case direct-register calling convention for one reachable `LabelKind::Closed` label.
+#[derive(Clone, Debug)]
+pub(crate) struct ClosedLabelAbi {
+    pub(crate) params: Vec<ClosedParamAbi>,
+    pub(crate) patterns: Vec<VPatId>,
+    pub(crate) inner_body: CompuId,
+}
 
 /// A first-order native procedure compiled as its own `CallConv::Tail` function.
 #[derive(Clone, Copy)]
@@ -31,6 +57,7 @@ pub(crate) struct ModulePlan<'p> {
     pub(crate) arena: &'p SpsLowArena,
     pub(crate) cases: Vec<Case>,
     pub(crate) case_labels: HashMap<DefId, usize>,
+    pub(crate) closed_labels: HashMap<DefId, ClosedLabelAbi>,
     pub(crate) static_strings: Vec<StaticStringLiteral>,
     pub(crate) string_indices: HashMap<ValueId, usize>,
     pub(crate) host_roles: BTreeSet<HostOp>,
@@ -52,11 +79,17 @@ impl<'p> ModulePlan<'p> {
         let (host_roles, foreign_imports, foreign_libraries, unit_imports) = collect_externs(arena);
         let layout = CallLayout::new(program, &strategy)?;
         let scalars = ScalarPlans::new(program, strategy.scalar_boxing());
+        let closed_labels = if strategy == RepresentationStrategy::Boxed {
+            HashMap::new()
+        } else {
+            analyze_closed_labels(arena, &cases, &case_labels, &layout, &scalars)
+        };
 
         Ok(Self {
             arena,
             cases,
             case_labels,
+            closed_labels,
             static_strings,
             string_indices,
             host_roles,
@@ -73,9 +106,502 @@ impl<'p> ModulePlan<'p> {
         self.case_labels.contains_key(&def)
     }
 
+    pub(crate) fn closed_label(&self, def: DefId) -> Option<&ClosedLabelAbi> {
+        self.closed_labels.get(&def)
+    }
+
     pub(crate) fn raw_scalars_enabled(&self) -> bool {
         self.strategy != RepresentationStrategy::Boxed
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScalarState {
+    Top,
+    Scalar(ScalarType),
+    Boxed,
+}
+
+impl ScalarState {
+    fn meet(self, other: Self) -> Self {
+        match (self, other) {
+            | (Self::Top, x) | (x, Self::Top) => x,
+            | (Self::Scalar(a), Self::Scalar(b)) if a == b => Self::Scalar(a),
+            | _ => Self::Boxed,
+        }
+    }
+}
+
+fn scalar_of_primitive(primitive: PrimitiveType) -> Option<ScalarType> {
+    match primitive {
+        | PrimitiveType::Integer(ty) => Some(ScalarType::Integer(ty)),
+        | PrimitiveType::Float(ty) => Some(ScalarType::Float(ty)),
+        | PrimitiveType::Char | PrimitiveType::String | PrimitiveType::ByteArray => None,
+    }
+}
+
+fn scalar_of_protocol(protocol: &ValueProtocol) -> Option<ScalarType> {
+    match *protocol {
+        | ValueProtocol::Primitive(prim) => scalar_of_primitive(prim),
+        | _ => None,
+    }
+}
+
+fn scalar_of_op(op: PrimitiveOp) -> ScalarType {
+    match op {
+        | PrimitiveOp::Integer(ty, _) => ScalarType::Integer(ty),
+        | PrimitiveOp::Float(ty, _) => ScalarType::Float(ty),
+    }
+}
+
+struct ClosedLabelCollector<'a> {
+    arena: &'a SpsLowArena,
+    case_labels: &'a HashMap<DefId, usize>,
+    layout: &'a CallLayout<'a>,
+    scalars: &'a ScalarPlans,
+    closed_defs: HashSet<DefId>,
+    reachable_cases: HashSet<usize>,
+    worklist: Vec<usize>,
+    visited_compus: HashSet<CompuId>,
+    closed_jumps: HashMap<DefId, Vec<StackId>>,
+    value_ref_labels: HashSet<DefId>,
+    unboxed_tuple_vars: HashMap<DefId, usize>,
+    def_scalars: HashMap<DefId, ScalarState>,
+    def_aliases: Vec<(DefId, DefId)>,
+}
+
+impl ClosedLabelCollector<'_> {
+    fn record_def_state(&mut self, def: DefId, state: ScalarState) {
+        self.def_scalars.entry(def).and_modify(|cur| *cur = cur.meet(state)).or_insert(state);
+    }
+
+    fn record_pattern_protocols(&mut self, root: VPatId) {
+        let mut stack = vec![root];
+        while let Some(pat_id) = stack.pop() {
+            match &self.arena.inner.vpats[&pat_id] {
+                | ValuePattern::Hole(_) | ValuePattern::Triv(_) => {}
+                | ValuePattern::Var(def) => {
+                    if let Some(proto) = self.arena.inner.pattern_protocols.get(pat_id)
+                        && let Some(ty) = scalar_of_protocol(proto)
+                    {
+                        self.record_def_state(*def, ScalarState::Scalar(ty));
+                    }
+                }
+                | ValuePattern::Ctor(sps::Ctor(_, body)) => stack.push(*body),
+                | ValuePattern::Alias(sps::Alias(pats)) => stack.extend(pats.iter().copied()),
+                | ValuePattern::VCons(sps::VCons { items }) => stack.extend(items.iter().copied()),
+            }
+        }
+    }
+
+    fn mark_case_reachable(&mut self, label: DefId) {
+        if let Some(&idx) = self.case_labels.get(&label)
+            && self.reachable_cases.insert(idx)
+        {
+            self.worklist.push(idx);
+        }
+    }
+
+    fn value_scalar_hint(&self, val: ValueId) -> Option<ScalarState> {
+        if let Some(proto) = self.arena.inner.value_protocols.get(val)
+            && !matches!(proto, ValueProtocol::Unknown)
+        {
+            return Some(scalar_of_protocol(proto).map_or(ScalarState::Boxed, ScalarState::Scalar));
+        }
+        match &self.arena.inner.values[&val] {
+            | Value::Literal(lit) => {
+                Some(ScalarType::of_literal(lit).map_or(ScalarState::Boxed, ScalarState::Scalar))
+            }
+            | Value::Primitive(prim) => Some(ScalarState::Scalar(scalar_of_op(prim.operation))),
+            | _ => None,
+        }
+    }
+
+    fn visit_value(&mut self, root: ValueId) {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            match &self.arena.inner.values[&id] {
+                | Value::Hole(_) | Value::Triv(_) | Value::Literal(_) => {}
+                | Value::Var(def) => {
+                    if self.closed_defs.contains(def) {
+                        self.value_ref_labels.insert(*def);
+                    }
+                }
+                | Value::Ext(ValueExt::Block(block)) => {
+                    if let Some(EntryProtocol::Continuation(proto)) =
+                        self.arena.inner.entry_protocols.get(id)
+                        && let sps::EntryParameters::Continuation { result, .. } = block.entry
+                        && let ValuePattern::Var(def) = self.arena.inner.vpats[&result]
+                        && let Some(ty) = scalar_of_protocol(proto)
+                    {
+                        self.record_def_state(def, ScalarState::Scalar(ty));
+                    }
+                    self.mark_case_reachable(block.label);
+                }
+                | Value::Ext(ValueExt::ClosurePackage(sps::ClosurePackage {
+                    environment,
+                    code,
+                })) => {
+                    stack.push(*environment);
+                    stack.push(*code);
+                }
+                | Value::Ctor(sps::Ctor(_, body)) => stack.push(*body),
+                | Value::VCons(sps::VCons { items }) => stack.extend(items.iter().copied()),
+                | Value::AddrOffset(sps::AddrOffset { base, displacement }) => {
+                    stack.push(*base);
+                    stack.push(*displacement);
+                }
+                | Value::Primitive(sps::Primitive { operands, .. }) => {
+                    stack.extend(operands.iter().copied());
+                }
+            }
+        }
+    }
+
+    fn visit_stack(&mut self, id: StackId) {
+        for word in self.layout.stack(id) {
+            if let StackWord::Value(value) = word {
+                self.visit_value(value);
+            }
+        }
+    }
+
+    fn visit_compu(&mut self, root: CompuId) {
+        zydeco_foundation::stack::maybe_grow(|| self.visit_compu_inner(root))
+    }
+
+    fn visit_compu_inner(&mut self, mut id: CompuId) {
+        loop {
+            if !self.visited_compus.insert(id) {
+                return;
+            }
+            if let Some(call) = self.scalars.memory(id) {
+                for binding in &call.address_bindings {
+                    self.visit_value(binding.value);
+                    self.record_pattern_protocols(binding.binder);
+                }
+                for &input in &call.inputs {
+                    self.visit_value(input);
+                }
+                self.visit_value(call.store_address);
+                for &load_addr in &call.load_addresses {
+                    self.visit_value(load_addr);
+                }
+                id = call.next;
+                continue;
+            }
+            match &self.arena.inner.compus[&id] {
+                | Computation::Hole(sps::SHole(stack))
+                | Computation::ExternCall(sps::ExternCall { stack, .. }) => {
+                    self.visit_stack(*stack);
+                    return;
+                }
+                | Computation::ProductMatch(sps::SProductMatch { scrut, binder, body }) => {
+                    self.visit_value(*scrut);
+                    self.record_pattern_protocols(*binder);
+                    id = *body;
+                }
+                | Computation::CoprodMatch(sps::SCoprodMatch { scrut, arms }) => {
+                    self.visit_value(*scrut);
+                    for arm in arms {
+                        self.record_pattern_protocols(arm.binder);
+                        self.visit_compu(arm.tail);
+                    }
+                    return;
+                }
+                | Computation::Compare(sps::CompareBranch {
+                    operands,
+                    when_true,
+                    when_false,
+                    ..
+                }) => {
+                    for &operand in operands {
+                        self.visit_value(operand);
+                    }
+                    self.visit_compu(*when_true);
+                    self.visit_compu(*when_false);
+                    return;
+                }
+                | Computation::LetValue(sps::LetValue { binder, bindee, tail }) => {
+                    if !self.scalars.elided(id) {
+                        self.visit_value(*bindee);
+                        self.record_let_value(*binder, *bindee);
+                    }
+                    id = *tail;
+                }
+                | Computation::LetStack(sps::LetStack { bindee, tail, .. }) => {
+                    self.visit_stack(*bindee);
+                    id = *tail;
+                }
+                | Computation::LetArg(sps::LetArg { binder: sps::Cons(pat, _), bindee, tail }) => {
+                    self.visit_stack(*bindee);
+                    self.record_pattern_protocols(*pat);
+                    id = *tail;
+                }
+                | Computation::CoCase(sps::SCoMatch { scrut, arms }) => {
+                    self.visit_stack(*scrut);
+                    for arm in arms {
+                        self.visit_compu(arm.tail);
+                    }
+                    return;
+                }
+                | Computation::Memory(sps::MemoryStep::Load { scalar, address, result, next }) => {
+                    self.visit_value(*address);
+                    self.record_pattern_protocols(*result);
+                    if let ValuePattern::Var(def) = self.arena.inner.vpats[result]
+                        && let Some(ty) = scalar.value_type()
+                    {
+                        self.record_def_state(def, ScalarState::Scalar(ty));
+                    }
+                    id = *next;
+                }
+                | Computation::Memory(sps::MemoryStep::Store { address, value, next, .. }) => {
+                    self.visit_value(*address);
+                    self.visit_value(*value);
+                    id = *next;
+                }
+                | Computation::Ext(sps::CompuExt::Jump(sps::Jump { target, argument, stack })) => {
+                    self.visit_value(*target);
+                    self.visit_value(argument.word().1);
+                    self.visit_stack(*stack);
+                    return;
+                }
+                | Computation::Ext(sps::CompuExt::LetLabel(let_label)) => {
+                    if let_label.kind == LabelKind::Local {
+                        self.visit_compu(let_label.body);
+                    }
+                    id = let_label.tail;
+                }
+                | Computation::Ext(sps::CompuExt::JumpLabel(sps::JumpLabel { label, stack })) => {
+                    self.visit_stack(*stack);
+                    if self.closed_defs.contains(label) {
+                        self.closed_jumps.entry(*label).or_default().push(*stack);
+                        self.mark_case_reachable(*label);
+                    }
+                    return;
+                }
+                | Computation::Ext(sps::CompuExt::OpenClosure(sps::OpenClosure {
+                    package,
+                    environment,
+                    code,
+                    body,
+                })) => {
+                    self.visit_value(*package);
+                    self.record_pattern_protocols(*environment);
+                    self.record_pattern_protocols(*code);
+                    id = *body;
+                }
+                | Computation::Ext(sps::CompuExt::OpenContinuation(sps::OpenContinuation {
+                    package,
+                    code,
+                    body,
+                })) => {
+                    self.visit_stack(*package);
+                    self.record_pattern_protocols(*code);
+                    id = *body;
+                }
+            }
+        }
+    }
+
+    fn record_let_value(&mut self, binder: VPatId, bindee: ValueId) {
+        self.record_pattern_protocols(binder);
+        let ValuePattern::Var(def) = self.arena.inner.vpats[&binder] else {
+            return;
+        };
+        if let Value::VCons(sps::VCons { items }) = &self.arena.inner.values[&bindee]
+            && self.layout.unboxing().unboxed_vars.get(def).copied() == Some(items.len())
+        {
+            self.unboxed_tuple_vars.insert(def, items.len());
+            return;
+        }
+        if let Some(hint) = self.value_scalar_hint(bindee) {
+            self.record_def_state(def, hint);
+        } else if let Value::Var(src) = self.arena.inner.values[&bindee]
+            && !self.case_labels.contains_key(&src)
+        {
+            self.def_aliases.push((def, src));
+        } else {
+            self.record_def_state(def, ScalarState::Boxed);
+        }
+    }
+
+    fn propagate_aliases(&mut self) {
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &(dst, src) in &self.def_aliases {
+                let src_state = self.def_scalars.get(&src).copied().unwrap_or(ScalarState::Boxed);
+                let prev = self.def_scalars.get(&dst).copied().unwrap_or(ScalarState::Top);
+                let next = prev.meet(src_state);
+                if next != prev {
+                    self.def_scalars.insert(dst, next);
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    fn arg_matches_scalar(&self, val: ValueId, expected: ScalarType) -> bool {
+        if let Some(proto) = self.arena.inner.value_protocols.get(val)
+            && !matches!(proto, ValueProtocol::Unknown)
+            && scalar_of_protocol(proto) != Some(expected)
+        {
+            return false;
+        }
+        match &self.arena.inner.values[&val] {
+            | Value::Literal(lit) => ScalarType::of_literal(lit) == Some(expected),
+            | Value::Primitive(prim) => scalar_of_op(prim.operation) == expected,
+            | Value::Var(def) => {
+                !self.case_labels.contains_key(def)
+                    && !self.layout.unboxing().unboxed_vars.contains_key(def)
+                    && self.def_scalars.get(def) == Some(&ScalarState::Scalar(expected))
+            }
+            | _ => false,
+        }
+    }
+
+    fn arg_matches_tuple(&self, val: ValueId, arity: usize) -> bool {
+        match &self.arena.inner.values[&val] {
+            | Value::VCons(sps::VCons { items }) => items.len() == arity,
+            | Value::Var(def) => self.unboxed_tuple_vars.get(def).copied() == Some(arity),
+            | _ => false,
+        }
+    }
+
+    fn is_simple_tuple_pattern(&self, pat_id: VPatId) -> Option<usize> {
+        let ValuePattern::VCons(sps::VCons { items }) = &self.arena.inner.vpats[&pat_id] else {
+            return None;
+        };
+        if items.is_empty() {
+            return None;
+        }
+        let all_simple = items.iter().all(|&item| match self.arena.inner.vpats[&item] {
+            | ValuePattern::Hole(_) | ValuePattern::Triv(_) => true,
+            | ValuePattern::Var(def) => {
+                !self.case_labels.contains_key(&def)
+                    && !self.layout.unboxing().unboxed_vars.contains_key(def)
+            }
+            | ValuePattern::Ctor(_) | ValuePattern::Alias(_) | ValuePattern::VCons(_) => false,
+        });
+        all_simple.then_some(items.len())
+    }
+
+    fn raw_scalar_param(
+        &self, pat: VPatId, incoming: &[Vec<ValueId>], slot: usize,
+    ) -> Option<ScalarType> {
+        let ValuePattern::Var(def) = self.arena.inner.vpats[&pat] else {
+            return None;
+        };
+        if self.case_labels.contains_key(&def)
+            || self.layout.unboxing().unboxed_vars.contains_key(def)
+        {
+            return None;
+        }
+        let proto = self.arena.inner.pattern_protocols.get(pat)?;
+        let ty = scalar_of_protocol(proto)?;
+        incoming.iter().all(|args| self.arg_matches_scalar(args[slot], ty)).then_some(ty)
+    }
+
+    fn finish(mut self, cases: &[Case]) -> HashMap<DefId, ClosedLabelAbi> {
+        self.reachable_cases.insert(0);
+        self.worklist.push(0);
+        while let Some(case_idx) = self.worklist.pop() {
+            let case = cases[case_idx];
+            if let Some(entry) = case.entry {
+                for (_, pat) in self.layout.entry(entry) {
+                    self.record_pattern_protocols(pat);
+                }
+            }
+            self.visit_compu(case.body);
+        }
+        self.propagate_aliases();
+
+        let mut out = HashMap::new();
+        for case in cases {
+            let Some(label) = case.label else { continue };
+            if !self.closed_defs.contains(&label) || self.value_ref_labels.contains(&label) {
+                continue;
+            }
+            let Some(jumps) = self.closed_jumps.get(&label) else { continue };
+            if jumps.is_empty() {
+                continue;
+            }
+            let peeled_pairs = peel_leading_let_args_with_tails(
+                self.arena,
+                self.layout.unboxing(),
+                case.body,
+                MAX_CLOSED_LABEL_REGS,
+            );
+            if peeled_pairs.is_empty() {
+                continue;
+            }
+            let incoming: Vec<Vec<ValueId>> = jumps
+                .iter()
+                .map(|&stack| self.layout.peel_args(stack, peeled_pairs.len()).0)
+                .collect();
+            let min_args = incoming.iter().map(Vec::len).min().unwrap_or(0);
+            if min_args == 0 {
+                continue;
+            }
+
+            let mut params = Vec::with_capacity(min_args);
+            let mut patterns = Vec::with_capacity(min_args);
+            let mut used_regs = 0usize;
+            for (slot, &(pat, _)) in peeled_pairs.iter().take(min_args).enumerate() {
+                if used_regs >= MAX_CLOSED_LABEL_REGS {
+                    break;
+                }
+                let abi = if let Some(ty) = self.raw_scalar_param(pat, &incoming, slot) {
+                    used_regs += 1;
+                    ClosedParamAbi::RawScalar(ty)
+                } else if let Some(arity) = self.is_simple_tuple_pattern(pat)
+                    && used_regs + arity <= MAX_CLOSED_LABEL_REGS
+                    && incoming.iter().all(|args| self.arg_matches_tuple(args[slot], arity))
+                {
+                    used_regs += arity;
+                    ClosedParamAbi::FlattenedTuple { arity }
+                } else {
+                    used_regs += 1;
+                    ClosedParamAbi::Word
+                };
+                params.push(abi);
+                patterns.push(pat);
+            }
+            let inner_body = peeled_pairs[params.len() - 1].1;
+            out.insert(label, ClosedLabelAbi { params, patterns, inner_body });
+        }
+        out
+    }
+}
+
+fn analyze_closed_labels<'a>(
+    arena: &'a SpsLowArena, cases: &[Case], case_labels: &'a HashMap<DefId, usize>,
+    layout: &'a CallLayout<'a>, scalars: &'a ScalarPlans,
+) -> HashMap<DefId, ClosedLabelAbi> {
+    let closed_defs: HashSet<DefId> = cases
+        .iter()
+        .filter_map(|case| case.entry.is_none().then_some(case.label).flatten())
+        .collect();
+    if closed_defs.is_empty() {
+        return HashMap::new();
+    }
+    let collector = ClosedLabelCollector {
+        arena,
+        case_labels,
+        layout,
+        scalars,
+        closed_defs,
+        reachable_cases: HashSet::new(),
+        worklist: Vec::new(),
+        visited_compus: HashSet::new(),
+        closed_jumps: HashMap::new(),
+        value_ref_labels: HashSet::new(),
+        unboxed_tuple_vars: HashMap::new(),
+        def_scalars: HashMap::new(),
+        def_aliases: Vec::new(),
+    };
+    collector.finish(cases)
 }
 
 fn collect_cases(arena: &SpsLowArena, root: CompuId) -> (Vec<Case>, HashMap<DefId, usize>) {
@@ -279,5 +805,218 @@ mod tests {
             assert!(!raw.contains(b), "{strategy} must pop the shortfall as a word");
             assert!(!raw.contains(x) && !raw.contains(y), "{strategy} must root both captures");
         }
+    }
+
+    fn build_let_args(arena: &mut SpsLowArena, pats: &[VPatId], mut tail: CompuId) -> CompuId {
+        for &pat in pats.iter().rev() {
+            let bindee = StackVar.build(arena, None);
+            tail = LetArg { binder: Cons(pat, StackVar), bindee, tail }.build(arena, None);
+        }
+        tail
+    }
+
+    fn push_args(arena: &mut SpsLowArena, vals: &[ValueId], mut rest: StackId) -> StackId {
+        for &val in vals.iter().rev() {
+            rest = Cons(val, rest).build(arena, None);
+        }
+        rest
+    }
+
+    #[test]
+    fn closed_label_abi_promotes_scalars_and_tuples_and_disables_when_boxed() {
+        use super::ClosedParamAbi;
+        use zydeco_stackir::protocol::ValueProtocol;
+        use zydeco_syntax::{FloatType, IntegerType, PrimitiveType, scalar::ScalarType};
+
+        let mut arena = SpsLowArena::default();
+        let [label, p_i, p_f, p_t1, p_t2, p_w, p_u, k_var] =
+            std::array::from_fn(|_| arena.admin.fresh_def());
+        let pat_i = p_i.build(&mut arena, None);
+        arena.inner.pattern_protocols.insert_new(
+            pat_i,
+            ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int64)),
+        );
+        let pat_f = p_f.build(&mut arena, None);
+        arena
+            .inner
+            .pattern_protocols
+            .insert_new(pat_f, ValueProtocol::Primitive(PrimitiveType::Float(FloatType::Float64)));
+        let pat_t1 = p_t1.build(&mut arena, None);
+        let pat_t2 = p_t2.build(&mut arena, None);
+        let pat_tuple = VCons::new(vec![pat_t1, pat_t2]).build(&mut arena, None);
+        let pat_w = p_w.build(&mut arena, None);
+        let pat_u = p_u.build(&mut arena, None);
+        arena
+            .inner
+            .pattern_protocols
+            .insert_new(pat_u, ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int)));
+        let body = SHole(StackVar.build(&mut arena, None)).build(&mut arena, None);
+        let body = build_let_args(&mut arena, &[pat_i, pat_f, pat_tuple, pat_w, pat_u], body);
+
+        let v_i = Literal::Integer(IntegerLiteral::Int64(7)).build(&mut arena, None);
+        let v_f = Literal::Float(FloatLiteral::Float64(1.5_f64.to_bits())).build(&mut arena, None);
+        let t_a = Literal::Integer(IntegerLiteral::Int(1)).build(&mut arena, None);
+        let t_b = Literal::Integer(IntegerLiteral::Int(2)).build(&mut arena, None);
+        let v_tup = VCons::new(vec![t_a, t_b]).build(&mut arena, None);
+        let v_w = Literal::Integer(IntegerLiteral::Int64(9)).build(&mut arena, None);
+        let v_u = Literal::Integer(IntegerLiteral::Int64(10)).build(&mut arena, None);
+        let ambient = StackVar.build(&mut arena, None);
+        let stack = push_args(&mut arena, &[v_i, v_f, v_tup, v_w, v_u], ambient);
+        let jump = JumpLabel { label, stack }.build(&mut arena, None);
+
+        let k_block = Block {
+            label: k_var,
+            entry: EntryParameters::Closure { environment: Hole.build(&mut arena, None) },
+            body: jump,
+        }
+        .build(&mut arena, None);
+        let call_k = Jump {
+            target: k_block,
+            argument: EntryArgument::Closure { environment: Triv.build(&mut arena, None) },
+            stack: StackVar.build(&mut arena, None),
+        }
+        .build(&mut arena, None);
+        let root =
+            LetLabel { label, kind: LabelKind::Closed, recursive: false, body, tail: call_k }
+                .build(&mut arena, None);
+
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+        let boxed = ModulePlan::new(&program, RepresentationStrategy::Boxed).unwrap();
+        assert!(boxed.closed_label(label).is_none());
+
+        for strategy in [
+            RepresentationStrategy::Direct,
+            RepresentationStrategy::Local,
+            RepresentationStrategy::Shared,
+        ] {
+            let plan = ModulePlan::new(&program, strategy).unwrap();
+            let closed = plan.closed_label(label).expect("closed label must be promoted");
+            assert_eq!(
+                closed.params,
+                vec![
+                    ClosedParamAbi::RawScalar(ScalarType::Integer(IntegerType::Int64)),
+                    ClosedParamAbi::RawScalar(ScalarType::Float(FloatType::Float64)),
+                    ClosedParamAbi::FlattenedTuple { arity: 2 },
+                    ClosedParamAbi::Word,
+                    ClosedParamAbi::Word,
+                ],
+                "{strategy}"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_label_abi_handles_shortfall_dead_labels_and_reg_cap() {
+        use super::{ClosedParamAbi, MAX_CLOSED_LABEL_REGS};
+        use zydeco_stackir::protocol::ValueProtocol;
+        use zydeco_syntax::{IntegerType, PrimitiveType, scalar::ScalarType};
+
+        // Shortfall JumpLabel limits peeled parameter count.
+        let mut arena = SpsLowArena::default();
+        let [label, a, b] = std::array::from_fn(|_| arena.admin.fresh_def());
+        let pat_a = a.build(&mut arena, None);
+        arena
+            .inner
+            .pattern_protocols
+            .insert_new(pat_a, ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int)));
+        let pat_b = b.build(&mut arena, None);
+        arena
+            .inner
+            .pattern_protocols
+            .insert_new(pat_b, ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int)));
+        let body = SHole(StackVar.build(&mut arena, None)).build(&mut arena, None);
+        let body = build_let_args(&mut arena, &[pat_a, pat_b], body);
+        let full_args = [
+            Literal::Integer(IntegerLiteral::Int(1)).build(&mut arena, None),
+            Literal::Integer(IntegerLiteral::Int(2)).build(&mut arena, None),
+        ];
+        let s_full = StackVar.build(&mut arena, None);
+        let j_full = JumpLabel { label, stack: push_args(&mut arena, &full_args, s_full) }
+            .build(&mut arena, None);
+        let short_arg = [Literal::Integer(IntegerLiteral::Int(3)).build(&mut arena, None)];
+        let s_short = StackVar.build(&mut arena, None);
+        let j_short = JumpLabel { label, stack: push_args(&mut arena, &short_arg, s_short) }
+            .build(&mut arena, None);
+        let cmp = CompareBranch {
+            operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+            operands: [
+                Literal::Integer(IntegerLiteral::Int(0)).build(&mut arena, None),
+                Literal::Integer(IntegerLiteral::Int(0)).build(&mut arena, None),
+            ],
+            when_true: j_full,
+            when_false: j_short,
+        }
+        .build(&mut arena, None);
+        let tail =
+            LetStack { binder: StackVar, bindee: StackVar.build(&mut arena, None), tail: cmp }
+                .build(&mut arena, None);
+        let root = LetLabel { label, kind: LabelKind::Closed, recursive: false, body, tail }
+            .build(&mut arena, None);
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+        let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+        assert_eq!(
+            plan.closed_label(label).unwrap().params,
+            vec![ClosedParamAbi::RawScalar(ScalarType::Integer(IntegerType::Int))]
+        );
+
+        // Unreachable Closed label (0 jumps) is skipped.
+        let mut arena = SpsLowArena::default();
+        let label = arena.admin.fresh_def();
+        let pat = arena.admin.fresh_def().build(&mut arena, None);
+        let body = SHole(StackVar.build(&mut arena, None)).build(&mut arena, None);
+        let body = build_let_args(&mut arena, &[pat], body);
+        let tail = SHole(StackVar.build(&mut arena, None)).build(&mut arena, None);
+        let root = LetLabel { label, kind: LabelKind::Closed, recursive: false, body, tail }
+            .build(&mut arena, None);
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+        assert!(
+            ModulePlan::new(&program, RepresentationStrategy::Local)
+                .unwrap()
+                .closed_label(label)
+                .is_none()
+        );
+
+        // Register budget caps flattened tuples at MAX_CLOSED_LABEL_REGS = 8.
+        let mut arena = SpsLowArena::default();
+        let label = arena.admin.fresh_def();
+        let mut pats = Vec::new();
+        let mut args = Vec::new();
+        for _ in 0..3 {
+            let fields: Vec<VPatId> =
+                (0..3).map(|_| arena.admin.fresh_def().build(&mut arena, None)).collect();
+            pats.push(VCons::new(fields).build(&mut arena, None));
+            let vals: Vec<ValueId> = (0..3)
+                .map(|i| Literal::Integer(IntegerLiteral::Int(i)).build(&mut arena, None))
+                .collect();
+            args.push(VCons::new(vals).build(&mut arena, None));
+        }
+        let body = SHole(StackVar.build(&mut arena, None)).build(&mut arena, None);
+        let body = build_let_args(&mut arena, &pats, body);
+        let s = StackVar.build(&mut arena, None);
+        let tail =
+            JumpLabel { label, stack: push_args(&mut arena, &args, s) }.build(&mut arena, None);
+        let root = LetLabel { label, kind: LabelKind::Closed, recursive: false, body, tail }
+            .build(&mut arena, None);
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+        let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+        let closed = plan.closed_label(label).unwrap();
+        assert_eq!(
+            closed.params,
+            vec![
+                ClosedParamAbi::FlattenedTuple { arity: 3 },
+                ClosedParamAbi::FlattenedTuple { arity: 3 },
+                ClosedParamAbi::Word,
+            ]
+        );
+        let total_regs: usize = closed
+            .params
+            .iter()
+            .map(|p| match *p {
+                | ClosedParamAbi::FlattenedTuple { arity } => arity,
+                | ClosedParamAbi::RawScalar(_) | ClosedParamAbi::Word => 1,
+            })
+            .sum();
+        assert!(total_regs <= MAX_CLOSED_LABEL_REGS);
+        assert_eq!(total_regs, 7);
     }
 }

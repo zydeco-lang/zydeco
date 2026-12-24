@@ -2,7 +2,7 @@ use crate::EmitError;
 use crate::externs;
 use crate::liveness::CaseLiveness;
 use crate::module::{DeclaredSymbols, UNIT_WORD};
-use crate::plan::{Case, ModulePlan};
+use crate::plan::{Case, ClosedLabelAbi, ClosedParamAbi, ModulePlan};
 use crate::raw_scalars::{
     RawScalarPlan, peel_leading_let_args, peel_local_cocase_arms, raw_clif_type,
 };
@@ -93,7 +93,7 @@ pub(crate) fn emit_case(
     let entry_block = builder.create_block();
     builder.append_block_params_for_function_params(entry_block);
     builder.switch_to_block(entry_block);
-    let params = builder.block_params(entry_block);
+    let params: Vec<ClifValue> = builder.block_params(entry_block).to_vec();
     let vmctx = params[0];
     let entry_sp = params[1];
     let sps_sp = builder.declare_var(types::I64);
@@ -121,6 +121,7 @@ pub(crate) fn emit_case(
         tail_sig_ref: None,
     };
 
+    let mut body = case.body;
     if let Some(entry) = case.entry {
         if let sps::EntryParameters::Continuation { result, .. } = entry
             && plan.layout.constructor_entry(result)
@@ -131,8 +132,13 @@ pub(crate) fn emit_case(
             let word = emitter.pop_sps_word();
             emitter.bind_pattern(pat, EvalValue::Word(word))?;
         }
+    } else if let Some(label) = case.label
+        && let Some(closed) = plan.closed_label(label)
+    {
+        emitter.bind_closed_params(closed, &params[2..])?;
+        body = closed.inner_body;
     }
-    emitter.emit_compu(case.body)?;
+    emitter.emit_compu(body)?;
     let target_config = emitter.module.target_config();
     emitter.builder.seal_all_blocks();
     emitter.builder.finalize(target_config);
@@ -932,6 +938,135 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         Ok(())
     }
 
+    fn bind_closed_params(
+        &mut self, closed: &ClosedLabelAbi, reg_params: &[ClifValue],
+    ) -> Result<(), EmitError> {
+        self.current_compu = closed.inner_body;
+        let has_ctor = closed.params.iter().zip(&closed.patterns).any(|(abi, &pat)| {
+            matches!(abi, ClosedParamAbi::Word) && self.pattern_contains_ctor(pat)
+        });
+        let temp_base = self.temp_vars.len();
+        let mut rooted = vec![None; reg_params.len()];
+        if has_ctor {
+            let mut slot = 0;
+            for abi in &closed.params {
+                match *abi {
+                    | ClosedParamAbi::RawScalar(_) => slot += 1,
+                    | ClosedParamAbi::Word => {
+                        rooted[slot] = Some(self.push_temp(reg_params[slot]));
+                        slot += 1;
+                    }
+                    | ClosedParamAbi::FlattenedTuple { arity } => {
+                        for offset in 0..arity {
+                            rooted[slot + offset] = Some(self.push_temp(reg_params[slot + offset]));
+                        }
+                        slot += arity;
+                    }
+                }
+            }
+        }
+        let mut slot = 0;
+        for (abi, &pat) in closed.params.iter().zip(&closed.patterns) {
+            match *abi {
+                | ClosedParamAbi::RawScalar(ty) => {
+                    let ValuePattern::Var(def) = self.arena.inner.vpats[&pat] else {
+                        unreachable!("raw scalar closed param must be a Var pattern");
+                    };
+                    self.bind_raw_var(def, ty, reg_params[slot]);
+                    slot += 1;
+                }
+                | ClosedParamAbi::Word => {
+                    let word =
+                        rooted[slot].map_or(reg_params[slot], |var| self.builder.use_var(var));
+                    self.bind_pattern(pat, EvalValue::Word(word))?;
+                    slot += 1;
+                }
+                | ClosedParamAbi::FlattenedTuple { arity } => {
+                    let ValuePattern::VCons(sps::VCons { items }) =
+                        self.arena.inner.vpats[&pat].clone()
+                    else {
+                        unreachable!("flattened tuple closed param must be a VCons pattern");
+                    };
+                    debug_assert_eq!(items.len(), arity);
+                    for (offset, item_pat) in items.into_iter().enumerate() {
+                        let idx = slot + offset;
+                        let word =
+                            rooted[idx].map_or(reg_params[idx], |var| self.builder.use_var(var));
+                        self.bind_pattern(item_pat, EvalValue::Word(word))?;
+                    }
+                    slot += arity;
+                }
+            }
+        }
+        debug_assert_eq!(slot, reg_params.len());
+        self.temp_vars.truncate(temp_base);
+        Ok(())
+    }
+
+    fn emit_jump_closed_label(
+        &mut self, label: DefId, closed: &ClosedLabelAbi, stack: StackId,
+    ) -> Result<(), EmitError> {
+        enum ClosedArg {
+            Raw(ClifValue),
+            Word(Variable),
+        }
+
+        let (syntactic, rest) = self.plan.layout.peel_args(stack, closed.params.len());
+        debug_assert_eq!(syntactic.len(), closed.params.len());
+        let temp_base = self.temp_vars.len();
+        let mut args = Vec::with_capacity(closed.params.len());
+        for (abi, val) in closed.params.iter().zip(syntactic) {
+            match *abi {
+                | ClosedParamAbi::RawScalar(ty) => {
+                    let (raw, _) = scalar::emit_raw_scalar(self, val, ty)?;
+                    args.push(ClosedArg::Raw(raw));
+                }
+                | ClosedParamAbi::Word => {
+                    let word = self.emit_word(val)?;
+                    args.push(ClosedArg::Word(self.push_temp(word)));
+                }
+                | ClosedParamAbi::FlattenedTuple { arity } => {
+                    match self.arena.inner.values[&val].clone() {
+                        | Value::VCons(sps::VCons { items }) => {
+                            debug_assert_eq!(items.len(), arity);
+                            for item in items {
+                                let word = self.emit_word(item)?;
+                                args.push(ClosedArg::Word(self.push_temp(word)));
+                            }
+                        }
+                        | Value::Var(_) => {
+                            let EvalValue::Unboxed(words) = self.emit_value(val)? else {
+                                unreachable!("verified unboxed tuple variable");
+                            };
+                            debug_assert_eq!(words.len(), arity);
+                            for word in words {
+                                args.push(ClosedArg::Word(self.push_temp(word)));
+                            }
+                        }
+                        | _ => unreachable!("verified flattened tuple argument"),
+                    }
+                }
+            }
+        }
+        self.emit_stack(rest)?;
+        let sp = self.current_sp();
+        let mut call_args = Vec::with_capacity(2 + args.len());
+        call_args.push(self.vmctx);
+        call_args.push(sp);
+        for arg in args {
+            match arg {
+                | ClosedArg::Raw(v) => call_args.push(v),
+                | ClosedArg::Word(var) => call_args.push(self.builder.use_var(var)),
+            }
+        }
+        self.temp_vars.truncate(temp_base);
+        let &case_index =
+            self.plan.case_labels.get(&label).ok_or(EmitError::MissingLabel(label))?;
+        let fref = self.func_ref(self.symbols.cases[case_index]);
+        self.builder.ins().return_call(fref, &call_args);
+        Ok(())
+    }
+
     fn emit_jump_label(&mut self, jump: sps::JumpLabel) -> Result<(), EmitError> {
         if let Some(target) = self.local_labels.get(&jump.label).cloned() {
             if !target.cocase_arms.is_empty() {
@@ -955,6 +1090,10 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             }
             self.local_labels.get_mut(&jump.label).expect("checked above").reached = true;
             return self.emit_jump_to_block(target.block, &target.peeled, jump.stack);
+        }
+
+        if let Some(closed) = self.plan.closed_label(jump.label).cloned() {
+            return self.emit_jump_closed_label(jump.label, &closed, jump.stack);
         }
 
         self.emit_stack(jump.stack)?;
