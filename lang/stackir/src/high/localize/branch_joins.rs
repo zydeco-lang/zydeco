@@ -1,10 +1,10 @@
-//! Branch-guarded continuation localization and Case-of-Join contraction.
+//! Branch-guarded continuation localization, Case-of-Join, Force-of-Join, and Projection-of-Join.
 //!
 //! Turns a local continuation guarding a `Compare` or `CoprodMatch` (`let • = (kont p -> M) in B`)
 //! into direct control flow or second-class `LetProc` join points so closure conversion lowers them
 //! to local labels rather than heap-allocated continuation packages.
 //!
-//! Two rewrites apply in post-order (inner branches first) under `BranchJoin` and `Full`:
+//! Four rewrites apply in post-order (inner branches first) under `BranchJoin` and `Full`:
 //! - **Case-of-Join**: when `M` (after any leading `LetProc`s that do not mention `p`) matches
 //!   constructors on `p` and at least one arm of `B` returns a known constructor directly, arms
 //!   reached by a single direct leaf with no residual dispatch consumer inline directly (binding
@@ -12,6 +12,15 @@
 //!   dispatch consumer factor into a shared `LetProc` (0-arg when the payload binder binds no
 //!   variables). Any dead let-bound nullary constructors eliminated by the rewrite are dropped on
 //!   the way back out.
+//! - **Force-of-Join**: when `M` forces `p` directly (after `let • = •` guards under `BranchJoin`
+//!   or single-frame `LetStack` bindings under `Full`) and at least one arm of `B` returns a literal
+//!   or tracked closure directly, direct arms inline fresh copies of the closure body (contracting
+//!   matching `CoCase` dispatches when every arm targets the pushed destructor tag) and at most one
+//!   non-direct arm forces its value locally. Any dead let-bound closures eliminated by the rewrite
+//!   are dropped on the way back out.
+//! - **Projection-of-Join**: when `p` is a tuple pattern (or a variable immediately unpacked into
+//!   one without further uses) and every ambient-using arm of `B` returns a matching `VCons`, `M`
+//!   becomes an `n`-argument `LetProc` receiving the tuple elements directly.
 //! - **Plain branch join**: when every ambient `•` use in `B` is a pure `Ret(•, v)` leaf, `M`
 //!   becomes one local `LetProc` receiving `p` (or 0-arg when `p` binds nothing and every `v` is
 //!   discardable), and each return becomes a direct `CallProc`.
@@ -24,11 +33,16 @@ use super::{
     },
     MAX_CROSS_CLOSURE_CAPTURES,
 };
-use crate::{SpsFragment, protocol::StackProtocol};
+use crate::{
+    SpsFragment,
+    protocol::{StackProtocol, ValueProtocol},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::HashMap;
 use zydeco_foundation::fold::{Explicit, Folder, Step};
 
 const MAX_PREFIX_STEPS: usize = 16;
+const MAX_TUPLE_ARITY: usize = 16;
 
 pub(super) fn localize_branch_joins(
     arena: &mut SpsArena, root: CompuId, fragment: SpsFragment,
@@ -42,6 +56,9 @@ pub(super) fn localize_branch_joins(
             fragment,
             nullary_ctors: FxHashMap::default(),
             eliminated_nullary_ctors: FxHashSet::default(),
+            bound_closures: FxHashMap::default(),
+            eliminated_closures: FxHashSet::default(),
+            binding_depth: FxHashMap::default(),
         },
         root.into(),
     ) else {
@@ -50,14 +67,25 @@ pub(super) fn localize_branch_joins(
     new_root
 }
 
+struct TrackedClosure {
+    source_let: CompuId,
+    body: CompuId,
+    /// Snapshot of `binding_depth` for every free variable (including `CallProc` targets) of
+    /// `body` at the closure's binding site.
+    free_snapshot: Vec<(DefId, u32)>,
+}
+
 struct BranchJoinFolder<'a> {
     arena: &'a mut SpsArena,
     fragment: SpsFragment,
     nullary_ctors: FxHashMap<DefId, CtorIdx>,
     eliminated_nullary_ctors: FxHashSet<DefId>,
+    bound_closures: FxHashMap<DefId, TrackedClosure>,
+    eliminated_closures: FxHashSet<CompuId>,
+    binding_depth: FxHashMap<DefId, u32>,
 }
 
-enum BjNode {
+pub(super) enum BjNode {
     Value(ValueId, Value),
     Stack(StackId, Stack),
     Computation(CompuId, Computation),
@@ -66,7 +94,10 @@ enum BjNode {
 struct BjFrame {
     node: BjNode,
     position: usize,
-    saved_ctor: Option<(DefId, Option<CtorIdx>)>,
+    saved_ctors: Vec<(DefId, Option<CtorIdx>)>,
+    saved_closures: Vec<(DefId, Option<TrackedClosure>)>,
+    shadowed_defs: Vec<DefId>,
+    arm_shadow_start: Option<(usize, usize, usize)>,
 }
 
 impl Folder for BranchJoinFolder<'_> {
@@ -83,7 +114,14 @@ impl Folder for BranchJoinFolder<'_> {
                 BjNode::Computation(id, self.arena.inner.compus[&id].clone())
             }
         };
-        self.advance(BjFrame { node, position: 0, saved_ctor: None })
+        self.advance(BjFrame {
+            node,
+            position: 0,
+            saved_ctors: Vec::new(),
+            saved_closures: Vec::new(),
+            shadowed_defs: Vec::new(),
+            arm_shadow_start: None,
+        })
     }
 
     fn resume(&mut self, mut frame: BjFrame, child: EntityId) -> Step<Self> {
@@ -95,27 +133,74 @@ impl Folder for BranchJoinFolder<'_> {
 
 impl BranchJoinFolder<'_> {
     fn advance(&mut self, mut frame: BjFrame) -> Step<Self> {
-        // Track `let x = +C(()) in tail` while visiting `tail` (child position 1) so nullary
-        // constructors lifted by static elaboration (such as `std`'s `bool/true` and `bool/false`)
-        // still match direct constructor leaves in Case-of-Join.
-        if frame.position == 1
-            && frame.saved_ctor.is_none()
-            && let BjNode::Computation(_, Computation::LetValue(Let { binder, bindee, .. })) =
-                &frame.node
-            && let ValuePattern::Var(def) = self.arena.inner.vpats[binder]
-            && let Value::Ctor(Ctor(ctor, payload)) = &self.arena.inner.values[bindee]
-            && matches!(self.arena.inner.values[payload], Value::Triv(_))
-        {
-            let previous = self.nullary_ctors.insert(def, ctor.clone());
-            frame.saved_ctor = Some((def, previous));
-        }
-
         if let Some(child) = frame.node.child(frame.position) {
+            self.push_frame_bindings(&mut frame);
             return Step::Call { input: child, frame };
         }
+        self.pop_frame_bindings(&mut frame);
+        Step::Return(self.finish(frame.node))
+    }
 
-        if let Some((def, previous)) = frame.saved_ctor.take() {
-            match previous {
+    fn snapshot_free_vars(&self, body: CompuId) -> Vec<(DefId, u32)> {
+        let vars = Variables::analyze(&self.arena.inner, body.into());
+        let Some(free) = vars.free_variables(body.into()) else {
+            return Vec::new();
+        };
+        let mut defs: Vec<DefId> = free.iter().copied().collect();
+        defs.sort_unstable();
+        defs.dedup();
+        defs.into_iter()
+            .map(|def| (def, self.binding_depth.get(&def).copied().unwrap_or(0)))
+            .collect()
+    }
+
+    fn closure_snapshot_valid(&self, tracked: &TrackedClosure) -> bool {
+        tracked
+            .free_snapshot
+            .iter()
+            .all(|&(def, depth)| self.binding_depth.get(&def).copied().unwrap_or(0) == depth)
+    }
+
+    fn shadow_def(&mut self, frame: &mut BjFrame, def: DefId) {
+        let prev_ctor = self.nullary_ctors.remove(&def);
+        frame.saved_ctors.push((def, prev_ctor));
+        let prev_closure = self.bound_closures.remove(&def);
+        frame.saved_closures.push((def, prev_closure));
+        *self.binding_depth.entry(def).or_default() += 1;
+        frame.shadowed_defs.push(def);
+    }
+
+    fn shadow_pattern(&mut self, frame: &mut BjFrame, pat: VPatId) {
+        let defs = pat.vars(&self.arena.inner).0;
+        for def in defs {
+            self.shadow_def(frame, def);
+        }
+    }
+
+    fn pop_shadows_to(&mut self, frame: &mut BjFrame, marks: (usize, usize, usize)) {
+        let (ctor_mark, closure_mark, def_mark) = marks;
+        while frame.shadowed_defs.len() > def_mark {
+            let def = frame.shadowed_defs.pop().expect("balanced shadow depth");
+            let entry = self.binding_depth.get_mut(&def).expect("tracked binding depth");
+            *entry -= 1;
+            if *entry == 0 {
+                self.binding_depth.remove(&def);
+            }
+        }
+        while frame.saved_closures.len() > closure_mark {
+            let (def, prev) = frame.saved_closures.pop().expect("balanced closure save");
+            match prev {
+                | Some(closure) => {
+                    self.bound_closures.insert(def, closure);
+                }
+                | None => {
+                    self.bound_closures.remove(&def);
+                }
+            }
+        }
+        while frame.saved_ctors.len() > ctor_mark {
+            let (def, prev) = frame.saved_ctors.pop().expect("balanced ctor save");
+            match prev {
                 | Some(ctor) => {
                     self.nullary_ctors.insert(def, ctor);
                 }
@@ -124,7 +209,100 @@ impl BranchJoinFolder<'_> {
                 }
             }
         }
-        Step::Return(self.finish(frame.node))
+    }
+
+    fn pop_frame_bindings(&mut self, frame: &mut BjFrame) {
+        frame.arm_shadow_start = None;
+        self.pop_shadows_to(frame, (0, 0, 0));
+    }
+
+    fn push_frame_bindings(&mut self, frame: &mut BjFrame) {
+        let position = frame.position;
+        match &frame.node {
+            // Track `let x = +C(()) in tail` and `let g = { • -> body } in tail` while visiting
+            // `tail`, shadowing both nullary constructors and closures under every binder.
+            | BjNode::Computation(id, Computation::LetValue(Let { binder, bindee, .. }))
+                if position == 1 =>
+            {
+                let id = *id;
+                let binder = *binder;
+                let bindee = *bindee;
+                if let ValuePattern::Var(def) = self.arena.inner.vpats[&binder] {
+                    let tracked_ctor = match &self.arena.inner.values[&bindee] {
+                        | Value::Ctor(Ctor(ctor, payload))
+                            if matches!(self.arena.inner.values[payload], Value::Triv(_)) =>
+                        {
+                            Some(ctor.clone())
+                        }
+                        | _ => None,
+                    };
+                    let tracked_closure = match &self.arena.inner.values[&bindee] {
+                        | Value::Ext(ValueExt::Closure(Closure { body, .. }))
+                            if self.arena.inner.builtin_functions.get(bindee).is_none() =>
+                        {
+                            let body = *body;
+                            let free_snapshot = self.snapshot_free_vars(body);
+                            Some(TrackedClosure { source_let: id, body, free_snapshot })
+                        }
+                        | _ => None,
+                    };
+                    self.shadow_def(frame, def);
+                    if let Some(ctor) = tracked_ctor {
+                        self.nullary_ctors.insert(def, ctor);
+                    }
+                    if let Some(closure) = tracked_closure {
+                        self.bound_closures.insert(def, closure);
+                    }
+                } else {
+                    self.shadow_pattern(frame, binder);
+                }
+            }
+            | BjNode::Computation(_, Computation::LetArg(Let { binder: Cons(binder, _), .. }))
+                if position == 1 =>
+            {
+                self.shadow_pattern(frame, *binder)
+            }
+            | BjNode::Computation(_, Computation::ProductMatch(SProductMatch { binder, .. }))
+                if position == 1 =>
+            {
+                self.shadow_pattern(frame, *binder);
+            }
+            | BjNode::Computation(_, Computation::Memory(MemoryStep::Load { result, .. }))
+                if position == 1 =>
+            {
+                self.shadow_pattern(frame, *result);
+            }
+            | BjNode::Computation(_, Computation::Ext(CompuExt::Fix(SFix { param, .. })))
+                if position == 1 =>
+            {
+                self.shadow_def(frame, *param);
+            }
+            | BjNode::Computation(
+                _,
+                Computation::Ext(CompuExt::LetProc(LetProc { procedure, recursive, .. })),
+            ) if (position == 0 && *recursive) || (position == 1 && !*recursive) => {
+                self.shadow_def(frame, *procedure);
+            }
+            | BjNode::Computation(_, Computation::CoprodMatch(SCoprodMatch { arms, .. }))
+                if position >= 1 =>
+            {
+                let binder = arms[position - 1].binder;
+                if let Some(marks) = frame.arm_shadow_start.take() {
+                    self.pop_shadows_to(frame, marks);
+                }
+                let marks = (
+                    frame.saved_ctors.len(),
+                    frame.saved_closures.len(),
+                    frame.shadowed_defs.len(),
+                );
+                frame.arm_shadow_start = Some(marks);
+                self.shadow_pattern(frame, binder);
+            }
+            | BjNode::Stack(_, Stack::Ext(StackExt::Kont(Kont { binder, .. }))) if position == 0 => {
+                self.shadow_pattern(frame, *binder);
+            }
+            | _ => {}
+        }
     }
 
     fn finish(&mut self, node: BjNode) -> EntityId {
@@ -143,8 +321,13 @@ impl BranchJoinFolder<'_> {
 
     fn finish_compu(&mut self, id: CompuId, compu: Computation) -> CompuId {
         if let Computation::LetValue(Let { binder, bindee, tail }) = compu {
-            if let ValuePattern::Var(def) = self.arena.inner.vpats[&binder]
-                && self.eliminated_nullary_ctors.remove(&def)
+            let eliminated_ctor = matches!(
+                self.arena.inner.vpats[&binder],
+                ValuePattern::Var(def) if self.eliminated_nullary_ctors.remove(&def)
+            );
+            let eliminated_closure = self.eliminated_closures.remove(&id);
+            if (eliminated_ctor || eliminated_closure)
+                && let ValuePattern::Var(def) = self.arena.inner.vpats[&binder]
                 && !mentions_def(&self.arena.inner, tail.into(), def)
             {
                 return tail;
@@ -169,25 +352,13 @@ impl BranchJoinFolder<'_> {
                 if matches!(
                     self.arena.inner.compus[&inner_tail],
                     Computation::Compare(_) | Computation::CoprodMatch(_)
-                ) {
-                    if let Some(rewritten) =
-                        self.try_case_of_join(id, kont_pat, kont_body, inner_tail)
-                    {
-                        return wrap_let_procs(
-                            &mut self.arena.inner,
-                            leading_tail_procs,
-                            rewritten,
-                        );
-                    }
-                    if let Some(rewritten) =
-                        self.try_plain_join(id, kont_pat, kont_body, inner_tail)
-                    {
-                        return wrap_let_procs(
-                            &mut self.arena.inner,
-                            leading_tail_procs,
-                            rewritten,
-                        );
-                    }
+                ) && let Some(rewritten) = self
+                    .try_case_of_join(id, kont_pat, kont_body, inner_tail)
+                    .or_else(|| self.try_force_of_join(id, kont_pat, kont_body, inner_tail))
+                    .or_else(|| self.try_projection_of_join(id, kont_pat, kont_body, inner_tail))
+                    .or_else(|| self.try_plain_join(id, kont_pat, kont_body, inner_tail))
+                {
+                    return wrap_let_procs(&mut self.arena.inner, leading_tail_procs, rewritten);
                 }
             }
             self.arena
@@ -391,6 +562,165 @@ impl BranchJoinFolder<'_> {
                 set_branch_arm_tail(&mut self.arena.inner, branch, arm_index, wrapped);
             }
         }
+    }
+
+    fn try_force_of_join(
+        &mut self, let_stack_id: CompuId, kont_pat: VPatId, kont_body: CompuId, branch: CompuId,
+    ) -> Option<CompuId> {
+        let hoisted = match_force_of_join(&self.arena.inner, self.fragment, kont_pat, kont_body)?;
+        let branch_arms = branch_arm_tails(&self.arena.inner, branch)?;
+
+        let mut direct_leaves: Vec<(usize, DirectClosureLeaf)> = Vec::new();
+        let mut non_direct_arms = Vec::new();
+        for (arm_index, &arm_tail) in branch_arms.iter().enumerate() {
+            if let Some(leaf) = match_direct_closure_return(self, arm_tail) {
+                direct_leaves.push((arm_index, leaf));
+            } else if arm_uses_ambient(&self.arena.inner, arm_tail) {
+                non_direct_arms.push((arm_index, arm_tail));
+            }
+        }
+        if direct_leaves.is_empty() || non_direct_arms.len() > 1 {
+            return None;
+        }
+
+        let non_direct = if let Some(&(arm_index, arm_tail)) = non_direct_arms.first() {
+            let placement = classify_non_direct_arm(&self.arena.inner, self.fragment, arm_tail)?;
+            Some(NonDirectArm { arm_index, arm_tail, placement })
+        } else {
+            None
+        };
+
+        // When every ambient-using arm returns a codata `CoCase` closure and the hoisted stack
+        // pushes a destructor tag that all of them implement, contract the tag push and `CoCase`
+        // together so CoCase-of-Join finishes even without a subsequent `normalize`.
+        let (final_hoisted, contracted_dtor) = if non_direct.is_none() {
+            try_cocase_contraction(&self.arena.inner, &hoisted, &direct_leaves)
+                .unwrap_or((hoisted, None))
+        } else {
+            (hoisted, None)
+        };
+
+        let site = self.arena.admin.term_site(let_stack_id);
+        for (arm_index, leaf) in direct_leaves {
+            if let Some(source_let) = leaf.outer_source_let {
+                self.eliminated_closures.insert(source_let);
+            }
+            let target_body = match &contracted_dtor {
+                | Some(dtor) => {
+                    let Computation::CoCase(SCoMatch { arms, .. }) =
+                        &self.arena.inner.compus[&leaf.body]
+                    else {
+                        unreachable!("checked CoCase arm")
+                    };
+                    arms.iter()
+                        .find(|arm| arm.dtor.0 == *dtor)
+                        .expect("checked CoCase destructor")
+                        .tail
+                }
+                | None => leaf.body,
+            };
+            let copied = self.arena.freshen_compu(target_body, &HashMap::new());
+            replace_direct_leaf_tail(
+                &mut self.arena.inner,
+                branch,
+                arm_index,
+                leaf.parent_compu,
+                copied,
+            );
+            if let Some(local) = leaf.local_source_let {
+                splice_dead_local_closure(&mut self.arena.inner, branch, arm_index, local);
+            }
+        }
+
+        if let Some(non_direct) = non_direct {
+            self.install_force_non_direct(branch, non_direct, kont_pat, site);
+        }
+
+        Some(wrap_hoisted_stack(self.arena, final_hoisted, branch, site))
+    }
+
+    fn install_force_non_direct(
+        &mut self, branch: CompuId, non_direct: NonDirectArm, kont_pat: VPatId,
+        site: Option<crate::ir::TermId>,
+    ) {
+        let NonDirectArm { arm_index, arm_tail, placement } = non_direct;
+        match placement {
+            | NonDirectPlacement::SingleDirectReturn(ret_compu, thunk) => {
+                let stack = StackVar.build(self.arena, site);
+                self.arena.inner.compus.replace_existing(ret_compu, SForce { thunk, stack }.into());
+            }
+            | NonDirectPlacement::SingleBareConsumer => {
+                let force_kont = build_force_kont(self.arena, kont_pat, site);
+                replace_single_bare_ambient(self.arena, arm_tail, force_kont);
+            }
+            | NonDirectPlacement::LeadingAmbientGuard => {
+                let force_kont = build_force_kont(self.arena, kont_pat, site);
+                let Computation::LetStack(Let { tail: inner, .. }) =
+                    self.arena.inner.compus[&arm_tail]
+                else {
+                    unreachable!("classified as leading ambient guard")
+                };
+                self.arena.inner.compus.replace_existing(
+                    arm_tail,
+                    Let { binder: StackVar, bindee: force_kont, tail: inner }.into(),
+                );
+            }
+            | NonDirectPlacement::FullWrap => {
+                let force_kont = build_force_kont(self.arena, kont_pat, site);
+                let wrapped = Let { binder: StackVar, bindee: force_kont, tail: arm_tail }
+                    .build(self.arena, site);
+                set_branch_arm_tail(&mut self.arena.inner, branch, arm_index, wrapped);
+            }
+        }
+    }
+
+    fn try_projection_of_join(
+        &mut self, let_stack_id: CompuId, kont_pat: VPatId, kont_body: CompuId, branch: CompuId,
+    ) -> Option<CompuId> {
+        let ProjectionOfJoin { tuple_pat, pats, inner_body } =
+            match_projection_of_join(&self.arena.inner, kont_pat, kont_body)?;
+        let arity = pats.len();
+        let branch_arms = branch_arm_tails(&self.arena.inner, branch)?;
+        let mut returns = Vec::new();
+        for &arm_tail in &branch_arms {
+            if !arm_uses_ambient(&self.arena.inner, arm_tail) {
+                continue;
+            }
+            returns.push(match_direct_tuple_return(&self.arena.inner, arm_tail, arity)?);
+        }
+
+        let site = self.arena.admin.term_site(let_stack_id);
+        if returns.is_empty() {
+            return Some(guard_branch(self.arena, self.fragment, branch, site));
+        }
+
+        let proto = projection_protocol(&mut self.arena.inner, tuple_pat, &pats);
+        let join_def = self.arena.admin.alloc_def(VarName::new("join_proj"));
+        let mut join_body = inner_body;
+        for &pat in pats.iter().rev() {
+            let s = StackVar.build(self.arena, site);
+            join_body = Let { binder: Cons(pat, StackVar), bindee: s, tail: join_body }
+                .build(self.arena, site);
+        }
+
+        for (ret_compu, items) in returns {
+            let call = build_call_proc_args(self.arena, self.fragment, join_def, &items, site);
+            self.arena.inner.compus.replace_existing(ret_compu, call);
+        }
+
+        let guarded = guard_branch(self.arena, self.fragment, branch, site);
+        let let_proc = LetProc {
+            procedure: join_def,
+            recursive: false,
+            stack: StackVar,
+            body: join_body,
+            tail: guarded,
+        }
+        .build(self.arena, site);
+        if let Some(protocol) = proto {
+            self.arena.inner.compu_protocols.insert_new(let_proc, protocol);
+        }
+        Some(let_proc)
     }
 
     fn try_plain_join(
@@ -1029,27 +1359,475 @@ fn guard_branch(
     }
 }
 
-fn build_call_proc(
-    arena: &mut SpsArena, fragment: SpsFragment, procedure: DefId, arg: Option<ValueId>,
-    site: Option<crate::ir::TermId>,
-) -> Computation {
-    let amb = StackVar.build(arena, site);
-    match (fragment, arg) {
-        | (_, None) => CallProc { procedure, stack: amb }.into(),
-        | (SpsFragment::Full, Some(value)) => {
-            let pushed = Cons(value, amb).build(arena, site);
-            let call_amb = StackVar.build(arena, site);
-            let call = CallProc { procedure, stack: call_amb }.build(arena, site);
-            Let { binder: StackVar, bindee: pushed, tail: call }.into()
+enum HoistedStack {
+    Single(StackId),
+    FullChain(Vec<CompuId>),
+}
+
+struct DirectClosureLeaf {
+    parent_compu: Option<CompuId>,
+    body: CompuId,
+    outer_source_let: Option<CompuId>,
+    local_source_let: Option<LocalClosureLet>,
+}
+
+struct LocalClosureLet {
+    parent_compu: Option<CompuId>,
+    let_id: CompuId,
+    def: DefId,
+}
+
+struct LocalClosureEntry {
+    parent_compu: Option<CompuId>,
+    let_id: CompuId,
+    def: DefId,
+    body: CompuId,
+}
+
+struct ProjectionOfJoin {
+    tuple_pat: VPatId,
+    pats: Vec<VPatId>,
+    inner_body: CompuId,
+}
+
+fn match_force_of_join(
+    arena: &SpsInnerArena, fragment: SpsFragment, kont_pat: VPatId, mut cursor: CompuId,
+) -> Option<HoistedStack> {
+    let ValuePattern::Var(z) = arena.vpats[&kont_pat] else {
+        return None;
+    };
+    if fragment == SpsFragment::BranchJoin {
+        while let Computation::LetStack(Let { bindee, tail, .. }) = arena.compus[&cursor] {
+            if !matches!(arena.stacks[&bindee], Stack::Var(StackVar)) {
+                return None;
+            }
+            cursor = tail;
         }
-        | (_, Some(value)) => {
-            let stack = Cons(value, amb).build(arena, site);
-            CallProc { procedure, stack }.into()
+        let Computation::Ext(CompuExt::Force(SForce { thunk, stack })) = arena.compus[&cursor]
+        else {
+            return None;
+        };
+        if !matches!(arena.values[&thunk], Value::Var(v) if v == z)
+            || mentions_def(arena, stack.into(), z)
+        {
+            return None;
+        }
+        return Some(HoistedStack::Single(stack));
+    }
+
+    let mut stack_lets = Vec::new();
+    for _ in 0..=MAX_PREFIX_STEPS {
+        match arena.compus[&cursor] {
+            | Computation::LetStack(Let { binder: StackVar, bindee, tail }) => {
+                if stack_lets.len() == MAX_PREFIX_STEPS
+                    || crate::syntax::Stack::<Sps>::shape(arena, bindee)
+                        != crate::fragment::FrameShape::Frame
+                    || mentions_def(arena, bindee.into(), z)
+                {
+                    return None;
+                }
+                stack_lets.push(cursor);
+                cursor = tail;
+            }
+            | Computation::Ext(CompuExt::Force(SForce { thunk, stack })) => {
+                if !matches!(arena.values[&thunk], Value::Var(v) if v == z)
+                    || !matches!(arena.stacks[&stack], Stack::Var(StackVar))
+                {
+                    return None;
+                }
+                return Some(HoistedStack::FullChain(stack_lets));
+            }
+            | _ => return None,
+        }
+    }
+    None
+}
+
+fn match_direct_closure_return(
+    folder: &BranchJoinFolder<'_>, mut compu: CompuId,
+) -> Option<DirectClosureLeaf> {
+    let arena = &folder.arena.inner;
+    let mut local_closures: Vec<LocalClosureEntry> = Vec::new();
+    let mut prefix_bound: Vec<DefId> = Vec::new();
+    let mut parent_compu = None;
+
+    for _ in 0..MAX_PREFIX_STEPS {
+        match arena.compus[&compu] {
+            | Computation::LetValue(Let { binder, bindee, tail }) => {
+                let bound = binder.vars(arena).0;
+                if let ValuePattern::Var(def) = arena.vpats[&binder]
+                    && let Value::Ext(ValueExt::Closure(Closure { stack: StackVar, body })) =
+                        arena.values[&bindee]
+                    && arena.builtin_functions.get(bindee).is_none()
+                {
+                    local_closures.push(LocalClosureEntry {
+                        parent_compu,
+                        let_id: compu,
+                        def,
+                        body,
+                    });
+                }
+                prefix_bound.extend(bound);
+                parent_compu = Some(compu);
+                compu = tail;
+            }
+            | Computation::ProductMatch(SProductMatch { binder, body: tail, .. }) => {
+                prefix_bound.extend(binder.vars(arena).0);
+                parent_compu = Some(compu);
+                compu = tail;
+            }
+            | Computation::Memory(MemoryStep::Load { result, next: tail, .. }) => {
+                prefix_bound.extend(result.vars(arena).0);
+                parent_compu = Some(compu);
+                compu = tail;
+            }
+            | Computation::Memory(MemoryStep::Store { next: tail, .. }) => {
+                parent_compu = Some(compu);
+                compu = tail;
+            }
+            | Computation::Ext(CompuExt::Ret(SReturn { stack, value }))
+                if matches!(arena.stacks[&stack], Stack::Var(StackVar)) =>
+            {
+                return resolve_closure_return(
+                    folder,
+                    parent_compu,
+                    compu,
+                    value,
+                    &local_closures,
+                    &prefix_bound,
+                );
+            }
+            | _ => return None,
+        }
+    }
+    None
+}
+
+fn resolve_closure_return(
+    folder: &BranchJoinFolder<'_>, parent_compu: Option<CompuId>, ret_compu: CompuId,
+    value: ValueId, local_closures: &[LocalClosureEntry], prefix_bound: &[DefId],
+) -> Option<DirectClosureLeaf> {
+    let arena = &folder.arena.inner;
+    match arena.values[&value] {
+        | Value::Ext(ValueExt::Closure(Closure { stack: StackVar, body }))
+            if arena.builtin_functions.get(value).is_none() =>
+        {
+            Some(DirectClosureLeaf {
+                parent_compu,
+                body,
+                outer_source_let: None,
+                local_source_let: None,
+            })
+        }
+        | Value::Var(def) => {
+            if prefix_bound.contains(&def) {
+                let entry = local_closures.iter().rev().find(|entry| entry.def == def)?;
+                if local_entry_shadowed(arena, entry, ret_compu) {
+                    return None;
+                }
+                return Some(DirectClosureLeaf {
+                    parent_compu,
+                    body: entry.body,
+                    outer_source_let: None,
+                    local_source_let: Some(LocalClosureLet {
+                        parent_compu: entry.parent_compu,
+                        let_id: entry.let_id,
+                        def: entry.def,
+                    }),
+                });
+            }
+            let tracked = folder.bound_closures.get(&def)?;
+            if !folder.closure_snapshot_valid(tracked)
+                || tracked.free_snapshot.iter().any(|(free, _)| prefix_bound.contains(free))
+            {
+                return None;
+            }
+            Some(DirectClosureLeaf {
+                parent_compu,
+                body: tracked.body,
+                outer_source_let: Some(tracked.source_let),
+                local_source_let: None,
+            })
+        }
+        | _ => None,
+    }
+}
+
+fn local_entry_shadowed(
+    arena: &SpsInnerArena, entry: &LocalClosureEntry, ret_compu: CompuId,
+) -> bool {
+    let vars = Variables::analyze(arena, entry.body.into());
+    let Some(free) = vars.free_variables(entry.body.into()) else {
+        return true;
+    };
+    let Computation::LetValue(Let { mut tail, .. }) = arena.compus[&entry.let_id] else {
+        return true;
+    };
+    while tail != ret_compu {
+        let bound = match arena.compus[&tail] {
+            | Computation::LetValue(Let { binder, tail: next, .. }) => {
+                tail = next;
+                binder.vars(arena).0
+            }
+            | Computation::ProductMatch(SProductMatch { binder, body: next, .. }) => {
+                tail = next;
+                binder.vars(arena).0
+            }
+            | Computation::Memory(MemoryStep::Load { result, next, .. }) => {
+                tail = next;
+                result.vars(arena).0
+            }
+            | Computation::Memory(MemoryStep::Store { next, .. }) => {
+                tail = next;
+                Vec::new()
+            }
+            | _ => return true,
+        };
+        if bound.iter().any(|b| free.iter().any(|f| f == b)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn try_cocase_contraction(
+    arena: &SpsInnerArena, hoisted: &HoistedStack, direct_leaves: &[(usize, DirectClosureLeaf)],
+) -> Option<(HoistedStack, Option<DtorIdx>)> {
+    let (dtor, rest_hoisted) = match hoisted {
+        | HoistedStack::Single(stack) => {
+            let Stack::Tag(Cons(dtor, rest)) = &arena.stacks[stack] else {
+                return None;
+            };
+            (dtor.clone(), HoistedStack::Single(*rest))
+        }
+        | HoistedStack::FullChain(lets) => {
+            let (&last, prefix) = lets.split_last()?;
+            let Computation::LetStack(Let { bindee, .. }) = arena.compus[&last] else {
+                return None;
+            };
+            let Stack::Tag(Cons(dtor, rest)) = &arena.stacks[&bindee] else {
+                return None;
+            };
+            if !matches!(arena.stacks[rest], Stack::Var(StackVar)) {
+                return None;
+            }
+            (dtor.clone(), HoistedStack::FullChain(prefix.to_vec()))
+        }
+    };
+    let all_match = direct_leaves.iter().all(|(_, leaf)| {
+        matches!(
+            &arena.compus[&leaf.body],
+            Computation::CoCase(SCoMatch { scrut, arms })
+                if matches!(arena.stacks[scrut], Stack::Var(StackVar))
+                    && arms.iter().any(|arm| arm.dtor.0 == dtor)
+        )
+    });
+    all_match.then_some((rest_hoisted, Some(dtor)))
+}
+
+fn splice_dead_local_closure(
+    arena: &mut SpsInnerArena, branch: CompuId, arm_index: usize, local: LocalClosureLet,
+) {
+    let Computation::LetValue(Let { tail, .. }) = arena.compus[&local.let_id] else {
+        return;
+    };
+    if !mentions_def(arena, tail.into(), local.def) {
+        replace_direct_leaf_tail(arena, branch, arm_index, local.parent_compu, tail);
+    }
+}
+
+fn wrap_hoisted_stack(
+    arena: &mut SpsArena, hoisted: HoistedStack, mut tail: CompuId, site: Option<crate::ir::TermId>,
+) -> CompuId {
+    match hoisted {
+        | HoistedStack::Single(stack) => {
+            Let { binder: StackVar, bindee: stack, tail }.build(arena, site)
+        }
+        | HoistedStack::FullChain(lets) => {
+            for let_id in lets.into_iter().rev() {
+                let Computation::LetStack(mut ls) = arena.inner.compus[&let_id].clone() else {
+                    unreachable!("hoisted full-fragment prefix must be LetStack")
+                };
+                ls.tail = tail;
+                arena.inner.compus.replace_existing(let_id, ls.into());
+                tail = let_id;
+            }
+            tail
         }
     }
 }
 
-fn is_discardable(arena: &SpsInnerArena, root: ValueId) -> bool {
+fn build_force_kont(
+    arena: &mut SpsArena, kont_pat: VPatId, site: Option<crate::ir::TermId>,
+) -> StackId {
+    let z_fresh = arena.admin.alloc_def(VarName::new("force_fn"));
+    let binder: VPatId = z_fresh.build(arena, None);
+    if let Some(proto) = arena.inner.pattern_protocols.get(kont_pat).cloned() {
+        arena.inner.pattern_protocols.insert_new(binder, proto);
+    }
+    let thunk: ValueId = z_fresh.build(arena, site);
+    let stack = StackVar.build(arena, site);
+    let body = SForce { thunk, stack }.build(arena, site);
+    Kont { binder, body }.build(arena, site)
+}
+
+fn match_projection_of_join(
+    arena: &SpsInnerArena, kont_pat: VPatId, kont_body: CompuId,
+) -> Option<ProjectionOfJoin> {
+    match &arena.vpats[&kont_pat] {
+        | ValuePattern::VCons(VCons { items, .. })
+            if (1..=MAX_TUPLE_ARITY).contains(&items.len()) =>
+        {
+            Some(ProjectionOfJoin {
+                tuple_pat: kont_pat,
+                pats: items.clone(),
+                inner_body: kont_body,
+            })
+        }
+        | ValuePattern::Var(z) => {
+            let z = *z;
+            match arena.compus[&kont_body] {
+                | Computation::ProductMatch(SProductMatch { scrut, binder, body })
+                    if matches!(arena.values[&scrut], Value::Var(v) if v == z)
+                        && !mentions_def(arena, body.into(), z) =>
+                {
+                    let ValuePattern::VCons(VCons { items, .. }) = &arena.vpats[&binder] else {
+                        return None;
+                    };
+                    if !(1..=MAX_TUPLE_ARITY).contains(&items.len()) {
+                        return None;
+                    }
+                    let tuple_pat = if arena.pattern_protocols.get(binder).is_some() {
+                        binder
+                    } else {
+                        kont_pat
+                    };
+                    Some(ProjectionOfJoin { tuple_pat, pats: items.clone(), inner_body: body })
+                }
+                | Computation::LetValue(Let { binder, bindee, tail })
+                    if matches!(arena.values[&bindee], Value::Var(v) if v == z)
+                        && !mentions_def(arena, tail.into(), z) =>
+                {
+                    let ValuePattern::VCons(VCons { items, .. }) = &arena.vpats[&binder] else {
+                        return None;
+                    };
+                    if !(1..=MAX_TUPLE_ARITY).contains(&items.len()) {
+                        return None;
+                    }
+                    let tuple_pat = if arena.pattern_protocols.get(binder).is_some() {
+                        binder
+                    } else {
+                        kont_pat
+                    };
+                    Some(ProjectionOfJoin { tuple_pat, pats: items.clone(), inner_body: tail })
+                }
+                | _ => None,
+            }
+        }
+        | _ => None,
+    }
+}
+
+fn match_direct_tuple_return(
+    arena: &SpsInnerArena, mut compu: CompuId, expected_arity: usize,
+) -> Option<(CompuId, Vec<ValueId>)> {
+    for _ in 0..MAX_PREFIX_STEPS {
+        match &arena.compus[&compu] {
+            | Computation::LetValue(Let { tail, .. })
+            | Computation::ProductMatch(SProductMatch { body: tail, .. })
+            | Computation::Memory(
+                MemoryStep::Load { next: tail, .. } | MemoryStep::Store { next: tail, .. },
+            ) => compu = *tail,
+            | Computation::Ext(CompuExt::Ret(SReturn { stack, value }))
+                if matches!(arena.stacks[stack], Stack::Var(StackVar)) =>
+            {
+                let Value::VCons(VCons { items, .. }) = &arena.values[value] else {
+                    return None;
+                };
+                if items.len() != expected_arity {
+                    return None;
+                }
+                return Some((compu, items.clone()));
+            }
+            | _ => return None,
+        }
+    }
+    None
+}
+
+fn projection_protocol(
+    arena: &mut SpsInnerArena, tuple_pat: VPatId, pats: &[VPatId],
+) -> Option<StackProtocol> {
+    let tuple_fields = match arena.pattern_protocols.get(tuple_pat) {
+        | Some(ValueProtocol::Product(fields)) if fields.len() == pats.len() => {
+            Some(fields.clone())
+        }
+        | _ => None,
+    };
+    let mut proto = StackProtocol::Unknown;
+    let mut any_known = false;
+    for (idx, &pat) in pats.iter().enumerate().rev() {
+        let existing = arena
+            .pattern_protocols
+            .get(pat)
+            .cloned()
+            .filter(|p| !matches!(p, ValueProtocol::Unknown));
+        let field_proto = match (existing, tuple_fields.as_ref().map(|fields| &fields[idx])) {
+            | (Some(p), _) => {
+                any_known = true;
+                p
+            }
+            | (None, Some(p)) if !matches!(p, ValueProtocol::Unknown) => {
+                any_known = true;
+                if arena.pattern_protocols.get(pat).is_none() {
+                    arena.pattern_protocols.insert_new(pat, p.clone());
+                }
+                p.clone()
+            }
+            | _ => ValueProtocol::Unknown,
+        };
+        proto = StackProtocol::Argument(Box::new(field_proto), Box::new(proto));
+    }
+    any_known.then_some(proto)
+}
+
+fn build_call_proc(
+    arena: &mut SpsArena, fragment: SpsFragment, procedure: DefId, arg: Option<ValueId>,
+    site: Option<crate::ir::TermId>,
+) -> Computation {
+    match arg {
+        | None => build_call_proc_args(arena, fragment, procedure, &[], site),
+        | Some(value) => build_call_proc_args(arena, fragment, procedure, &[value], site),
+    }
+}
+
+pub(super) fn build_call_proc_args(
+    arena: &mut SpsArena, fragment: SpsFragment, procedure: DefId, args: &[ValueId],
+    site: Option<crate::ir::TermId>,
+) -> Computation {
+    if args.is_empty() {
+        let amb = StackVar.build(arena, site);
+        return CallProc { procedure, stack: amb }.into();
+    }
+    if fragment == SpsFragment::Full {
+        let amb = StackVar.build(arena, site);
+        let mut compu: Computation = CallProc { procedure, stack: amb }.into();
+        for &value in args {
+            let frame_amb = StackVar.build(arena, site);
+            let pushed = Cons(value, frame_amb).build(arena, site);
+            let tail = compu.build(arena, site);
+            compu = Let { binder: StackVar, bindee: pushed, tail }.into();
+        }
+        return compu;
+    }
+    let mut stack = StackVar.build(arena, site);
+    for &value in args.iter().rev() {
+        stack = Cons(value, stack).build(arena, site);
+    }
+    CallProc { procedure, stack }.into()
+}
+
+pub(super) fn is_discardable(arena: &SpsInnerArena, root: ValueId) -> bool {
     let mut work = vec![root];
     while let Some(id) = work.pop() {
         match &arena.values[&id] {
@@ -1075,7 +1853,7 @@ fn is_discardable(arena: &SpsInnerArena, root: ValueId) -> bool {
     true
 }
 
-fn mentions_def(arena: &SpsInnerArena, root: EntityId, needle: DefId) -> bool {
+pub(super) fn mentions_def(arena: &SpsInnerArena, root: EntityId, needle: DefId) -> bool {
     let mut work = vec![root];
     while let Some(id) = work.pop() {
         let node = id.node(arena);
@@ -1101,7 +1879,7 @@ fn mentions_def(arena: &SpsInnerArena, root: EntityId, needle: DefId) -> bool {
 }
 
 impl BjNode {
-    fn child(&self, position: usize) -> Option<EntityId> {
+    pub(super) fn child(&self, position: usize) -> Option<EntityId> {
         match self {
             | Self::Value(_, value) => match value {
                 | Value::Ext(ValueExt::Closure(Closure { body, .. })) => {
@@ -1185,7 +1963,7 @@ impl BjNode {
         }
     }
 
-    fn set_child(&mut self, position: usize, child: EntityId) {
+    pub(super) fn set_child(&mut self, position: usize, child: EntityId) {
         match self {
             | Self::Value(_, value) => set_value_child(value, position, child),
             | Self::Stack(_, stack) => set_stack_child(stack, position, child),
@@ -1355,5 +2133,545 @@ fn set_compu_child(compu: &mut Computation, position: usize, child: EntityId) {
             *next = c;
         }
         | _ => unreachable!("mismatched computation child sort"),
+    }
+}
+
+#[cfg(test)]
+mod m2_tests {
+    use super::*;
+    use crate::{
+        SpsLowConverter,
+        high::{
+            check::FragmentProgram,
+            localize::Localizer,
+            traverse::{Edge, Node, Occurrence, Traversal, Visitor},
+        },
+        low::syntax as low,
+    };
+    use zydeco_foundation::pass::CompilerPass;
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct HighCounts {
+        procs: usize,
+        calls: usize,
+        closures: usize,
+        konts: usize,
+        cocases: usize,
+    }
+
+    impl Visitor<Sps> for HighCounts {
+        fn enter(&mut self, node: Node<'_>, _: Edge, occ: Occurrence) {
+            if occ != Occurrence::First {
+                return;
+            }
+            match node {
+                | Node::Value(_, Value::Ext(ValueExt::Closure(_))) => self.closures += 1,
+                | Node::Stack(_, Stack::Ext(StackExt::Kont(_))) => self.konts += 1,
+                | Node::Computation(_, Computation::Ext(CompuExt::LetProc(_))) => self.procs += 1,
+                | Node::Computation(_, Computation::Ext(CompuExt::CallProc(_))) => self.calls += 1,
+                | Node::Computation(_, Computation::CoCase(_)) => self.cocases += 1,
+                | _ => {}
+            }
+        }
+    }
+
+    impl HighCounts {
+        fn collect(program: &FragmentProgram) -> Self {
+            let mut counts = Self::default();
+            Traversal { arena: &program.as_program().arena().inner }
+                .run(program.as_program().root().into(), &mut counts);
+            counts
+        }
+    }
+
+    struct Fix {
+        arena: SpsArena,
+    }
+
+    impl Fix {
+        fn new() -> Self {
+            Self { arena: SpsArena::default() }
+        }
+        fn def(&mut self, name: &str) -> DefId {
+            self.arena.admin.alloc_def(VarName::new(name))
+        }
+        fn amb(&mut self) -> StackId {
+            StackVar.build(&mut self.arena, None)
+        }
+        fn var(&mut self, def: DefId) -> ValueId {
+            def.build(&mut self.arena, None)
+        }
+        fn int(&mut self, n: i64) -> ValueId {
+            Literal::Integer(IntegerLiteral::Int(n)).build(&mut self.arena, None)
+        }
+        fn ret(&mut self, value: ValueId) -> CompuId {
+            let stack = self.amb();
+            SReturn { stack, value }.build(&mut self.arena, None)
+        }
+        fn force(&mut self, thunk: ValueId, stack: StackId) -> CompuId {
+            SForce { thunk, stack }.build(&mut self.arena, None)
+        }
+        fn closure(&mut self, body: CompuId) -> ValueId {
+            Closure { stack: StackVar, body }.build(&mut self.arena, None)
+        }
+        fn bind(&mut self, def: DefId, bindee: ValueId, tail: CompuId) -> CompuId {
+            let binder: VPatId = def.build(&mut self.arena, None);
+            Let { binder, bindee, tail }.build(&mut self.arena, None)
+        }
+        fn let_arg(&mut self, def: DefId, tail: CompuId) -> CompuId {
+            let binder: VPatId = def.build(&mut self.arena, None);
+            let bindee = self.amb();
+            Let { binder: Cons(binder, StackVar), bindee, tail }.build(&mut self.arena, None)
+        }
+        fn cmp(&mut self, lhs: ValueId, rhs: ValueId, wt: CompuId, wf: CompuId) -> CompuId {
+            CompareBranch {
+                operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
+                operands: [lhs, rhs],
+                when_true: wt,
+                when_false: wf,
+            }
+            .build(&mut self.arena, None)
+        }
+        fn add(&mut self, lhs: ValueId, rhs: ValueId) -> ValueId {
+            Primitive {
+                operation: PrimitiveOp::Integer(IntegerType::Int, IntegerArithmetic::Add),
+                operands: [lhs, rhs],
+            }
+            .build(&mut self.arena, None)
+        }
+        fn run(self, root: CompuId, fragment: SpsFragment) -> (HighCounts, crate::SpsLowProgram) {
+            let prog =
+                FragmentProgram::try_new(SpsProgram::new(self.arena, root), fragment).unwrap();
+            let opt = Localizer.run(prog).unwrap();
+            opt.validate().unwrap();
+            let counts = HighCounts::collect(&opt);
+            let low = SpsLowConverter.run(opt).unwrap();
+            (counts, low)
+        }
+    }
+
+    #[test]
+    fn force_of_join_cocase_contracts_in_branch_join_and_full() {
+        let d_fst = DtorIdx { name: DtorName::new(".fst"), idx: 0 };
+        let d_snd = DtorIdx { name: DtorName::new(".snd"), idx: 1 };
+        for fragment in [SpsFragment::BranchJoin, SpsFragment::Full] {
+            let mut f = Fix::new();
+            let flag = f.def("flag");
+            let obj = f.def("obj");
+            let obj_val = f.var(obj);
+            let kont_body = if fragment == SpsFragment::Full {
+                let amb = f.amb();
+                let call = f.force(obj_val, amb);
+                let amb2 = f.amb();
+                let tag = Cons(d_fst.clone(), amb2).build(&mut f.arena, None);
+                Let { binder: StackVar, bindee: tag, tail: call }.build(&mut f.arena, None)
+            } else {
+                let amb = f.amb();
+                let tag = Cons(d_fst.clone(), amb).build(&mut f.arena, None);
+                f.force(obj_val, tag)
+            };
+            let obj_pat: VPatId = obj.build(&mut f.arena, None);
+            let kont = Kont { binder: obj_pat, body: kont_body }.build(&mut f.arena, None);
+            let mk_codata = |f: &mut Fix, a: i64, b: i64| {
+                let va = f.int(a);
+                let vb = f.int(b);
+                let ta = f.ret(va);
+                let tb = f.ret(vb);
+                let scrut = f.amb();
+                let cc = SCoMatch {
+                    scrut,
+                    arms: vec![
+                        CoMatcher { dtor: Cons(d_fst.clone(), StackVar), tail: ta },
+                        CoMatcher { dtor: Cons(d_snd.clone(), StackVar), tail: tb },
+                    ],
+                }
+                .build(&mut f.arena, None);
+                let cl = f.closure(cc);
+                f.ret(cl)
+            };
+            let wt = mk_codata(&mut f, 11, 22);
+            let wf = mk_codata(&mut f, 33, 44);
+            let lhs = f.var(flag);
+            let zero = f.int(0);
+            let branch = f.cmp(lhs, zero, wt, wf);
+            let guarded =
+                Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut f.arena, None);
+            let root = f.let_arg(flag, guarded);
+            let (hc, low) = f.run(root, fragment);
+            assert_eq!(hc.closures, 0, "{fragment:?}: {hc:?}");
+            assert_eq!(hc.konts, 0, "{fragment:?}: {hc:?}");
+            assert_eq!(hc.cocases, 0, "{fragment:?}: {hc:?}");
+            assert!(
+                !low.arena()
+                    .inner
+                    .values
+                    .iter()
+                    .any(|(_, v)| matches!(v, low::Value::Ext(low::ValueExt::ClosurePackage(_))))
+            );
+        }
+    }
+
+    #[test]
+    fn force_of_join_handles_hybrid_known_and_dynamic_arms() {
+        // Hybrid known tracked closure + dynamic SingleDirectReturn -> 0 closures, 0 konts.
+        for fragment in [SpsFragment::BranchJoin, SpsFragment::Full] {
+            let mut f = Fix::new();
+            let flag = f.def("flag");
+            let dyn_fn = f.def("dyn_fn");
+            let g = f.def("g");
+            let z = f.def("z");
+            let arg = f.int(7);
+            let z_val = f.var(z);
+            let kont_body = if fragment == SpsFragment::Full {
+                let amb = f.amb();
+                let call = f.force(z_val, amb);
+                let amb2 = f.amb();
+                let frame = Cons(arg, amb2).build(&mut f.arena, None);
+                Let { binder: StackVar, bindee: frame, tail: call }.build(&mut f.arena, None)
+            } else {
+                let amb = f.amb();
+                let stack = Cons(arg, amb).build(&mut f.arena, None);
+                f.force(z_val, stack)
+            };
+            let z_pat: VPatId = z.build(&mut f.arena, None);
+            let kont = Kont { binder: z_pat, body: kont_body }.build(&mut f.arena, None);
+            let g_ref = f.var(g);
+            let wt = f.ret(g_ref);
+            let dyn_ref = f.var(dyn_fn);
+            let wf = f.ret(dyn_ref);
+            let lhs = f.var(flag);
+            let zero = f.int(0);
+            let branch = f.cmp(lhs, zero, wt, wf);
+            let guarded =
+                Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut f.arena, None);
+            let x = f.def("x");
+            let x_val = f.var(x);
+            let g_ret = f.ret(x_val);
+            let g_body = f.let_arg(x, g_ret);
+            let g_clos = f.closure(g_body);
+            let with_g = f.bind(g, g_clos, guarded);
+            let with_dyn = f.let_arg(dyn_fn, with_g);
+            let root = f.let_arg(flag, with_dyn);
+            let (hc, low) = f.run(root, fragment);
+            assert_eq!(hc.closures, 0, "{fragment:?}: {hc:?}");
+            assert_eq!(hc.konts, 0, "{fragment:?}: {hc:?}");
+            assert!(
+                !low.arena()
+                    .inner
+                    .values
+                    .iter()
+                    .any(|(_, v)| matches!(v, low::Value::Ext(low::ValueExt::ClosurePackage(_))))
+            );
+        }
+
+        // Known literal closure + non-direct bare consumer / FullWrap -> 0 closures, 1 local kont.
+        for fragment in [SpsFragment::BranchJoin, SpsFragment::Full] {
+            let mut f = Fix::new();
+            let flag = f.def("flag");
+            let unk = f.def("unk");
+            let z = f.def("z");
+            let z_val = f.var(z);
+            let arg = f.int(5);
+            let kont_body = if fragment == SpsFragment::Full {
+                let amb = f.amb();
+                let call = f.force(z_val, amb);
+                let amb2 = f.amb();
+                let frame = Cons(arg, amb2).build(&mut f.arena, None);
+                Let { binder: StackVar, bindee: frame, tail: call }.build(&mut f.arena, None)
+            } else {
+                let amb = f.amb();
+                let stack = Cons(arg, amb).build(&mut f.arena, None);
+                f.force(z_val, stack)
+            };
+            let z_pat: VPatId = z.build(&mut f.arena, None);
+            let kont = Kont { binder: z_pat, body: kont_body }.build(&mut f.arena, None);
+            let x = f.def("x");
+            let x_val = f.var(x);
+            let x_ret = f.ret(x_val);
+            let clos_body = f.let_arg(x, x_ret);
+            let clos = f.closure(clos_body);
+            let wt = f.ret(clos);
+            let unk_val = f.var(unk);
+            let amb = f.amb();
+            let wf = f.force(unk_val, amb);
+            let lhs = f.var(flag);
+            let zero = f.int(0);
+            let branch = f.cmp(lhs, zero, wt, wf);
+            let guarded =
+                Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut f.arena, None);
+            let with_unk = f.let_arg(unk, guarded);
+            let root = f.let_arg(flag, with_unk);
+            let (hc, _) = f.run(root, fragment);
+            assert_eq!(hc.closures, 0, "{fragment:?}: {hc:?}");
+            assert_eq!(hc.konts, 1, "{fragment:?}: {hc:?}");
+        }
+    }
+
+    #[test]
+    fn force_of_join_declines_shadowed_free_var_and_two_non_direct_arms() {
+        // Shadowed free variable prevents copying tracked closure `g`.
+        let mut f = Fix::new();
+        let flag = f.def("flag");
+        let c = f.def("c");
+        let g = f.def("g");
+        let z = f.def("z");
+        let z_val = f.var(z);
+        let amb = f.amb();
+        let kont_body = f.force(z_val, amb);
+        let z_pat: VPatId = z.build(&mut f.arena, None);
+        let kont = Kont { binder: z_pat, body: kont_body }.build(&mut f.arena, None);
+        let g_ref = f.var(g);
+        let wt = f.ret(g_ref);
+        let twenty = f.int(20);
+        let wf = f.ret(twenty);
+        let lhs = f.var(flag);
+        let zero = f.int(0);
+        let branch = f.cmp(lhs, zero, wt, wf);
+        let guarded =
+            Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut f.arena, None);
+        let ninety_nine = f.int(99);
+        let inner_c = f.bind(c, ninety_nine, guarded);
+        let c_ref = f.var(c);
+        let g_body = f.ret(c_ref);
+        let g_clos = f.closure(g_body);
+        let with_g = f.bind(g, g_clos, inner_c);
+        let ten = f.int(10);
+        let with_c = f.bind(c, ten, with_g);
+        let root = f.let_arg(flag, with_c);
+        let (hc, _) = f.run(root, SpsFragment::BranchJoin);
+        assert_eq!(hc.closures, 1, "shadowed free var must block copying g: {hc:?}");
+
+        // Two non-direct arms decline Force-of-Join.
+        let c_a = CtorIdx { name: CtorName::new("+A"), idx: 0 };
+        let c_b = CtorIdx { name: CtorName::new("+B"), idx: 1 };
+        let c_c = CtorIdx { name: CtorName::new("+C"), idx: 2 };
+        let mut f = Fix::new();
+        let scrut = f.def("scrut");
+        let unk = f.def("unk");
+        let z = f.def("z");
+        let z_val = f.var(z);
+        let amb = f.amb();
+        let kont_body = f.force(z_val, amb);
+        let z_pat: VPatId = z.build(&mut f.arena, None);
+        let kont = Kont { binder: z_pat, body: kont_body }.build(&mut f.arena, None);
+        let one = f.int(1);
+        let known_body = f.ret(one);
+        let known_clos = f.closure(known_body);
+        let known = f.ret(known_clos);
+        let u1 = f.var(unk);
+        let a1 = f.amb();
+        let nd1 = f.force(u1, a1);
+        let u2 = f.var(unk);
+        let a2 = f.amb();
+        let nd2 = f.force(u2, a2);
+        let mk_pat = |f: &mut Fix, c: CtorIdx| -> VPatId {
+            let h: VPatId = Hole.build(&mut f.arena, None);
+            Ctor(c, h).build(&mut f.arena, None)
+        };
+        let p_a = mk_pat(&mut f, c_a);
+        let p_b = mk_pat(&mut f, c_b);
+        let p_c = mk_pat(&mut f, c_c);
+        let scrut_v = f.var(scrut);
+        let branch = SCoprodMatch {
+            scrut: scrut_v,
+            arms: vec![
+                Matcher { binder: p_a, tail: known },
+                Matcher { binder: p_b, tail: nd1 },
+                Matcher { binder: p_c, tail: nd2 },
+            ],
+        }
+        .build(&mut f.arena, None);
+        let guarded =
+            Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut f.arena, None);
+        let with_unk = f.let_arg(unk, guarded);
+        let root = f.let_arg(scrut, with_unk);
+        let (hc, _) = f.run(root, SpsFragment::BranchJoin);
+        assert_eq!(hc.closures, 1, "two non-direct arms must decline: {hc:?}");
+        assert_eq!(hc.konts, 1, "{hc:?}");
+    }
+
+    #[test]
+    fn force_of_join_inlines_and_drops_local_prefix_closure() {
+        let mut f = Fix::new();
+        let flag = f.def("flag");
+        let dyn_fn = f.def("dyn_fn");
+        let g = f.def("g");
+        let z = f.def("z");
+        let zv = f.var(z);
+        let amb = f.amb();
+        let kont_body = f.force(zv, amb);
+        let zp: VPatId = z.build(&mut f.arena, None);
+        let kont = Kont { binder: zp, body: kont_body }.build(&mut f.arena, None);
+        let one = f.int(1);
+        let gr = f.ret(one);
+        let gc = f.closure(gr);
+        let gv = f.var(g);
+        let gr_ret = f.ret(gv);
+        let wt = f.bind(g, gc, gr_ret);
+        let dv = f.var(dyn_fn);
+        let wf = f.ret(dv);
+        let lhs = f.var(flag);
+        let zero = f.int(0);
+        let branch = f.cmp(lhs, zero, wt, wf);
+        let guarded =
+            Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut f.arena, None);
+        let with_dyn = f.let_arg(dyn_fn, guarded);
+        let root = f.let_arg(flag, with_dyn);
+        let (hc, _) = f.run(root, SpsFragment::BranchJoin);
+        assert_eq!(hc.closures, 0, "local closure must inline and splice out: {hc:?}");
+        assert_eq!(hc.konts, 0, "{hc:?}");
+    }
+
+    #[test]
+    fn projection_of_join_patterns_protocols_and_declined_cases() {
+        #[derive(Clone, Copy)]
+        enum Kind {
+            Direct,
+            ProductMatch,
+            LetValue,
+        }
+        let int_proto = ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int));
+        for fragment in [SpsFragment::BranchJoin, SpsFragment::Full] {
+            for kind in [Kind::Direct, Kind::ProductMatch, Kind::LetValue] {
+                let mut f = Fix::new();
+                let flag = f.def("flag");
+                let a = f.def("a");
+                let b = f.def("b");
+                let av = f.var(a);
+                let bv = f.var(b);
+                let sum = f.add(av, bv);
+                let inner = f.ret(sum);
+                let ap: VPatId = a.build(&mut f.arena, None);
+                let bp: VPatId = b.build(&mut f.arena, None);
+                f.arena.inner.pattern_protocols.insert_new(ap, int_proto.clone());
+                f.arena.inner.pattern_protocols.insert_new(bp, int_proto.clone());
+                let pair_pat: VPatId = VCons::new(vec![ap, bp]).build(&mut f.arena, None);
+                let (kont_pat, kont_body) = match kind {
+                    | Kind::Direct => (pair_pat, inner),
+                    | Kind::ProductMatch => {
+                        let z = f.def("z");
+                        let zp: VPatId = z.build(&mut f.arena, None);
+                        let zv = f.var(z);
+                        let pm = SProductMatch { scrut: zv, binder: pair_pat, body: inner }
+                            .build(&mut f.arena, None);
+                        (zp, pm)
+                    }
+                    | Kind::LetValue => {
+                        let z = f.def("z");
+                        let zp: VPatId = z.build(&mut f.arena, None);
+                        let zv = f.var(z);
+                        let lv = Let { binder: pair_pat, bindee: zv, tail: inner }
+                            .build(&mut f.arena, None);
+                        (zp, lv)
+                    }
+                };
+                let kont = Kont { binder: kont_pat, body: kont_body }.build(&mut f.arena, None);
+                let v1 = f.int(1);
+                let v2 = f.int(2);
+                let p1 = VCons::new(vec![v1, v2]).build(&mut f.arena, None);
+                let v3 = f.int(3);
+                let v4 = f.int(4);
+                let p2 = VCons::new(vec![v3, v4]).build(&mut f.arena, None);
+                let wt = f.ret(p1);
+                let wf = f.ret(p2);
+                let lhs = f.var(flag);
+                let zero = f.int(0);
+                let branch = f.cmp(lhs, zero, wt, wf);
+                let guarded =
+                    Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut f.arena, None);
+                let root = f.let_arg(flag, guarded);
+                let prog =
+                    FragmentProgram::try_new(SpsProgram::new(f.arena, root), fragment).unwrap();
+                let opt = Localizer.run(prog).unwrap();
+                opt.validate().unwrap();
+                let hc = HighCounts::collect(&opt);
+                assert_eq!(hc.procs, 1, "{fragment:?}: {hc:?}");
+                assert_eq!(hc.calls, 2, "{fragment:?}: {hc:?}");
+                assert_eq!(hc.konts, 0, "{fragment:?}: {hc:?}");
+                assert!(opt.as_program().arena().inner.compu_protocols.iter().any(|(_, p)| {
+                    matches!(
+                        p,
+                        StackProtocol::Argument(f1, rest)
+                            if **f1 == int_proto
+                                && matches!(
+                                    rest.as_ref(),
+                                    StackProtocol::Argument(f2, tail)
+                                        if **f2 == int_proto && **tail == StackProtocol::Unknown
+                                )
+                    )
+                }));
+                let low = SpsLowConverter.run(opt).unwrap();
+                assert!(
+                    !low.arena()
+                        .inner
+                        .values
+                        .iter()
+                        .any(|(_, v)| matches!(v, low::Value::VCons(_))),
+                    "{fragment:?}: tuple must be eliminated"
+                );
+            }
+        }
+
+        // Negative: mismatched tuple arity declines projection.
+        let mut f = Fix::new();
+        let flag = f.def("flag");
+        let a = f.def("a");
+        let b = f.def("b");
+        let av = f.var(a);
+        let inner = f.ret(av);
+        let ap: VPatId = a.build(&mut f.arena, None);
+        let bp: VPatId = b.build(&mut f.arena, None);
+        let pair_pat: VPatId = VCons::new(vec![ap, bp]).build(&mut f.arena, None);
+        let kont = Kont { binder: pair_pat, body: inner }.build(&mut f.arena, None);
+        let v1 = f.int(1);
+        let v2 = f.int(2);
+        let p1 = VCons::new(vec![v1, v2]).build(&mut f.arena, None);
+        let v3 = f.int(3);
+        let v4 = f.int(4);
+        let v5 = f.int(5);
+        let p2 = VCons::new(vec![v3, v4, v5]).build(&mut f.arena, None);
+        let wt = f.ret(p1);
+        let wf = f.ret(p2);
+        let lhs = f.var(flag);
+        let zero = f.int(0);
+        let branch = f.cmp(lhs, zero, wt, wf);
+        let guarded =
+            Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut f.arena, None);
+        let root = f.let_arg(flag, guarded);
+        let (_, low) = f.run(root, SpsFragment::BranchJoin);
+        assert!(low.arena().inner.values.iter().any(|(_, v)| matches!(v, low::Value::VCons(_))));
+
+        // Negative: residual use of `z` declines projection.
+        let mut f = Fix::new();
+        let flag = f.def("flag");
+        let z = f.def("z");
+        let a = f.def("a");
+        let b = f.def("b");
+        let z_ret = f.var(z);
+        let inner = f.ret(z_ret);
+        let ap: VPatId = a.build(&mut f.arena, None);
+        let bp: VPatId = b.build(&mut f.arena, None);
+        let pair_pat: VPatId = VCons::new(vec![ap, bp]).build(&mut f.arena, None);
+        let z_scrut = f.var(z);
+        let pm = SProductMatch { scrut: z_scrut, binder: pair_pat, body: inner }
+            .build(&mut f.arena, None);
+        let zp: VPatId = z.build(&mut f.arena, None);
+        let kont = Kont { binder: zp, body: pm }.build(&mut f.arena, None);
+        let v1 = f.int(1);
+        let v2 = f.int(2);
+        let p1 = VCons::new(vec![v1, v2]).build(&mut f.arena, None);
+        let v3 = f.int(3);
+        let v4 = f.int(4);
+        let p2 = VCons::new(vec![v3, v4]).build(&mut f.arena, None);
+        let wt = f.ret(p1);
+        let wf = f.ret(p2);
+        let lhs = f.var(flag);
+        let zero = f.int(0);
+        let branch = f.cmp(lhs, zero, wt, wf);
+        let guarded =
+            Let { binder: StackVar, bindee: kont, tail: branch }.build(&mut f.arena, None);
+        let root = f.let_arg(flag, guarded);
+        let (_, low) = f.run(root, SpsFragment::BranchJoin);
+        assert!(low.arena().inner.values.iter().any(|(_, v)| matches!(v, low::Value::VCons(_))));
     }
 }
