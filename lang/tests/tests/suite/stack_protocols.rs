@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use zydeco_cli::CommandCompiler;
+use zydeco_cli::{CommandCompiler, SpsPass, SpsPlan};
 use zydeco_stackir::{
     SpsFragment, SpsLowProgram, SpsLowValidationError,
     low::{protocols::ProtocolError, syntax::*},
@@ -18,9 +18,21 @@ impl Fixture {
     }
 
     fn source(name: &str) -> SpsLowProgram {
+        Self::source_with_passes(name, SpsPlan::Default)
+    }
+
+    fn source_with_passes(name: &str, passes: SpsPlan) -> SpsLowProgram {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/tests/core").join(name);
-        CommandCompiler::default().lower(&path).unwrap().sps_low
+        CommandCompiler::default().with_sps_passes(passes).lower(&path).unwrap().sps_low
+    }
+
+    fn before_localization() -> SpsLowProgram {
+        // Localization pushes the observations through `choose` and eliminates the returned thunk.
+        Self::source_with_passes(
+            "parameterized-protocols.zy",
+            SpsPlan::Custom(vec![SpsPass::Normalize]),
+        )
     }
 
     fn integer() -> ValueProtocol {
@@ -131,35 +143,57 @@ impl Fixture {
             })
             .expect("the recursive caller must push an item observation")
     }
+
+    fn second_item(arena: &SpsLowInnerArena, stack: StackId) -> Option<ValueId> {
+        let Stack::Tag(Cons(first, argument)) = &arena.stacks[&stack] else { return None };
+        let Stack::Arg(Cons(_, rest)) = &arena.stacks[argument] else { return None };
+        let Stack::Tag(Cons(second, argument)) = &arena.stacks[rest] else { return None };
+        let Stack::Arg(Cons(value, _)) = arena.stacks[argument] else { return None };
+        (first.name.as_str() == ".item" && second == first).then_some(value)
+    }
+
+    fn assert_malformed_items(found: StackProtocol) {
+        let StackProtocol::Tag(_, first) = found else { unreachable!() };
+        let StackProtocol::Argument(input, rest) = *first else { unreachable!() };
+        assert_eq!(*input, Self::integer(), "the first observation remains well typed");
+        let StackProtocol::Tag(_, second) = *rest else { unreachable!() };
+        let StackProtocol::Argument(input, _) = *second else { unreachable!() };
+        assert_eq!(*input, ValueProtocol::Primitive(PrimitiveType::Char));
+    }
+
+    fn assert_stream_entries(arena: &SpsLowInnerArena) -> CodataProtocolId {
+        let integer = Self::stream(arena);
+        let character = Self::stream_with(arena, ValueProtocol::Primitive(PrimitiveType::Char));
+        assert_ne!(integer, character);
+        assert!(
+            !arena
+                .protocols
+                .stacks_agree(&StackProtocol::Codata(integer), &StackProtocol::Codata(character),)
+        );
+        for (input, expected) in
+            [(Self::integer(), integer), (ValueProtocol::Primitive(PrimitiveType::Char), character)]
+        {
+            assert!(
+                Self::callable_protocols(arena).any(|entry| {
+                    let StackProtocol::Argument(found, rest) = entry else {
+                        return false;
+                    };
+                    **found == input
+                        && matches!(**rest, StackProtocol::Codata(_))
+                        && arena.protocols.stacks_agree(rest, &StackProtocol::Codata(expected))
+                }),
+                "the specialized consumer must retain its input and recursive remainder"
+            );
+        }
+        integer
+    }
 }
 
 #[test]
 fn instantiated_recursive_interfaces_survive_entries_and_returned_thunks() {
-    let program = Fixture::source("parameterized-protocols.zy");
+    let program = Fixture::before_localization();
     let arena = &program.arena().inner;
-    let integer = Fixture::stream(arena);
-    let character = Fixture::stream_with(arena, ValueProtocol::Primitive(PrimitiveType::Char));
-    assert_ne!(integer, character);
-    assert!(
-        !arena
-            .protocols
-            .stacks_agree(&StackProtocol::Codata(integer), &StackProtocol::Codata(character),)
-    );
-    for (input, expected) in
-        [(Fixture::integer(), integer), (ValueProtocol::Primitive(PrimitiveType::Char), character)]
-    {
-        assert!(
-            Fixture::callable_protocols(arena).any(|entry| {
-                let StackProtocol::Argument(found, rest) = entry else {
-                    return false;
-                };
-                **found == input
-                    && matches!(**rest, StackProtocol::Codata(_))
-                    && arena.protocols.stacks_agree(rest, &StackProtocol::Codata(expected))
-            }),
-            "the specialized consumer must retain its input and recursive remainder"
-        );
-    }
+    let integer = Fixture::assert_stream_entries(arena);
     assert!(
         Fixture::continuation_protocols(arena).any(|value| {
             let ValueProtocol::Thunk(rest) = value else {
@@ -174,20 +208,18 @@ fn instantiated_recursive_interfaces_survive_entries_and_returned_thunks() {
 
 #[test]
 fn an_instantiated_recursive_transfer_checks_arguments_after_the_first_observation() {
-    let (mut arena, root) = Fixture::source("parameterized-protocols.zy").into_parts();
-    let (jump, second_argument) = arena
+    let program = Fixture::before_localization();
+    program.validate().unwrap();
+    let (mut arena, root) = program.into_parts();
+    let (jump, value) = arena
         .inner
         .compus
         .iter()
         .find_map(|(id, compu)| {
             let Computation::Ext(CompuExt::Jump(Jump { stack, .. })) = compu else { return None };
-            let Stack::Tag(Cons(first, argument)) = &arena.inner.stacks[stack] else { return None };
-            let Stack::Arg(Cons(_, rest)) = &arena.inner.stacks[argument] else { return None };
-            let Stack::Tag(Cons(second, argument)) = &arena.inner.stacks[rest] else { return None };
-            (first.name.as_str() == ".item" && second == first).then_some((id, *argument))
+            Fixture::second_item(&arena.inner, *stack).map(|value| (id, value))
         })
         .expect("the returned stream receives two consecutive item observations");
-    let Stack::Arg(Cons(value, _)) = arena.inner.stacks[&second_argument] else { unreachable!() };
     assert!(matches!(arena.inner.values[&value], Value::Literal(Literal::Integer(_))));
     arena.inner.values[&value] = Value::Literal(Literal::Char('x'));
     let graph = arena.inner.protocols.clone();
@@ -202,12 +234,58 @@ fn an_instantiated_recursive_transfer_checks_arguments_after_the_first_observati
         graph.get(id).unwrap().observations[0].1,
         StackProtocol::Continuation(Box::new(Fixture::integer()))
     );
-    let StackProtocol::Tag(_, first) = found else { unreachable!() };
-    let StackProtocol::Argument(input, rest) = *first else { unreachable!() };
-    assert_eq!(*input, Fixture::integer(), "the first observation remains well typed");
-    let StackProtocol::Tag(_, second) = *rest else { unreachable!() };
-    let StackProtocol::Argument(input, _) = *second else { unreachable!() };
-    assert_eq!(*input, ValueProtocol::Primitive(PrimitiveType::Char));
+    Fixture::assert_malformed_items(found);
+}
+
+#[test]
+fn optimized_instantiated_recursive_transfer_checks_the_shared_observation_stack() {
+    let program = Fixture::source("parameterized-protocols.zy");
+    program.validate().unwrap();
+    let (mut arena, root) = program.into_parts();
+    let stream = Fixture::assert_stream_entries(&arena.inner);
+    let (branch, value) = arena
+        .inner
+        .compus
+        .iter()
+        .find_map(|(_, compu)| {
+            let Computation::LetStack(LetStack { bindee, tail, .. }) = compu else { return None };
+            Fixture::second_item(&arena.inner, *bindee).map(|value| (*tail, value))
+        })
+        .expect("localization shares both item observations across the choice");
+    let Computation::Compare(CompareBranch { when_true, when_false, .. }) =
+        arena.inner.compus[&branch]
+    else {
+        panic!("the shared observations must be installed before the choice")
+    };
+    let jumps = [when_true, when_false].map(|mut id| {
+        while let Computation::LetValue(binding) = &arena.inner.compus[&id] {
+            id = binding.tail;
+        }
+        let Computation::Ext(CompuExt::JumpLabel(JumpLabel { stack, .. })) =
+            arena.inner.compus[&id]
+        else {
+            panic!("each branch must jump to the stream consumer")
+        };
+        let Stack::Arg(Cons(_, rest)) = arena.inner.stacks[&stack] else { unreachable!() };
+        assert!(matches!(arena.inner.stacks[&rest], Stack::Var(_)));
+        id
+    });
+    let graph = arena.inner.protocols.clone();
+    assert!(matches!(arena.inner.values[&value], Value::Literal(Literal::Integer(_))));
+    arena.inner.values[&value] = Value::Literal(Literal::Char('x'));
+    let SpsLowValidationError::Protocol(ProtocolError::Stack { compu, expected, found }) =
+        SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap_err()
+    else {
+        panic!("the label jump must check the shared observation stack")
+    };
+    assert!(jumps.contains(&compu));
+    let StackProtocol::Argument(input, rest) = expected else { unreachable!() };
+    assert_eq!(*input, Fixture::integer());
+    assert!(matches!(*rest, StackProtocol::Codata(_)));
+    assert!(graph.stacks_agree(&rest, &StackProtocol::Codata(stream)));
+    let StackProtocol::Argument(total, items) = found else { unreachable!() };
+    assert_eq!(*total, Fixture::integer());
+    Fixture::assert_malformed_items(*items);
 }
 
 #[test]
