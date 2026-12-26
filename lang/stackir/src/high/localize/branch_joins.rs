@@ -2412,6 +2412,7 @@ mod m2_tests {
         // Shadowed free variable prevents copying tracked closure `g`.
         let mut f = Fix::new();
         let flag = f.def("flag");
+        let fallback = f.def("fallback");
         let c = f.def("c");
         let g = f.def("g");
         let z = f.def("z");
@@ -2422,8 +2423,8 @@ mod m2_tests {
         let kont = Kont { binder: z_pat, body: kont_body }.build(&mut f.arena, None);
         let g_ref = f.var(g);
         let wt = f.ret(g_ref);
-        let twenty = f.int(20);
-        let wf = f.ret(twenty);
+        let dynamic = f.var(fallback);
+        let wf = f.ret(dynamic);
         let lhs = f.var(flag);
         let zero = f.int(0);
         let branch = f.cmp(lhs, zero, wt, wf);
@@ -2437,8 +2438,10 @@ mod m2_tests {
         let with_g = f.bind(g, g_clos, inner_c);
         let ten = f.int(10);
         let with_c = f.bind(c, ten, with_g);
-        let root = f.let_arg(flag, with_c);
-        let (hc, _) = f.run(root, SpsFragment::BranchJoin);
+        let with_fallback = f.let_arg(fallback, with_c);
+        let root = f.let_arg(flag, with_fallback);
+        let (hc, low) = f.run(root, SpsFragment::BranchJoin);
+        low.validate().unwrap();
         assert_eq!(hc.closures, 1, "shadowed free var must block copying g: {hc:?}");
 
         // Two non-direct arms decline Force-of-Join.

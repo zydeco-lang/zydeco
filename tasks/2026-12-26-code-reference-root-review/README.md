@@ -2,8 +2,30 @@
 
 - Status: in-progress
 - Reviewed: 2026-12-26 on `boost` at `bc54de0c624401cb7d1d17f5818eaaa202e547b8`
-- Scope: review and identity regressions complete.
-  Other code and data checks and root verification remain open.
+- Scope: identity, numeric operand and closure opening regressions complete.
+  Other boundaries remain open.
+
+## Code at data uses after `f13c6824`
+
+The entry verifier now records known code by value occurrence.
+Numeric consumers and `OpenClosure` reject bare closure or continuation code even under matching protocol hints.
+Explicit label arguments carry the requirement back to known producers through copies and cycles.
+Opaque inputs remain admissible.
+[Paired regressions](../../lang/stackir/src/low/protocols/tests/arguments/code.rs) cover direct use,
+aliases, stack pops, mixed and recursive edges, opened code and recursive self packaging.
+The branch-localization test previously forced a fallback integer.
+It now forces an ambient argument and still asserts that shadowing prevents copying the captured closure.
+
+Dev and release produce identical traces. Of the 46 original fixtures, 17 are rejected.
+`sub-block`, `sub-alias`, `open-bare`, `open-alias` and `forward-bare` now report `CodeAsData`.
+`forward-int` and `forward-pair-cont` now report `Value` at the offending argument.
+The 29 accepted cases still pass all four policies in both emitters and Wasm validation.
+The 36 fixtures unaffected by either repair match the original logs byte for byte.
+The three identity diagnostics are unchanged.
+
+Both profiles passed 358 focused tests each, covering StackIR, native and Wasm emission,
+GC, stack protocols, callback returns and representation policies.
+With `--verify-passes`, all 32 native and Wasm executions of the two recursive fixtures agreed with the interpreter.
 
 ## Identity repair after `5d213e77`
 
@@ -125,7 +147,7 @@ Both fresh logs matched both saved logs byte for byte.
 SHA-256 was `eaf1b9cf28141a28d8e24cba9edb2c6ae36e6c09d982ba1f0ffd7e3ca801a4cd`.
 
 Replay at `bc54de0c` from the repository root with the original untracked scratch directory.
-On the repaired revision, compare the two new logs to each other and expect the three new rejections above.
+On the repaired revision, compare the two new logs to each other and expect the ten additional rejections above.
 The fixtures and driver occupy lines 220–281 of `scratch/main.rs`.
 The two trace points are in `scratch/lower.rs` (`live_root_variables`) and `scratch/module.rs`
 (before `define_function`).
@@ -160,9 +182,8 @@ done
 
 ## Remaining work
 
-1. Keep real code references distinct from unknown data at scalar decodes, package openings and environment binding.
-   Follow known inputs through aliases and explicit label edges.
-   Preserve opening identity, unknown suffixes and existing rejection diagnostics.
+1. Check known environment shapes at entry binding and explicit prefixes at `OpenContinuation`.
+   Preserve opening identity, opaque suffixes and existing rejection diagnostics.
    Review returning host calls separately by signature.
 2. Independently check live managed bindings and temporaries at allocation and reification, including slow-path reloads.
    Pair a forced moving collection on valid IR with a deliberately incomplete root set in a verifier test.

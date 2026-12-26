@@ -80,13 +80,17 @@ struct Context {
 
 pub(super) struct EntryValidator<'a> {
     arena: &'a SpsLowInnerArena,
+    /// Code has no source value protocol. Retain its kind even through explicit stack pops.
+    code_values: SecondaryMap<ValueId, EntryKind>,
 }
 
 impl<'a> EntryValidator<'a> {
     pub(super) fn validate(
         arena: &'a SpsLowInnerArena, root: CompuId,
-    ) -> Result<(), EntryContractError> {
-        Self { arena }.compu(root, Context::default())
+    ) -> Result<SecondaryMap<ValueId, EntryKind>, EntryContractError> {
+        let mut validator = Self { arena, code_values: SecondaryMap::new() };
+        validator.compu(root, Context::default())?;
+        Ok(validator.code_values)
     }
 
     fn code(
@@ -183,9 +187,11 @@ impl<'a> EntryValidator<'a> {
         }
     }
 
-    fn value(&self, id: ValueId, context: &Context) -> Result<ValueEvidence, EntryContractError> {
+    fn value(
+        &mut self, id: ValueId, context: &Context,
+    ) -> Result<ValueEvidence, EntryContractError> {
         zydeco_foundation::stack::maybe_grow(|| {
-            Ok(match &self.arena.values[&id] {
+            let evidence = match &self.arena.values[&id] {
                 | Value::Var(def) => context.values.get(def).cloned().unwrap_or_default(),
                 | Value::Ext(ValueExt::Block(Block { label, entry, body })) => {
                     let evidence = ValueEvidence::Code(CodeEvidence::Block(*entry));
@@ -230,11 +236,17 @@ impl<'a> EntryValidator<'a> {
                 }
                 | Value::Triv(_) => ValueEvidence::Unit,
                 | Value::Hole(_) | Value::Literal(_) => ValueEvidence::Unknown,
-            })
+            };
+            if let ValueEvidence::Code(code) = evidence {
+                self.code_values.insert_new(id, code.kind());
+            }
+            Ok(evidence)
         })
     }
 
-    fn stack(&self, id: StackId, context: &Context) -> Result<StackEvidence, EntryContractError> {
+    fn stack(
+        &mut self, id: StackId, context: &Context,
+    ) -> Result<StackEvidence, EntryContractError> {
         zydeco_foundation::stack::maybe_grow(|| {
             Ok(match &self.arena.stacks[&id] {
                 | Stack::Var(_) => context.stack.clone(),
@@ -260,7 +272,7 @@ impl<'a> EntryValidator<'a> {
         })
     }
 
-    fn compu(&self, mut id: CompuId, mut context: Context) -> Result<(), EntryContractError> {
+    fn compu(&mut self, mut id: CompuId, mut context: Context) -> Result<(), EntryContractError> {
         zydeco_foundation::stack::maybe_grow(|| {
             loop {
                 match &self.arena.compus[&id] {

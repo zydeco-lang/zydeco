@@ -90,8 +90,8 @@ impl SpsLowProgram {
             return Err(SpsLowValidationError::OpenRoot { variables });
         }
         drop(facts);
-        super::contracts::EntryValidator::validate(arena, root)?;
-        super::protocols::ProtocolValidator::validate(arena, root)?;
+        let code_values = super::contracts::EntryValidator::validate(arena, root)?;
+        super::protocols::ProtocolValidator::validate(arena, root, code_values)?;
         Ok(())
     }
 

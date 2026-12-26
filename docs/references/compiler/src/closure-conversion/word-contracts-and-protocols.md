@@ -135,6 +135,19 @@ An opened thunk supplies its code's protocol; an opened continuation supplies th
 while its restored stack becomes opaque to this analysis.
 The separate provenance check still associates that code with the exact restored stack.
 
+Bare code has a known entry kind even when its source value protocol is unknown.
+The entry verifier records that kind for each code occurrence, including recursive references
+and code obtained by opening a package.
+A numeric operand requires scalar data, and `OpenClosure` requires a thunk package.
+Neither can consume a known code word.
+A recursive block may still jump to its own label or package it with the matching environment.
+
+The [argument checks](../../../../../lang/stackir/src/low/protocols/flow.rs) follow numeric
+and closure requirements back through whole-variable copies and explicit arguments to local and closed labels.
+A closure requirement checks the outer package shape at those arguments.
+A missing argument in an opaque stack suffix contributes no evidence, and each known incoming argument is checked even
+when another predecessor is opaque.
+
 For a supplied observation, the verifier selects that alternative from the expected codata descriptor
 and checks its remainder.
 A retained case checks its supplied stack against the declared interface, validates branch coverage and tag indices,

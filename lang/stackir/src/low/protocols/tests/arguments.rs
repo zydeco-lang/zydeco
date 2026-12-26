@@ -1,6 +1,8 @@
 use super::*;
 use IntegerType::{Int, Int32, Int64, UInt32, UInt64};
 
+mod code;
+
 fn int(a: &mut SpsLowArena, ty: IntegerType) -> ValueId {
     Literal::Integer(IntegerLiteral::from_value(7, ty)).build(a, None)
 }
@@ -71,7 +73,7 @@ fn tagged_arms_keep_distinct_requirements_beyond_the_register_prefix() {
         let tail = branch(&mut a, rest, edge);
         let root = LetLabel { label, kind: LabelKind::Local, recursive: false, body, tail }
             .build(&mut a, None);
-        check_arithmetic(
+        check_protocol(
             a,
             root,
             (actual == Int).then_some(ProtocolError::ScalarArgument {
@@ -118,7 +120,7 @@ fn scalar_argument_checks_local_jump() {
         let tail = jump(&mut a, label, value);
         let root = LetLabel { label, kind: LabelKind::Local, recursive: false, body, tail }
             .build(&mut a, None);
-        check_arithmetic(
+        check_protocol(
             a,
             root,
             (actual != Integer(ty)).then_some(ProtocolError::ScalarArgument {
@@ -179,7 +181,7 @@ fn forwarded_alias_checks_every_predecessor_even_after_an_unknown_or_short_call(
             }
             .build(&mut a, None);
             let root = bind(&mut a, pu, tail);
-            check_arithmetic(
+            check_protocol(
                 a,
                 root,
                 (actual == Int).then_some(ProtocolError::ScalarArgument {
@@ -237,7 +239,7 @@ fn declared_contract_follows_forwarded_values_and_preserves_direct_stack_errors(
                 use_site,
             })
         };
-        check_arithmetic(a, root, error);
+        check_protocol(a, root, error);
     }
 }
 
@@ -286,6 +288,6 @@ fn recursive_copy_and_a_second_typed_use_cannot_hide_a_bad_edge() {
         } else {
             None
         };
-        check_arithmetic(a, root, error);
+        check_protocol(a, root, error);
     }
 }

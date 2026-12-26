@@ -112,25 +112,77 @@ impl ScalarFlow {
     }
 }
 
-#[derive(Default)]
-pub(super) struct ScalarChecks {
-    pub flow: ScalarFlow,
-    arguments: HashMap<ValueId, ValueProtocol>,
-    uses: Vec<(DefId, ScalarType, ValueId)>,
+/// Only a concrete consumer or declared argument constrains an incoming word.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Requirement {
+    Scalar(ScalarType),
+    Closure,
 }
 
-impl ScalarChecks {
-    pub fn require(&mut self, arena: &SpsLowInnerArena, value: ValueId, expected: &ValueProtocol) {
-        let Value::Var(def) = arena.values[&value] else { return };
-        let ty = match expected {
-            | ValueProtocol::Primitive(PrimitiveType::Integer(ty)) => ScalarType::Integer(*ty),
-            | ValueProtocol::Primitive(PrimitiveType::Float(ty)) => ScalarType::Float(*ty),
-            | _ => return,
-        };
-        self.uses.push((def, ty, value));
+impl Requirement {
+    fn protocol(self) -> ValueProtocol {
+        match self {
+            | Self::Scalar(ty) => ValueProtocol::from(memory::MemoryScalar::from(ty)),
+            | Self::Closure => ValueProtocol::Thunk(Box::default()),
+        }
+    }
+}
+
+pub(super) struct ArgumentChecks {
+    pub flow: ScalarFlow,
+    code_values: SecondaryMap<ValueId, EntryKind>,
+    arguments: HashMap<ValueId, ValueProtocol>,
+    uses: Vec<(DefId, Requirement, ValueId)>,
+}
+
+impl ArgumentChecks {
+    pub fn new(code_values: SecondaryMap<ValueId, EntryKind>) -> Self {
+        Self {
+            flow: ScalarFlow::default(),
+            code_values,
+            arguments: HashMap::new(),
+            uses: Vec::new(),
+        }
     }
 
-    pub fn jump(&mut self, arena: &SpsLowInnerArena, jump: &JumpLabel, mut found: &StackProtocol) {
+    fn check_data(
+        code_values: &SecondaryMap<ValueId, EntryKind>, value: ValueId, expected: &ValueProtocol,
+        use_site: ValueId,
+    ) -> Result<(), ProtocolError> {
+        if let Some(&kind) = code_values.get(value) {
+            return Err(ProtocolError::CodeAsData {
+                value,
+                kind,
+                expected: expected.clone(),
+                use_site,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn require(
+        &mut self, arena: &SpsLowInnerArena, value: ValueId, expected: &ValueProtocol,
+    ) -> Result<(), ProtocolError> {
+        let requirement = match expected {
+            | ValueProtocol::Primitive(PrimitiveType::Integer(ty)) => {
+                Requirement::Scalar(ScalarType::Integer(*ty))
+            }
+            | ValueProtocol::Primitive(PrimitiveType::Float(ty)) => {
+                Requirement::Scalar(ScalarType::Float(*ty))
+            }
+            | ValueProtocol::Thunk(_) => Requirement::Closure,
+            | _ => return Ok(()),
+        };
+        Self::check_data(&self.code_values, value, expected, value)?;
+        if let Value::Var(def) = arena.values[&value] {
+            self.uses.push((def, requirement, value));
+        }
+        Ok(())
+    }
+
+    pub fn jump(
+        &mut self, arena: &SpsLowInnerArena, jump: &JumpLabel, mut found: &StackProtocol,
+    ) -> Result<(), ProtocolError> {
         let mut stack = jump.stack;
         let mut declared = arena.label_protocols.get(jump.label);
         loop {
@@ -139,7 +191,7 @@ impl ScalarChecks {
                 | (Stack::Arg(Cons(value, rest)), StackProtocol::Argument(actual, next)) => {
                     self.arguments.insert(*value, (**actual).clone());
                     declared = if let Some(StackProtocol::Argument(expected, tail)) = declared {
-                        self.require(arena, *value, expected);
+                        self.require(arena, *value, expected)?;
                         Some(tail)
                     } else {
                         None
@@ -158,7 +210,7 @@ impl ScalarChecks {
                     stack = *rest;
                     found = next;
                 }
-                | _ => break,
+                | _ => return Ok(()),
             }
         }
     }
@@ -178,10 +230,18 @@ impl ScalarChecks {
                 | None => {}
                 | Some(ScalarSource::Alias(src)) => work.push_back((*src, expected, use_site)),
                 | Some(ScalarSource::Parameter { label, arm, slot, incoming, .. }) => {
-                    let required = ValueProtocol::from(memory::MemoryScalar::from(expected));
+                    let required = expected.protocol();
                     for &(jump, value) in incoming {
+                        Self::check_data(&self.code_values, value, &required, use_site)?;
                         let found = &self.arguments[&value];
                         if !arena.protocols.values_agree(&required, found) {
+                            let Requirement::Scalar(expected) = expected else {
+                                return Err(ProtocolError::Value {
+                                    value,
+                                    expected: required,
+                                    found: found.clone(),
+                                });
+                            };
                             return Err(ProtocolError::ScalarArgument {
                                 label: *label,
                                 arm: *arm,

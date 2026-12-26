@@ -18,6 +18,8 @@ pub enum ProtocolError {
     Stack { compu: CompuId, expected: StackProtocol, found: StackProtocol },
     #[error("value {value:?} requires protocol {expected}, found {found}")]
     Value { value: ValueId, expected: ValueProtocol, found: ValueProtocol },
+    #[error("value {value:?} is {kind:?} code, but {use_site:?} requires {expected}")]
+    CodeAsData { value: ValueId, kind: EntryKind, expected: ValueProtocol, use_site: ValueId },
     #[error(
         "jump {jump:?} to {label:?} arm {arm:?} supplies {value:?} ({found}) at slot {slot}, but {use_site:?} requires {expected:?}"
     )]
@@ -84,16 +86,16 @@ struct Context {
 
 pub(super) struct ProtocolValidator<'a> {
     arena: &'a SpsLowInnerArena,
-    checks: flow::ScalarChecks,
+    checks: flow::ArgumentChecks,
 }
 
 impl<'a> ProtocolValidator<'a> {
-    fn new(arena: &'a SpsLowInnerArena) -> Self {
-        Self { arena, checks: Default::default() }
+    fn new(arena: &'a SpsLowInnerArena, code_values: SecondaryMap<ValueId, EntryKind>) -> Self {
+        Self { arena, checks: flow::ArgumentChecks::new(code_values) }
     }
 
     pub(super) fn validate(
-        arena: &'a SpsLowInnerArena, root: CompuId,
+        arena: &'a SpsLowInnerArena, root: CompuId, code_values: SecondaryMap<ValueId, EntryKind>,
     ) -> Result<(), ProtocolError> {
         arena.protocols.validate()?;
         for value in arena
@@ -114,7 +116,7 @@ impl<'a> ProtocolValidator<'a> {
         for stack in cases.chain(arena.label_protocols.iter().map(|(_, stack)| stack)) {
             arena.protocols.validate_stack(stack)?;
         }
-        let mut validator = Self::new(arena);
+        let mut validator = Self::new(arena, code_values);
         validator.compu(root, Context::default())?;
         validator.checks.check(arena)
     }
@@ -132,8 +134,8 @@ impl<'a> ProtocolValidator<'a> {
     fn check_value(
         &mut self, value: ValueId, expected: &ValueProtocol, found: &ValueProtocol,
     ) -> Result<(), ProtocolError> {
+        self.checks.require(self.arena, value, expected)?;
         if self.arena.protocols.values_agree(expected, found) {
-            self.checks.require(self.arena, value, expected);
             Ok(())
         } else {
             Err(ProtocolError::Value { value, expected: expected.clone(), found: found.clone() })
@@ -462,7 +464,7 @@ impl<'a> ProtocolValidator<'a> {
                         if let Some(expected) = self.arena.label_protocols.get(label) {
                             self.check_stack(id, expected, &found)?;
                         }
-                        self.checks.jump(self.arena, jump, &found);
+                        self.checks.jump(self.arena, jump, &found)?;
                         return Ok(());
                     }
                     | Computation::ProductMatch(SProductMatch { scrut, binder, body })
@@ -573,7 +575,7 @@ mod tests {
         low::{SpsLowProgram, SpsLowValidationError},
     };
 
-    fn check_arithmetic(arena: SpsLowArena, root: CompuId, error: Option<ProtocolError>) {
+    fn check_protocol(arena: SpsLowArena, root: CompuId, error: Option<ProtocolError>) {
         let checked = SpsLowProgram::try_new(arena, root, SpsFragment::Duplicating);
         match error {
             | None => checked.unwrap().validate().unwrap(),
@@ -606,7 +608,7 @@ mod tests {
                     .build(&mut arena, None);
             let stack = Cons(value, StackVar.build(&mut arena, None)).build(&mut arena, None);
             let root = SHole(stack).build(&mut arena, None);
-            check_arithmetic(
+            check_protocol(
                 arena,
                 root,
                 bad.map(|i| ProtocolError::Value {
@@ -683,7 +685,7 @@ mod tests {
                         .build(&mut arena, None)
                     }
                 };
-                check_arithmetic(
+                check_protocol(
                     arena,
                     root,
                     (ty != Int64).then_some(ProtocolError::Value {
@@ -721,7 +723,7 @@ mod tests {
                 tail,
             }
             .build(&mut arena, None);
-            check_arithmetic(
+            check_protocol(
                 arena,
                 root,
                 known.then_some(ProtocolError::Value {
@@ -776,7 +778,8 @@ mod tests {
                 ),
                 ..Context::default()
             };
-            let checked = ProtocolValidator::new(&arena.inner).compu(root, context);
+            let checked =
+                ProtocolValidator::new(&arena.inner, SecondaryMap::new()).compu(root, context);
             match rejected {
                 | None => checked.unwrap(),
                 | Some(index @ (0 | 1)) => assert!(
@@ -820,7 +823,8 @@ mod tests {
                 values: HashMap::from([(base, ValueFact::with_protocol(ValueProtocol::Address))]),
                 ..Context::default()
             };
-            let checked = ProtocolValidator::new(&arena.inner).compu(root, context);
+            let checked =
+                ProtocolValidator::new(&arena.inner, SecondaryMap::new()).compu(root, context);
             if store_type == IntegerType::Int64 {
                 checked.unwrap();
             } else {
@@ -851,7 +855,8 @@ mod tests {
                 values: HashMap::from([(definition, ValueFact::with_protocol(base_protocol))]),
                 ..Context::default()
             };
-            let result = ProtocolValidator::new(&arena.inner).value(value, &context);
+            let result =
+                ProtocolValidator::new(&arena.inner, SecondaryMap::new()).value(value, &context);
             if valid {
                 assert_eq!(result.unwrap().protocol, ValueProtocol::Address);
             } else {
