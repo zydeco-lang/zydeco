@@ -21,7 +21,8 @@ use zydeco_stackir::{
 use zydeco_syntax::{ForeignImport, ForeignLibraryName, ForeignSymbolName, UnitImport};
 
 pub use module::emit_guard_object;
-pub use plan::{ClosedLabelError, ClosedParamAbi};
+pub use plan::ClosedLabelError;
+pub use zydeco_stackir::low::layout::ValueRep as ClosedParamAbi;
 
 /// Target CPU architecture supported by `zydeco-cranelift`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

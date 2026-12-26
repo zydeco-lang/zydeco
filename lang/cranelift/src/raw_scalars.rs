@@ -6,12 +6,12 @@
 //! `AddrOffset`, and peeled local `LetLabel` / `CoCase` arm parameters. Every promoted `DefId`
 //! is excluded from GC root spilling (`live_root_variables`).
 
-use crate::plan::{Case, ClosedParamAbi, ModulePlan};
+use crate::plan::{Case, ModulePlan};
 use cranelift_codegen::ir::{Type, types};
 use std::collections::{HashMap, HashSet};
 use zydeco_machine::word::ScalarRepresentation;
 use zydeco_stackir::low::LocalUnboxing;
-use zydeco_stackir::low::layout::StackWord;
+use zydeco_stackir::low::layout::{ClosedParameter, StackWord, ValueRep};
 use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, LabelKind, SpsLowArena, Stack, StackId, VPatId,
     Value, ValueExt, ValueId, ValuePattern,
@@ -115,21 +115,21 @@ impl RawScalarPlan {
         } else if let Some(label) = case.label
             && let Some(closed) = plan.closed_label(label)
         {
-            for (abi, &pat) in closed.params.iter().zip(&closed.patterns) {
-                match *abi {
-                    | ClosedParamAbi::RawScalar(ty) => {
+            for &ClosedParameter { rep, pattern: pat } in closed.parameters() {
+                match rep {
+                    | ValueRep::RawScalar(ty) => {
                         if let ValuePattern::Var(def) = plan.arena.inner.vpats[&pat] {
                             collector.def_origins.insert(def, DefOrigin::Fixed(ty));
                             collector.def_loop_depth.insert(def, 0);
                             collector.pinned_raw.insert(def);
                         }
                     }
-                    | ClosedParamAbi::Word | ClosedParamAbi::FlattenedTuple { .. } => {
+                    | ValueRep::Word | ValueRep::FlattenedTuple { .. } => {
                         collector.record_pattern_protocols(pat);
                     }
                 }
             }
-            start_body = closed.inner_body;
+            start_body = closed.body(case.body);
         }
         collector.visit_compu(start_body, 0);
         collector.solve()
@@ -496,21 +496,20 @@ impl Collector<'_> {
         let (table, stack) = match self.local_labels.get_mut(&jump.label) {
             | None => {
                 if let Some(closed) = self.plan.closed_label(jump.label) {
-                    let (syntactic, rest) =
-                        self.plan.layout.peel_args(jump.stack, closed.params.len());
-                    for (abi, val) in closed.params.iter().zip(syntactic) {
-                        match *abi {
-                            | ClosedParamAbi::RawScalar(ty) => {
+                    let (arguments, rest) = closed.arguments(&self.plan.layout, jump.stack);
+                    for (rep, val) in arguments {
+                        match rep {
+                            | ValueRep::RawScalar(ty) => {
                                 if let Value::Var(src) = self.arena.inner.values[&val] {
                                     self.record_use(src, DefUse::RawOp(ty));
                                 } else {
                                     self.visit_escaping_value(val, loop_depth);
                                 }
                             }
-                            | ClosedParamAbi::Word => {
+                            | ValueRep::Word => {
                                 self.visit_escaping_value(val, loop_depth);
                             }
-                            | ClosedParamAbi::FlattenedTuple { .. } => {
+                            | ValueRep::FlattenedTuple { .. } => {
                                 match &self.arena.inner.values[&val] {
                                     | Value::VCons(sps::VCons { items }) => {
                                         for &item in items {

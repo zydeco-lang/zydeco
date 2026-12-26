@@ -296,6 +296,36 @@ fn peeling_leaves_the_expanded_capture_and_its_sentinel_intact() {
 }
 
 #[test]
+fn equal_slot_sequences_preserve_distinct_logical_groups() {
+    use ValueRep::{FlattenedTuple, Word};
+    let unary = FlattenedTuple { arity: 1 };
+    let pair = FlattenedTuple { arity: 2 };
+    assert_ne!(unary, Word);
+    assert!(unary.slots().eq(Word.slots()));
+    assert!(pair.slots().eq([Word, Word].into_iter().flat_map(ValueRep::slots)));
+    assert!(
+        [unary, pair]
+            .into_iter()
+            .flat_map(ValueRep::slots)
+            .eq([pair, unary].into_iter().flat_map(ValueRep::slots))
+    );
+}
+
+#[test]
+fn closed_label_transport_preserves_opaque_stack_boundaries() {
+    let fixture = Fixture::new(3, false);
+    let layout = CallLayout::new(&fixture.program, &Local).unwrap();
+    let params = [ClosedParameter { pattern: fixture.result, rep: ValueRep::Word }];
+    let direct =
+        ClosedLabelTransport::NativePrefix { params: &params, inner_body: fixture.program.root() };
+    for stack in [fixture.package, fixture.residual] {
+        let (args, rest) = direct.arguments(&layout, stack);
+        assert_eq!(args.len(), 0);
+        assert_eq!(rest, stack);
+    }
+}
+
+#[test]
 fn peeling_stops_at_its_limit_at_a_tag_and_at_the_ambient_suffix() {
     let mut arena = SpsLowArena::default();
     let ambient = StackVar.build(&mut arena, None);

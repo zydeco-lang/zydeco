@@ -24,12 +24,18 @@ impl CaseLiveness {
             order: Vec::new(),
             visited: HashSet::new(),
         };
+        let mut body = case.body;
         if let Some(entry) = case.entry {
             for (_, pat) in plan.layout.entry_abi(entry).bindings() {
                 builder.intern_pattern(pat);
             }
+        } else if let Some(closed) = case.label.and_then(|label| plan.closed_label(label)) {
+            for param in closed.parameters() {
+                builder.intern_pattern(param.pattern);
+            }
+            body = closed.body(body);
         }
-        builder.visit_compu(case.body);
+        builder.visit_compu(body);
         builder.finish()
     }
 

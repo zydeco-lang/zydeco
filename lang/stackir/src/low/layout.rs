@@ -8,11 +8,13 @@ use super::{
 };
 use rustc_hash::FxHashMap;
 
+mod closed;
 mod entry;
 mod returns;
 #[cfg(test)]
 mod tests;
 
+pub use closed::{ClosedLabelTransport, ClosedParameter, ValueRep};
 pub use entry::{ConstructorIndex, EntryAbi, EntrySlot, JumpAbi, JumpSlot, SlotKind};
 use returns::ConstructorReturns;
 

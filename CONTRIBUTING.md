@@ -104,14 +104,15 @@ done
 
 Check
 [closed-label argument transport](docs/references/compiler/src/representation-and-scalar-regions.md#closed-label-arguments)
-with uncalled and recursive callers, forged plans, forced collection and live continuation captures.
+with unary products and words, pairs and separate arguments, uncalled and recursive callers, forged plans, forced
+collection and live continuation captures.
 
 ```sh
 set -e
 for profile in dev release; do
+    cargo test --locked --offline --profile "$profile" -p zydeco-stackir --lib -- low::layout::tests
     cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --lib -- closed_label
     cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --test interprocedural_exec
-    cargo test --locked --offline --profile "$profile" -p zydeco-stackir --lib -- low::layout::tests::peeling
     cargo test --locked --offline --profile "$profile" -p zydeco-wasm-sps --lib -- closed_label
     cargo test --locked --offline --profile "$profile" -p zydeco-tests --test suite -- \
         dynamic_argument_stacks_and_returned_workers closed_label_calls_preserve_arguments_and_live_suffix

@@ -172,28 +172,39 @@ that have direct callers and no value references.
 Every `JumpLabel` in the arena constrains that choice.
 Even a case with no callers of its own has a function body that Cranelift must compile.
 
-Under `Direct`, `Local` and `Shared`, each promoted argument replaces one leading `LetArg` on the ambient stack.
-A tagged word takes one parameter. A raw scalar takes one parameter of the corresponding Cranelift type
-and requires the same scalar protocol at the binder and evidence for that type at every caller.
-A simple tuple can use one tagged word per field when every caller supplies the same number
-of fields as a literal tuple or a known unboxed variable.
-Incompatible or oversized tuples keep one word.
-At most eight parameters follow the fixed `vmctx` and stack pointer inputs.
-The caller emits the exact suffix returned by `peel_args`.
-Live tagged words, including flattened fields, remain GC roots across allocation.
-The native planner projects each word and each tuple field to one `GcWord`
-and preserves the exact type of each `RawScalar`.
-The same sequence determines the register budget, signature and which direct parameters need temporary roots
-while binding constructor patterns.
+A pair and two separate arguments can both occupy two `GcWord` slots.
+The pair consumes one `LetArg`, while the two arguments consume two.
+Even a unary product differs from an ordinary word.
+Both take one slot, but flattening the product binds its field directly.
+The [shared layout](../../../../lang/stackir/src/low/layout/closed.rs) pairs each promoted pattern ID
+with one `ValueRep` so that callers and callees agree on these boundaries.
+
+| `ValueRep` | Direct slots | Required evidence |
+| --- | --- | --- |
+| `Word` | One `GcWord` | An ordinary runtime word, including a boxed product or an encoded immediate |
+| `RawScalar(t)` | One `RawScalar(t)` | The exact scalar type `t` at the binder and every caller |
+| `FlattenedTuple { arity }` | One `GcWord` per outer field | A simple product pattern of positive arity and a matching literal product or known unboxed variable at every caller |
+
+Under `Direct`, `Local` and `Shared`, Cranelift can select a `NativePrefix` of up
+to eight physical slots after the fixed `vmctx` and stack pointer inputs.
+A tuple can still travel as one word when all callers can supply it that way.
+The signature and temporary roots for constructor binding follow the same slot order.
+Live words, including flattened fields, remain GC roots across allocation.
+
+Each direct group replaces one leading ambient `LetArg`.
+The callee resumes at the body after those bindings.
+The caller peels one syntactic `Arg` per group and emits the exact remaining stack once.
+A destructor tag, continuation package, expanded capture or opaque ambient stack ends the eligible prefix.
+Native `Boxed`, unselected native labels and [WebAssembly](webassembly.md) use `StackOnly`.
+They keep the original body and the entire incoming stack.
+Both targets resolve the label before applying its transport, so a missing label remains an error.
 
 Before declaring functions,
-the [native verifier](../../../../lang/cranelift/src/plan/verify.rs) checks each selected row
-against the original ordered pattern IDs, the remaining body, the parameter budget
-and the argument prefix of every incoming jump.
+the [native verifier](../../../../lang/cranelift/src/plan/verify.rs) checks the ordered patterns,
+representations, remaining body, physical budget and every incoming argument prefix.
 A mismatch yields `EmitError::ClosedLabel` in both profiles.
-Native `Boxed` and [WebAssembly](webassembly.md) keep all arguments on the explicit stack.
-The [regressions](../../../../lang/cranelift/src/plan/tests/closed_label.rs) include short and boxed-tuple calls
-in uncalled cases, recursive shortfalls and deliberately corrupted plans.
+The [acceptance checks](../../../../CONTRIBUTING.md#verify-closed-label-arguments) cover equal-width groups,
+recursive shortfalls, uncalled cases, forged plans and execution with a live stack suffix.
 
 ### Constructor Results from Callbacks
 

@@ -337,6 +337,73 @@ fn closed_label_non_tail_int64_and_float64_elide_call_boxes() {
 }
 
 #[test]
+fn closed_label_groups_preserve_the_ambient_sentinel() {
+    use zydeco_stackir::low::layout::CallLayout;
+
+    // A unary product and a word use one slot. A pair and two words use two.
+    // The final LetArg always consumes the earlier 37 from the ambient stack.
+    for (width, product) in [(1, false), (1, true), (2, true), (2, false)] {
+        let mut arena = SpsLowArena::default();
+        let [label, x, y, sentinel] = std::array::from_fn(|_| arena.admin.fresh_def());
+        let int = |n| Literal::Integer(IntegerLiteral::Int(n));
+        let sub = |a, b| Primitive {
+            operation: PrimitiveOp::Integer(IntegerType::Int, IntegerArithmetic::Sub),
+            operands: [a, b],
+        };
+        let mut patterns: Vec<VPatId> = vec![x.build(&mut arena, None)];
+        let mut values: Vec<ValueId> = vec![int(5).build(&mut arena, None)];
+        let mut value = x.build(&mut arena, None);
+        if width == 2 {
+            patterns.push(y.build(&mut arena, None));
+            values.push(int(9).build(&mut arena, None));
+            value = sub(y.build(&mut arena, None), value).build(&mut arena, None);
+        }
+        if product {
+            patterns = vec![VCons::new(patterns).build(&mut arena, None)];
+            values = vec![VCons::new(values).build(&mut arena, None)];
+        }
+        patterns.push(sentinel.build(&mut arena, None));
+        let actual = sub(sentinel.build(&mut arena, None), value).build(&mut arena, None);
+        let eq = ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq);
+        let check = CompareBranch {
+            operation: eq,
+            operands: [actual, int(if width == 2 { 33 } else { 32 }).build(&mut arena, None)],
+            when_true: exit_with(&mut arena, 0),
+            when_false: exit_with(&mut arena, 41),
+        }
+        .build(&mut arena, None);
+        let guarded = guard_branch(&mut arena, check);
+        let body = build_let_args(&mut arena, &patterns, guarded);
+        let ambient = StackVar.build(&mut arena, None);
+        let stack = push_args(&mut arena, &values, ambient);
+        let choose = CompareBranch {
+            operation: eq,
+            operands: [1, 1].map(|n| int(n).build(&mut arena, None)),
+            when_true: JumpLabel { label, stack }.build(&mut arena, None),
+            when_false: exit_with(&mut arena, 92),
+        }
+        .build(&mut arena, None);
+        let bindee = Cons(int(37).build(&mut arena, None), StackVar.build(&mut arena, None))
+            .build(&mut arena, None);
+        let tail = LetStack { binder: StackVar, bindee, tail: choose }.build(&mut arena, None);
+        let root = LetLabel { label, kind: LabelKind::Closed, recursive: false, body, tail }
+            .build(&mut arena, None);
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+        for &strategy in RepresentationStrategy::ALL {
+            let layout = CallLayout::new(&program, &strategy).unwrap();
+            assert_eq!(layout.peel_args(stack, patterns.len()), (values.clone(), ambient));
+            let (out, metrics) = compile_and_run(&program, strategy);
+            assert_run_ok(&out);
+            assert_eq!(
+                metrics.allocated_bytes > 0,
+                product && strategy == RepresentationStrategy::Boxed,
+                "{strategy:?}, width {width}, product {product}"
+            );
+        }
+    }
+}
+
+#[test]
 fn closed_label_flattened_tuple_elides_tuple_allocations() {
     const ITERS: i64 = 4000;
     let mut arena = SpsLowArena::default();
@@ -559,7 +626,7 @@ fn closed_label_forced_gc_mid_recursion_relocates_stack_and_word_params() {
         .collect();
     let flat_init = VCons::new(pairs).build(&mut arena, None);
 
-    // Caller passes `wp` as a `Var` so `wp` uses `ClosedParamAbi::Word` (not flattened).
+    // The caller supplies a boxed variable, so `wp` travels as one word.
     let init_wp_def = arena.admin.fresh_def();
     let init_wp_val = VCons::new(vec![
         Literal::Integer(IntegerLiteral::Int64(111)).build(&mut arena, None),

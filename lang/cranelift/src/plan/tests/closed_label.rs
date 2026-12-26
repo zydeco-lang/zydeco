@@ -1,12 +1,43 @@
 use super::*;
 use crate::{
-    ClosedLabelError as Error, ClosedParamAbi, Emitter, NativeTarget,
+    ClosedLabelError as Error, Emitter, NativeTarget,
     plan::{ClosedLabelAbi, ClosedLabelCollector},
 };
 use std::collections::HashMap;
+use zydeco_stackir::low::layout::{
+    ClosedLabelTransport, ClosedParameter, ValueRep, ValueRep::Word,
+};
+use zydeco_stackir::protocol::ValueProtocol;
+
+const UNARY: ValueRep = ValueRep::FlattenedTuple { arity: 1 };
+const PAIR: ValueRep = ValueRep::FlattenedTuple { arity: 2 };
+
+fn reps(row: &ClosedLabelAbi) -> Vec<ValueRep> {
+    row.params.iter().map(|param| param.rep).collect()
+}
 
 fn int(n: i64, arena: &mut SpsLowArena) -> ValueId {
     Literal::Integer(IntegerLiteral::Int(n)).build(arena, None)
+}
+
+fn arguments(arena: &mut SpsLowArena, groups: &[ValueRep]) -> (Vec<VPatId>, Vec<ValueId>) {
+    let mut numbers = (20..).step_by(2);
+    groups
+        .iter()
+        .map(|&rep| match rep {
+            | Word => {
+                (arena.admin.fresh_def().build(arena, None), int(numbers.next().unwrap(), arena))
+            }
+            | ValueRep::FlattenedTuple { arity } => {
+                let fields: Vec<VPatId> =
+                    (0..arity).map(|_| arena.admin.fresh_def().build(arena, None)).collect();
+                let items: Vec<ValueId> =
+                    numbers.by_ref().take(arity).map(|n| int(n, arena)).collect();
+                (VCons::new(fields).build(arena, None), VCons::new(items).build(arena, None))
+            }
+            | ValueRep::RawScalar(_) => unreachable!(),
+        })
+        .unzip()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -14,7 +45,8 @@ enum Caller {
     Short,
     SelfJump,
     Matching,
-    BoxedTuple,
+    OtherInteger,
+    BoxedTuple(usize),
 }
 
 struct Fixture {
@@ -29,17 +61,15 @@ struct Fixture {
 // The second edge comes from the uncalled Q or from P itself.
 fn program(caller: Caller) -> Fixture {
     let mut arena = SpsLowArena::default();
-    let [p, q, a, b] = std::array::from_fn(|_| arena.admin.fresh_def());
-    let fields: Vec<VPatId> = [a, b].map(|d| d.build(&mut arena, None)).into();
-    let values: Vec<ValueId> = [20, 22].map(|n| int(n, &mut arena)).into();
-    let (patterns, values) = if matches!(caller, Caller::BoxedTuple) {
-        (
-            vec![VCons::new(fields).build(&mut arena, None)],
-            vec![VCons::new(values).build(&mut arena, None)],
-        )
-    } else {
-        (fields, values)
+    let [p, q] = std::array::from_fn(|_| arena.admin.fresh_def());
+    let (patterns, values) = match caller {
+        | Caller::BoxedTuple(arity) => arguments(&mut arena, &[ValueRep::FlattenedTuple { arity }]),
+        | _ => arguments(&mut arena, &[Word, Word]),
     };
+    if matches!(caller, Caller::OtherInteger) {
+        let protocol = ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int));
+        arena.inner.pattern_protocols.insert_new(patterns[0], protocol);
+    }
     let ambient = StackVar.build(&mut arena, None);
     let stack = push_args(&mut arena, &values, ambient);
     let full = JumpLabel { label: p, stack }.build(&mut arena, None);
@@ -47,7 +77,11 @@ fn program(caller: Caller) -> Fixture {
     let args = match caller {
         | Caller::Short | Caller::SelfJump => vec![int(19, &mut arena)],
         | Caller::Matching => vec![int(19, &mut arena), int(23, &mut arena)],
-        | Caller::BoxedTuple => {
+        | Caller::OtherInteger => vec![
+            Literal::Integer(IntegerLiteral::Int64(19)).build(&mut arena, None),
+            int(23, &mut arena),
+        ],
+        | Caller::BoxedTuple(_) => {
             let v = arena.admin.fresh_def();
             binders.push(v.build(&mut arena, None));
             vec![v.build(&mut arena, None)]
@@ -92,14 +126,15 @@ fn emit(caller: Caller) {
             .run()
             .unwrap();
         let plan = ModulePlan::new(&program, strategy).unwrap();
-        assert!(plan.closed_label(q).is_none());
+        assert_eq!(plan.closed_label(q), Some(ClosedLabelTransport::StackOnly));
         if strategy == RepresentationStrategy::Boxed {
-            assert!(plan.closed_label(p).is_none());
+            assert_eq!(plan.closed_label(p), Some(ClosedLabelTransport::StackOnly));
         } else {
-            let width = if matches!(caller, Caller::Matching) { 2 } else { 1 };
+            let width =
+                if matches!(caller, Caller::Matching | Caller::OtherInteger) { 2 } else { 1 };
             assert_eq!(
-                plan.closed_label(p).unwrap().params,
-                vec![ClosedParamAbi::Word; width],
+                reps(plan.closed_labels.get(&p).unwrap()),
+                vec![Word; width],
                 "{strategy} {caller:?}"
             );
         }
@@ -113,7 +148,8 @@ fn uncalled_short_caller() {
 
 #[test]
 fn uncalled_boxed_tuple_caller() {
-    emit(Caller::BoxedTuple);
+    emit(Caller::BoxedTuple(1));
+    emit(Caller::BoxedTuple(2));
 }
 
 #[test]
@@ -130,15 +166,19 @@ pub(super) fn reject(
     reject_rows(plan, rows, expected);
 }
 
-fn reject_rows(plan: &ModulePlan<'_>, rows: HashMap<DefId, ClosedLabelAbi>, expected: Error) {
-    let facts = ClosedLabelCollector::collect(
+fn collect<'a>(plan: &'a ModulePlan<'_>) -> ClosedLabelCollector<'a> {
+    ClosedLabelCollector::collect(
         plan.arena,
         &plan.cases,
         &plan.case_labels,
         &plan.layout,
         &plan.scalars,
         plan.strategy,
-    );
+    )
+}
+
+fn reject_rows(plan: &ModulePlan<'_>, rows: HashMap<DefId, ClosedLabelAbi>, expected: Error) {
+    let facts = collect(plan);
     assert_eq!(facts.verify(&plan.cases, rows).unwrap_err(), expected);
     facts.verify(&plan.cases, facts.select(&plan.cases)).unwrap();
 }
@@ -149,8 +189,8 @@ fn rejects_overlong_prefix_on_uncalled_and_recursive_edges() {
         let fixture = program(caller);
         let label = fixture.p;
         let plan = ModulePlan::new(&fixture.program, RepresentationStrategy::Local).unwrap();
-        let row = plan.closed_label(label).unwrap();
-        assert_eq!(row.params, [ClosedParamAbi::Word]);
+        let row = plan.closed_labels.get(&label).unwrap();
+        assert_eq!(reps(row), [Word]);
         let Computation::LetArg(ref next) = plan.arena.inner.compus[row.inner_body] else {
             panic!("expected remaining binding")
         };
@@ -160,8 +200,7 @@ fn rejects_overlong_prefix_on_uncalled_and_recursive_edges() {
             &plan,
             label,
             |row| {
-                row.params.push(ClosedParamAbi::Word);
-                row.patterns.push(next.binder.0);
+                row.params.push(ClosedParameter { pattern: next.binder.0, rep: Word });
                 row.inner_body = next.tail;
             },
             Error::Prefix { label, stack, expected: 2, actual: 1 },
@@ -177,21 +216,32 @@ fn rejects_overlong_prefix_on_uncalled_and_recursive_edges() {
 
 #[test]
 fn rejects_flattening_an_ordinary_tuple_variable() {
-    let fixture = program(Caller::BoxedTuple);
-    let plan = ModulePlan::new(&fixture.program, RepresentationStrategy::Local).unwrap();
-    let expected = ClosedParamAbi::FlattenedTuple { arity: 2 };
-    reject(
-        &plan,
-        fixture.p,
-        |row| row.params[0] = expected,
-        Error::Argument {
-            label: fixture.p,
-            stack: fixture.other_stack,
-            slot: 0,
-            expected,
-            value: fixture.other_value,
-        },
-    );
+    for arity in [1, 2] {
+        let fixture = program(Caller::BoxedTuple(arity));
+        let plan = ModulePlan::new(&fixture.program, RepresentationStrategy::Local).unwrap();
+        assert_eq!(reps(plan.closed_labels.get(&fixture.p).unwrap()), [Word]);
+        let expected = ValueRep::FlattenedTuple { arity };
+        reject(
+            &plan,
+            fixture.p,
+            |row| row.params[0].rep = expected,
+            Error::Argument {
+                label: fixture.p,
+                stack: fixture.other_stack,
+                slot: 0,
+                expected,
+                value: fixture.other_value,
+            },
+        );
+    }
+}
+
+fn after_first_binding(plan: &ModulePlan<'_>, label: DefId) -> CompuId {
+    let body = plan.cases[plan.case_labels[&label]].body;
+    let Computation::LetArg(ref binding) = plan.arena.inner.compus[body] else {
+        panic!("expected first binding")
+    };
+    binding.tail
 }
 
 #[test]
@@ -199,37 +249,237 @@ fn rejects_reordered_missing_and_empty_bindings() {
     let fixture = program(Caller::Matching);
     let label = fixture.p;
     let plan = ModulePlan::new(&fixture.program, RepresentationStrategy::Local).unwrap();
-    let patterns = &plan.closed_label(label).unwrap().patterns;
+    let row = plan.closed_labels.get(&label).unwrap();
+    let [first, second] = row.params.as_slice() else { panic!("expected two bindings") };
     reject(
         &plan,
         label,
-        |row| row.patterns.swap(0, 1),
-        Error::Pattern { label, slot: 0, expected: patterns[0], actual: patterns[1] },
+        |row| row.params.swap(0, 1),
+        Error::Pattern { label, slot: 0, expected: first.pattern, actual: second.pattern },
     );
     reject(
         &plan,
         label,
-        |row| row.patterns.truncate(1),
-        Error::Bindings { label, params: 2, patterns: 1, available: 2 },
+        |row| row.params.truncate(1),
+        Error::Body { label, expected: after_first_binding(&plan, label), actual: row.inner_body },
     );
     reject(
         &plan,
         label,
-        |row| {
-            row.patterns.clear();
-            row.params.clear();
-        },
+        |row| row.params.clear(),
         Error::Bindings { label, params: 0, patterns: 0, available: 0 },
     );
 }
 
 #[test]
 fn rejects_specializing_boxed_or_uncalled_targets() {
-    let fixture = program(Caller::BoxedTuple);
+    let fixture = program(Caller::BoxedTuple(2));
     let plan = ModulePlan::new(&fixture.program, RepresentationStrategy::Local).unwrap();
     let boxed = ModulePlan::new(&fixture.program, RepresentationStrategy::Boxed).unwrap();
     reject_rows(&boxed, plan.closed_labels.clone(), Error::Ineligible { label: fixture.p });
     let mut rows = plan.closed_labels.clone();
     rows.insert(fixture.q, rows[&fixture.p].clone());
     reject_rows(&plan, rows, Error::Ineligible { label: fixture.q });
+}
+
+#[test]
+fn rejects_specializing_a_value_referenced_target() {
+    let Fixture { program, p: label, .. } = program(Caller::Matching);
+    let rows = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap().closed_labels;
+    assert_eq!(reps(rows.get(&label).unwrap()), [Word, Word]);
+
+    // Value references anywhere in the arena disqualify even a reachable jump target.
+    let (mut arena, root) = program.into_parts();
+    let _: ValueId = label.build(&mut arena, None);
+    let program = SpsLowProgram::try_new(arena, root, SpsFragment::Duplicating).unwrap();
+    let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+    assert!(!plan.closed_labels.contains_key(&label));
+    reject_rows(&plan, rows, Error::Ineligible { label });
+}
+
+fn grouped(groups: &[ValueRep]) -> (SpsLowProgram, DefId) {
+    let mut arena = SpsLowArena::default();
+    let (patterns, values) = arguments(&mut arena, groups);
+    closed_program(arena, &patterns, &values)
+}
+
+fn closed_program(
+    mut arena: SpsLowArena, patterns: &[VPatId], values: &[ValueId],
+) -> (SpsLowProgram, DefId) {
+    let label = arena.admin.fresh_def();
+    let end = SHole(StackVar.build(&mut arena, None)).build(&mut arena, None);
+    let body = build_let_args(&mut arena, patterns, end);
+    let ambient = StackVar.build(&mut arena, None);
+    let stack = push_args(&mut arena, values, ambient);
+    let tail = JumpLabel { label, stack }.build(&mut arena, None);
+    let root = LetLabel { label, kind: LabelKind::Closed, recursive: false, body, tail }
+        .build(&mut arena, None);
+    (SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap(), label)
+}
+
+#[test]
+fn distinguishes_a_word_from_a_unary_product_and_rejects_zero_arity() {
+    let zero = ValueRep::FlattenedTuple { arity: 0 };
+    for (expected, actual) in [(Word, UNARY), (UNARY, zero)] {
+        let (program, label) = grouped(&[expected]);
+        let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+        assert_eq!(reps(plan.closed_labels.get(&label).unwrap()), [expected]);
+        reject(
+            &plan,
+            label,
+            |row| row.params[0].rep = actual,
+            Error::Representation { label, slot: 0, expected, actual },
+        );
+    }
+}
+
+#[test]
+fn unit_uses_one_word_even_with_no_fields() {
+    let mut arena = SpsLowArena::default();
+    let pattern = Triv.build(&mut arena, None);
+    let value = Triv.build(&mut arena, None);
+    let (program, label) = closed_program(arena, &[pattern], &[value]);
+    let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+    assert_eq!(reps(&plan.closed_labels[&label]), [Word]);
+    let actual = ValueRep::FlattenedTuple { arity: 0 };
+    reject(
+        &plan,
+        label,
+        |row| row.params[0].rep = actual,
+        Error::Representation { label, slot: 0, expected: Word, actual },
+    );
+}
+
+#[test]
+fn accepts_passing_a_unary_product_as_a_word() {
+    let (program, label) = grouped(&[UNARY]);
+    let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+    let mut rows = plan.closed_labels.clone();
+    let row = rows.get_mut(&label).unwrap();
+    assert_eq!(reps(row), [UNARY]);
+    row.params[0].rep = Word;
+    let verified = collect(&plan).verify(&plan.cases, rows).unwrap();
+    assert_eq!(reps(verified.get(&label).unwrap()), [Word]);
+}
+
+#[test]
+fn rejects_splitting_a_pair_or_merging_two_words() {
+    let (program, label) = grouped(&[PAIR]);
+    let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+    let pair = plan.closed_labels.get(&label).unwrap();
+    assert_eq!(reps(pair), [PAIR]);
+    let ValuePattern::VCons(fields) = &plan.arena.inner.vpats[pair.params[0].pattern] else {
+        panic!("expected a pair pattern")
+    };
+    reject(
+        &plan,
+        label,
+        |row| {
+            row.params = fields
+                .items
+                .iter()
+                .map(|&pattern| ClosedParameter { pattern, rep: Word })
+                .collect();
+            assert!(row.transport().slots().eq(pair.transport().slots()));
+        },
+        Error::Bindings { label, params: 2, patterns: 2, available: 1 },
+    );
+
+    let (program, label) = grouped(&[Word, Word]);
+    let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+    assert_eq!(reps(plan.closed_labels.get(&label).unwrap()), [Word, Word]);
+    reject(
+        &plan,
+        label,
+        |row| {
+            row.params.truncate(1);
+            row.params[0].rep = PAIR;
+            row.inner_body = after_first_binding(&plan, label);
+        },
+        Error::Representation { label, slot: 0, expected: Word, actual: PAIR },
+    );
+}
+
+#[test]
+fn rejects_exchanged_product_arities_at_equal_width() {
+    for groups in [[UNARY, PAIR], [PAIR, UNARY]] {
+        let (program, label) = grouped(&groups);
+        let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+        assert_eq!(reps(plan.closed_labels.get(&label).unwrap()), groups);
+        let [expected, actual] = groups;
+        reject(
+            &plan,
+            label,
+            |row| {
+                row.params[0].rep = actual;
+                row.params[1].rep = expected;
+            },
+            Error::Representation { label, slot: 0, expected, actual },
+        );
+    }
+}
+
+#[test]
+fn seven_words_leave_one_register_for_a_pair() {
+    let (program, label) = grouped(&[Word, Word, Word, Word, Word, Word, Word, PAIR]);
+    let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+    assert_eq!(reps(plan.closed_labels.get(&label).unwrap()), [Word; 8]);
+    reject(&plan, label, |row| row.params[7].rep = PAIR, Error::Width { label, width: 9 });
+}
+
+#[test]
+fn rejects_a_raw_scalar_unsupported_by_an_uncalled_edge() {
+    use zydeco_syntax::scalar::ScalarType;
+    let Fixture { program, p: label, other_stack: stack, other_value: value, .. } =
+        program(Caller::OtherInteger);
+    let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+    let expected = ValueRep::RawScalar(ScalarType::Integer(IntegerType::Int));
+    assert_eq!(reps(&plan.closed_labels[&label]), [Word, Word]);
+    reject(
+        &plan,
+        label,
+        |row| row.params[0].rep = expected,
+        Error::Argument { label, stack, slot: 0, expected, value },
+    );
+}
+
+#[test]
+fn rejects_passing_an_unboxed_local_product_as_a_word() {
+    let (program, label) = grouped(&[PAIR]);
+    let (mut arena, tail) = program.into_parts();
+    let (patterns, values) = arguments(&mut arena, &[PAIR]);
+    let value = values[0];
+    let root = LetValue { binder: patterns[0], bindee: value, tail }.build(&mut arena, None);
+    // Forge a caller referencing the direct let product without sharing nodes in the program.
+    let stack = Cons(value, StackVar.build(&mut arena, None)).build(&mut arena, None);
+    let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+    let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+    assert!(plan.layout.unboxing().values.contains(value));
+    let mut facts = collect(&plan);
+    facts.closed_jumps.get_mut(&label).unwrap().push(stack);
+    let mut rows = plan.closed_labels.clone();
+    facts.verify(&plan.cases, rows.clone()).unwrap();
+    rows.get_mut(&label).unwrap().params[0].rep = Word;
+    assert_eq!(
+        facts.verify(&plan.cases, rows).unwrap_err(),
+        Error::Argument { label, stack, slot: 0, expected: Word, value }
+    );
+    facts.verify(&plan.cases, facts.select(&plan.cases)).unwrap();
+}
+
+#[test]
+fn nested_product_binder_keeps_its_word() {
+    let mut arena = SpsLowArena::default();
+    let (fields, items) = arguments(&mut arena, &[UNARY, Word]);
+    let binder = VCons::new(fields).build(&mut arena, None);
+    let value = VCons::new(items).build(&mut arena, None);
+    let (program, label) = closed_program(arena, &[binder], &[value]);
+    let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
+    assert_eq!(reps(&plan.closed_labels[&label]), [Word]);
+    reject(
+        &plan,
+        label,
+        |row| row.params[0].rep = PAIR,
+        Error::Representation { label, slot: 0, expected: Word, actual: PAIR },
+    );
 }

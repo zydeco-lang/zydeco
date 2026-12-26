@@ -16,7 +16,7 @@ use zydeco_machine::{
 use zydeco_stackir::SpsLowProgram;
 use zydeco_stackir::low::{
     LocalUnboxing,
-    layout::{CallLayout, JumpSlot, LayoutError, StackWord},
+    layout::{CallLayout, ClosedLabelTransport, JumpSlot, LayoutError, StackWord},
     representation::{RepresentationPolicy, RepresentationStrategy},
     scalar::ScalarPlans,
     syntax::{
@@ -447,6 +447,9 @@ struct DataSymbols {
 }
 
 impl<'p> ModulePlan<'p> {
+    // Every Wasm case takes just the stack depth, under every representation policy.
+    const CLOSED_LABEL_TRANSPORT: ClosedLabelTransport<'static> = ClosedLabelTransport::StackOnly;
+
     fn new(
         program: &'p SpsLowProgram, strategy: RepresentationStrategy,
     ) -> Result<Self, EmitError> {
@@ -472,7 +475,7 @@ impl<'p> ModulePlan<'p> {
                     kind: sps::LabelKind::Closed,
                     body,
                     ..
-                })) => Some((*label, *body)),
+                })) => Some((*label, Self::CLOSED_LABEL_TRANSPORT.body(*body))),
                 | _ => None,
             })
             .collect::<Vec<_>>();
@@ -603,6 +606,15 @@ impl<'p> ModulePlan<'p> {
 
     fn label(&self, label: DefId) -> Result<u32, EmitError> {
         self.labels.get(&label).copied().ok_or(EmitError::MissingBlock(label))
+    }
+
+    fn closed_call(&self, label: DefId, stack: StackId) -> Result<(FuncRef, StackId), EmitError> {
+        let case = self.label(label)?;
+        if self.cases[case as usize].entry.is_some() {
+            return Err(EmitError::MissingBlock(label));
+        }
+        let (_, rest) = Self::CLOSED_LABEL_TRANSPORT.arguments(&self.layout, stack);
+        Ok((self.case_function(case), rest))
     }
 
     fn string(&self, value: ValueId) -> Result<StaticString, EmitError> {
@@ -840,13 +852,14 @@ impl<'a> CaseEncoder<'a> {
                         label,
                         stack,
                     })) => {
-                        self.emit_stack(stack)?;
-                        if let Some(depth) = self.local_labels.get(&label) {
+                        if let Some(&depth) = self.local_labels.get(&label) {
+                            self.emit_stack(stack)?;
                             self.function.instruction(&WasmInstruction::LocalSet(0));
                             self.function.instruction(&WasmInstruction::Br(self.depth - depth));
                         } else {
-                            self.function
-                                .return_call(self.plan.case_function(self.plan.label(label)?));
+                            let (target, rest) = self.plan.closed_call(label, stack)?;
+                            self.emit_stack(rest)?;
+                            self.function.return_call(target);
                         }
                         break;
                     }
@@ -2369,6 +2382,7 @@ mod tests {
             mut self, label: DefId, body: CompuId, tail: CompuId, root_args: usize,
             other: Option<(DefId, usize)>,
         ) {
+            let missing = self.arena.admin.fresh_def();
             let kind = sps::LabelKind::Closed;
             let root = sps::LetLabel { label, kind, recursive: false, body, tail }
                 .build(&mut self.arena, None);
@@ -2380,6 +2394,17 @@ mod tests {
                 let plan = ModulePlan::new(&program, strategy).unwrap();
                 let case = plan.label(label).unwrap();
                 let target = plan.case_function(case);
+                assert_eq!(plan.cases[case as usize].body, body);
+                assert!(ModulePlan::CLOSED_LABEL_TRANSPORT.parameters().is_empty());
+                if let Computation::Ext(sps::CompuExt::JumpLabel(jump)) =
+                    &program.arena().inner.compus[tail]
+                {
+                    let (function, rest) = plan.closed_call(label, jump.stack).unwrap();
+                    assert_eq!(function.0, target.0);
+                    assert_eq!(rest, jump.stack);
+                    assert!(matches!(plan.closed_call(missing, jump.stack),
+                        Err(EmitError::MissingBlock(id)) if id == missing));
+                }
                 let signature = types[types.as_ref().core_function_at(target.0)].unwrap_func();
                 assert_eq!(signature.params(), [wasmparser::ValType::I64]);
                 assert!(signature.results().is_empty());
@@ -2407,6 +2432,27 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn closed_label_groups_keep_one_stack_word_per_argument() {
+        use sps::*;
+        for (width, product) in [(1, false), (1, true), (2, true), (2, false)] {
+            let mut fixture = Fixture::new();
+            let label = fixture.arena.admin.fresh_def();
+            let mut patterns: Vec<VPatId> =
+                (0..width).map(|_| Hole.build(&mut fixture.arena, None)).collect();
+            let mut values: Vec<ValueId> =
+                [5, 9].into_iter().take(width).map(|n| fixture.int(n)).collect();
+            if product {
+                patterns = vec![VCons::new(patterns).build(&mut fixture.arena, None)];
+                values = vec![VCons::new(values).build(&mut fixture.arena, None)];
+            }
+            let end = fixture.hole();
+            let body = fixture.pop_args(&patterns, end);
+            let tail = fixture.jump(label, &values);
+            fixture.check_closed_call(label, body, tail, if product { 1 } else { width }, None);
         }
     }
 

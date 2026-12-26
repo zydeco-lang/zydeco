@@ -1,6 +1,6 @@
 use crate::externs;
 use crate::lower;
-use crate::plan::{ClosedLabelAbi, ModulePlan};
+use crate::plan::ModulePlan;
 use crate::raw_scalars::raw_clif_type;
 use crate::target::create_object_module;
 use crate::{CExportEntry, EmitError, NativeArtifact, NativeEntry, NativeTarget};
@@ -19,7 +19,7 @@ use zydeco_machine::clif::{
 use zydeco_machine::closure::{Closure, ClosureField};
 use zydeco_machine::word::RuntimeWord;
 use zydeco_stackir::low::LocalUnboxing;
-use zydeco_stackir::low::layout::SlotKind;
+use zydeco_stackir::low::layout::{ClosedLabelTransport, SlotKind};
 use zydeco_syntax::{ForeignSymbolName, HostOp};
 
 pub(crate) const UNIT_WORD: u64 = RuntimeWord::TAG;
@@ -260,7 +260,7 @@ fn declare_symbols(
     })
 }
 
-pub(crate) fn closed_label_sig(closed: &ClosedLabelAbi) -> Signature {
+pub(crate) fn closed_label_sig(closed: ClosedLabelTransport<'_>) -> Signature {
     let mut sig = Signature::new(CallConv::Tail);
     sig.params.push(AbiParam::new(types::I64));
     sig.params.push(AbiParam::new(types::I64));

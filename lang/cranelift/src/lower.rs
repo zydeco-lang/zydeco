@@ -2,7 +2,7 @@ use crate::EmitError;
 use crate::externs;
 use crate::liveness::CaseLiveness;
 use crate::module::{DeclaredSymbols, UNIT_WORD};
-use crate::plan::{Case, ClosedLabelAbi, ClosedParamAbi, ModulePlan};
+use crate::plan::{Case, ModulePlan};
 use crate::raw_scalars::{
     RawScalarPlan, peel_leading_let_args, peel_local_cocase_arms, raw_clif_type,
 };
@@ -25,7 +25,9 @@ use zydeco_machine::clif::{
 use zydeco_machine::closure::ClosureField;
 use zydeco_machine::word::RuntimeWord;
 use zydeco_stackir::low::RepresentationStrategy;
-use zydeco_stackir::low::layout::{JumpSlot, SlotKind, StackWord};
+use zydeco_stackir::low::layout::{
+    ClosedLabelTransport, ClosedParameter, JumpSlot, SlotKind, StackWord, ValueRep,
+};
 use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, SpsLowArena, Stack, StackId, VPatId, Value, ValueExt,
     ValueId, ValuePattern,
@@ -134,8 +136,9 @@ pub(crate) fn emit_case(
     } else if let Some(label) = case.label
         && let Some(closed) = plan.closed_label(label)
     {
+        body = closed.body(case.body);
+        emitter.current_compu = body;
         emitter.bind_closed_params(closed, &params[2..])?;
-        body = closed.inner_body;
     }
     emitter.emit_compu(body)?;
     let target_config = emitter.module.target_config();
@@ -940,12 +943,12 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
     }
 
     fn bind_closed_params(
-        &mut self, closed: &ClosedLabelAbi, reg_params: &[ClifValue],
+        &mut self, closed: ClosedLabelTransport<'_>, reg_params: &[ClifValue],
     ) -> Result<(), EmitError> {
-        self.current_compu = closed.inner_body;
-        let has_ctor = closed.params.iter().zip(&closed.patterns).any(|(abi, &pat)| {
-            matches!(abi, ClosedParamAbi::Word) && self.pattern_contains_ctor(pat)
-        });
+        let has_ctor = closed
+            .parameters()
+            .iter()
+            .any(|param| param.rep == ValueRep::Word && self.pattern_contains_ctor(param.pattern));
         let temp_base = self.temp_vars.len();
         let mut rooted = vec![None; reg_params.len()];
         if has_ctor {
@@ -956,22 +959,22 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             }
         }
         let mut slot = 0;
-        for (abi, &pat) in closed.params.iter().zip(&closed.patterns) {
-            match *abi {
-                | ClosedParamAbi::RawScalar(ty) => {
+        for &ClosedParameter { rep, pattern: pat } in closed.parameters() {
+            match rep {
+                | ValueRep::RawScalar(ty) => {
                     let ValuePattern::Var(def) = self.arena.inner.vpats[&pat] else {
                         unreachable!("raw scalar closed param must be a Var pattern");
                     };
                     self.bind_raw_var(def, ty, reg_params[slot]);
                     slot += 1;
                 }
-                | ClosedParamAbi::Word => {
+                | ValueRep::Word => {
                     let word =
                         rooted[slot].map_or(reg_params[slot], |var| self.builder.use_var(var));
                     self.bind_pattern(pat, EvalValue::Word(word))?;
                     slot += 1;
                 }
-                | ClosedParamAbi::FlattenedTuple { arity } => {
+                | ValueRep::FlattenedTuple { arity } => {
                     let ValuePattern::VCons(sps::VCons { items }) =
                         self.arena.inner.vpats[&pat].clone()
                     else {
@@ -994,28 +997,32 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
     }
 
     fn emit_jump_closed_label(
-        &mut self, label: DefId, closed: &ClosedLabelAbi, stack: StackId,
+        &mut self, label: DefId, closed: ClosedLabelTransport<'_>, stack: StackId,
     ) -> Result<(), EmitError> {
         enum ClosedArg {
             Raw(ClifValue),
             Word(Variable),
         }
 
-        let (syntactic, rest) = self.plan.layout.peel_args(stack, closed.params.len());
-        debug_assert_eq!(syntactic.len(), closed.params.len());
+        let (arguments, rest) = closed.arguments(&self.plan.layout, stack);
+        if closed == ClosedLabelTransport::StackOnly {
+            self.emit_stack(rest)?;
+            return self.return_to_case(label);
+        }
+        debug_assert_eq!(arguments.len(), closed.parameters().len());
         let temp_base = self.temp_vars.len();
-        let mut args = Vec::with_capacity(closed.params.len());
-        for (abi, val) in closed.params.iter().zip(syntactic) {
-            match *abi {
-                | ClosedParamAbi::RawScalar(ty) => {
+        let mut args = Vec::with_capacity(closed.slots().count());
+        for (rep, val) in arguments {
+            match rep {
+                | ValueRep::RawScalar(ty) => {
                     let (raw, _) = scalar::emit_raw_scalar(self, val, ty)?;
                     args.push(ClosedArg::Raw(raw));
                 }
-                | ClosedParamAbi::Word => {
+                | ValueRep::Word => {
                     let word = self.emit_word(val)?;
                     args.push(ClosedArg::Word(self.push_temp(word)));
                 }
-                | ClosedParamAbi::FlattenedTuple { arity } => {
+                | ValueRep::FlattenedTuple { arity } => {
                     match self.arena.inner.values[&val].clone() {
                         | Value::VCons(sps::VCons { items }) => {
                             debug_assert_eq!(items.len(), arity);
@@ -1082,12 +1089,9 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
             return self.emit_jump_to_block(target.block, &target.peeled, jump.stack);
         }
 
-        if let Some(closed) = self.plan.closed_label(jump.label).cloned() {
-            return self.emit_jump_closed_label(jump.label, &closed, jump.stack);
-        }
-
-        self.emit_stack(jump.stack)?;
-        self.return_to_case(jump.label)
+        let closed =
+            self.plan.closed_label(jump.label).ok_or(EmitError::MissingLabel(jump.label))?;
+        self.emit_jump_closed_label(jump.label, closed, jump.stack)
     }
 
     fn return_to_case(&mut self, label: DefId) -> Result<(), EmitError> {

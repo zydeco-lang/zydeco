@@ -9,12 +9,14 @@ pub enum ClosedLabelError {
         "closed label {label:?} selected {params} parameters for {patterns} patterns and {available} leading bindings"
     )]
     Bindings { label: DefId, params: usize, patterns: usize, available: usize },
-    #[error("closed label {label:?} slot {slot} expected pattern {expected:?}, found {actual:?}")]
+    #[error(
+        "closed label {label:?} argument {slot} expected pattern {expected:?}, found {actual:?}"
+    )]
     Pattern { label: DefId, slot: usize, expected: VPatId, actual: VPatId },
     #[error("closed label {label:?} expected body {expected:?}, found {actual:?}")]
     Body { label: DefId, expected: CompuId, actual: CompuId },
-    #[error("closed label {label:?} slot {slot} supports {expected:?}, found {actual:?}")]
-    Representation { label: DefId, slot: usize, expected: ClosedParamAbi, actual: ClosedParamAbi },
+    #[error("closed label {label:?} argument {slot} supports {expected:?}, found {actual:?}")]
+    Representation { label: DefId, slot: usize, expected: ValueRep, actual: ValueRep },
     #[error(
         "closed label {label:?} needs {width} extra parameters, limit is {MAX_CLOSED_LABEL_REGS}"
     )]
@@ -24,9 +26,9 @@ pub enum ClosedLabelError {
     )]
     Prefix { label: DefId, stack: StackId, expected: usize, actual: usize },
     #[error(
-        "closed label {label:?} slot {slot} expects {expected:?}, stack {stack:?} supplies incompatible value {value:?}"
+        "closed label {label:?} argument {slot} expects {expected:?}, stack {stack:?} supplies incompatible value {value:?}"
     )]
-    Argument { label: DefId, stack: StackId, slot: usize, expected: ClosedParamAbi, value: ValueId },
+    Argument { label: DefId, stack: StackId, slot: usize, expected: ValueRep, value: ValueId },
 }
 
 impl ClosedLabelCollector<'_> {
@@ -49,23 +51,23 @@ impl ClosedLabelCollector<'_> {
                 case.body,
                 params,
             );
-            if params == 0 || row.patterns.len() != params || bindings.len() != params {
+            if params == 0 || bindings.len() != params {
                 return Err(Error::Bindings {
                     label,
                     params,
-                    patterns: row.patterns.len(),
+                    patterns: params,
                     available: bindings.len(),
                 });
             }
             let mut width = 0;
             for (slot, &(expected, _)) in bindings.iter().enumerate() {
-                let actual = row.patterns[slot];
+                let actual = row.params[slot].pattern;
                 if actual != expected {
                     return Err(Error::Pattern { label, slot, expected, actual });
                 }
-                let param = row.params[slot];
+                let param = row.params[slot].rep;
                 let supported = self.preferred_param(expected);
-                if param != ClosedParamAbi::Word && param != supported {
+                if param != ValueRep::Word && param != supported {
                     return Err(Error::Representation {
                         label,
                         slot,
@@ -83,7 +85,7 @@ impl ClosedLabelCollector<'_> {
                 return Err(Error::Body { label, expected, actual: row.inner_body });
             }
             for &stack in jumps {
-                let (args, _) = self.layout.peel_args(stack, params);
+                let (args, _) = row.transport().arguments(self.layout, stack);
                 if args.len() != params {
                     return Err(Error::Prefix {
                         label,
@@ -92,8 +94,7 @@ impl ClosedLabelCollector<'_> {
                         actual: args.len(),
                     });
                 }
-                for (slot, value) in args.into_iter().enumerate() {
-                    let expected = row.params[slot];
+                for (slot, (expected, value)) in args.enumerate() {
                     if !self.accepts(expected, value) {
                         return Err(Error::Argument { label, stack, slot, expected, value });
                     }

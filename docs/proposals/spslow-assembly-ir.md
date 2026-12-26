@@ -269,7 +269,8 @@ implementation proceeds in four self-contained milestones:
   [closed-label arguments](../references/compiler/src/representation-and-scalar-regions.md#closed-label-arguments)
   against every incoming jump before declaring functions (M6.3). WebAssembly keeps the explicit stack. The shared
   `EntryAbi` and `JumpAbi` now order block data words, including split constructor tags, and `SlotKind` distinguishes
-  these words from native direct scalars (M6.4).
+  these words from native direct scalars (M6.4). Shared `ValueRep` groups now preserve logical arguments across the
+  native direct prefix and stack-only closed-label transports (M6.5).
 - **M7 — `PinnedTail` unboxed continuation returns.** Allow known `Continuation` blocks and their callers
   to agree on `RawScalar`, `Tuple`, and `SplitCtor` result representations in `SPSLow`.
   Verify `tree_sum_i64(20)` drops from `50.3 MB` (`191` collections) to `0 B` allocation (`0` collections),
