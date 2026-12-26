@@ -22,6 +22,9 @@ use zydeco_stackir::low::LocalUnboxing;
 use zydeco_stackir::low::layout::{ClosedLabelTransport, SlotKind};
 use zydeco_syntax::{ForeignSymbolName, HostOp};
 
+#[cfg(test)]
+mod roots;
+
 pub(crate) const UNIT_WORD: u64 = RuntimeWord::TAG;
 const RETURN_CONT_SYMBOL: &str = "zydeco_clif_return_cont";
 
