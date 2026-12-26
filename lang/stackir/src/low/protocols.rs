@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use zydeco_syntax::scalar::ScalarType;
 
 mod flow;
+mod prefix;
 pub use flow::{ScalarFlow, ScalarSource};
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -16,6 +17,14 @@ pub enum ProtocolError {
     EntryKind { block: ValueId, expected: EntryKind, found: EntryKind },
     #[error("computation {compu:?} requires stack protocol {expected}, found {found}")]
     Stack { compu: CompuId, expected: StackProtocol, found: StackProtocol },
+    #[error(
+        "computation {consumer:?} requires a continuation at {stack:?}, found an argument or tag"
+    )]
+    ContinuationPrefix { consumer: CompuId, stack: StackId },
+    #[error(
+        "returning host call {call:?} requires an argument at {stack:?}, found a tag or continuation"
+    )]
+    HostArgument { call: CompuId, stack: StackId },
     #[error("value {value:?} requires protocol {expected}, found {found}")]
     Value { value: ValueId, expected: ValueProtocol, found: ValueProtocol },
     #[error("value {value:?} is {kind:?} code, but {use_site:?} requires {expected}")]
@@ -82,16 +91,22 @@ impl ValueFact {
 struct Context {
     values: HashMap<DefId, ValueFact>,
     stack: StackProtocol,
+    source: prefix::Source,
 }
 
 pub(super) struct ProtocolValidator<'a> {
     arena: &'a SpsLowInnerArena,
     checks: flow::ArgumentChecks,
+    prefixes: prefix::Prefixes,
 }
 
 impl<'a> ProtocolValidator<'a> {
     fn new(arena: &'a SpsLowInnerArena, code_values: SecondaryMap<ValueId, EntryKind>) -> Self {
-        Self { arena, checks: flow::ArgumentChecks::new(code_values) }
+        Self {
+            arena,
+            checks: flow::ArgumentChecks::new(code_values),
+            prefixes: prefix::Prefixes::default(),
+        }
     }
 
     pub(super) fn validate(
@@ -118,7 +133,8 @@ impl<'a> ProtocolValidator<'a> {
         }
         let mut validator = Self::new(arena, code_values);
         validator.compu(root, Context::default())?;
-        validator.checks.check(arena)
+        validator.checks.check(arena)?;
+        validator.prefixes.check(arena)
     }
 
     fn check_stack(
@@ -306,7 +322,10 @@ impl<'a> ProtocolValidator<'a> {
     fn stack(&mut self, id: StackId, context: &Context) -> Result<StackProtocol, ProtocolError> {
         zydeco_foundation::stack::maybe_grow(|| {
             Ok(match &self.arena.stacks[&id] {
-                | Stack::Var(_) => context.stack.runtime_head().clone(),
+                | Stack::Var(_) => {
+                    self.prefixes.ambient(id, context.source);
+                    context.stack.runtime_head().clone()
+                }
                 | Stack::Arg(Cons(value, rest)) => StackProtocol::Argument(
                     Box::new(self.value(*value, context)?.protocol),
                     Box::new(self.stack(*rest, context)?),
@@ -379,6 +398,7 @@ impl<'a> ProtocolValidator<'a> {
             };
             for CoMatcher { dtor: Cons(tag, _), tail } in arms {
                 let mut branch = context.clone();
+                branch.source = self.prefixes.observation(*scrut, tag, *tail);
                 let declared = definition
                     .and_then(|definition| definition.observation(tag))
                     .cloned()
@@ -428,9 +448,22 @@ impl<'a> ProtocolValidator<'a> {
                         )?;
                         id = *next;
                     }
-                    | Computation::Hole(SHole(stack))
-                    | Computation::ExternCall(ExternCall { stack, .. }) => {
+                    | Computation::Hole(SHole(stack)) => {
                         self.stack(*stack, &context)?;
+                        return Ok(());
+                    }
+                    | Computation::ExternCall(ExternCall { function, stack }) => {
+                        let found = self.stack(*stack, &context)?;
+                        if let ExternalFunction::Host(op) = function
+                            && op.call_mode() == zydeco_abi::HostCallMode::Returning
+                        {
+                            let result = StackProtocol::Continuation(Box::default());
+                            let expected = (0..op.arity()).fold(result, |rest, _| {
+                                StackProtocol::Argument(Box::default(), Box::new(rest))
+                            });
+                            self.check_stack(id, &expected, &found)?;
+                            self.prefixes.continuation(*stack, id, op.arity());
+                        }
                         return Ok(());
                     }
                     | Computation::Ext(CompuExt::Jump(Jump { target, argument, stack })) => {
@@ -456,7 +489,8 @@ impl<'a> ProtocolValidator<'a> {
                     })) => {
                         let stack =
                             self.arena.label_protocols.get(label).cloned().unwrap_or_default();
-                        self.compu(*body, Context { stack, ..context.clone() })?;
+                        let source = prefix::Source::Label(*label);
+                        self.compu(*body, Context { stack, source, ..context.clone() })?;
                         id = *tail;
                     }
                     | Computation::Ext(CompuExt::JumpLabel(jump @ JumpLabel { label, stack })) => {
@@ -465,6 +499,7 @@ impl<'a> ProtocolValidator<'a> {
                             self.check_stack(id, expected, &found)?;
                         }
                         self.checks.jump(self.arena, jump, &found)?;
+                        self.prefixes.jump(jump);
                         return Ok(());
                     }
                     | Computation::ProductMatch(SProductMatch { scrut, binder, body })
@@ -501,6 +536,7 @@ impl<'a> ProtocolValidator<'a> {
                     }
                     | Computation::LetStack(LetStack { bindee, tail, .. }) => {
                         context.stack = self.stack(*bindee, &context)?;
+                        context.source = prefix::Source::Stack(*bindee);
                         id = *tail;
                     }
                     | Computation::LetArg(LetArg { binder: Cons(binder, _), bindee, tail }) => {
@@ -517,6 +553,7 @@ impl<'a> ProtocolValidator<'a> {
                         self.parameter(*binder, &value)?;
                         self.bind(*binder, ValueFact::with_protocol(value), &mut context);
                         context.stack = rest;
+                        context.source = self.prefixes.argument(*bindee, *tail);
                         id = *tail;
                     }
                     | Computation::CoCase(case) => return self.case(id, case, context),
@@ -547,6 +584,7 @@ impl<'a> ProtocolValidator<'a> {
                     })) => {
                         let stack = self.stack(*package, &context)?;
                         self.check_stack(id, &StackProtocol::Continuation(Box::default()), &stack)?;
+                        self.prefixes.continuation(*package, id, 0);
                         let value = match stack {
                             | StackProtocol::Continuation(value) => *value,
                             | _ => ValueProtocol::Unknown,
@@ -559,6 +597,7 @@ impl<'a> ProtocolValidator<'a> {
                         // Opening hides the saved extent. Only the provenance checker relates it
                         // to the eventual jump; there is no physical end-of-frame descriptor.
                         context.stack = StackProtocol::Unknown;
+                        context.source = prefix::Source::Opaque;
                         id = *body;
                     }
                 }

@@ -304,7 +304,13 @@ fn capturing_recursive_fix_under_escaping_closure_respects_capture_budget() {
                 fixture.call(f, stack)
             };
             let thunk = fixture.closure(self_call);
-            let body = fixture.returns(thunk);
+            // The recursive call pushes one argument per capture above the caller's continuation.
+            let mut body = fixture.returns(thunk);
+            for _ in &vars {
+                let binder = Cons(Hole.build(&mut fixture.arena, None), StackVar);
+                body = Let { binder, bindee: fixture.ambient(), tail: body }
+                    .build(&mut fixture.arena, None);
+            }
             let stack = fixture.ambient();
             let mut root = SFix { param: f, stack, body }.build(&mut fixture.arena, None);
             for &var in vars.iter().rev() {
@@ -333,6 +339,7 @@ fn capturing_recursive_fix_under_escaping_closure_respects_capture_budget() {
             }
 
             let low = SpsLowConverter.run(localized).unwrap();
+            low.validate().unwrap();
             let inner = &low.arena().inner;
             let closed_labels = inner
                 .compus

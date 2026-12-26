@@ -2,6 +2,7 @@ use super::*;
 use IntegerType::{Int, Int32, Int64, UInt32, UInt64};
 
 mod code;
+mod continuation;
 
 fn int(a: &mut SpsLowArena, ty: IntegerType) -> ValueId {
     Literal::Integer(IntegerLiteral::from_value(7, ty)).build(a, None)

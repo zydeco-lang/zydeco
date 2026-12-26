@@ -151,6 +151,17 @@ A closure requirement checks the outer package shape at those arguments.
 A missing argument in an opaque stack suffix contributes no evidence, and each known incoming argument is checked even
 when another predecessor is opaque.
 
+An `OpenContinuation` needs a continuation at the top of its stack.
+A returning host operation needs one after the explicit arguments counted
+by [`HostOp::arity`](../../../../../lang/abi/src/builtin.rs).
+The [prefix check](../../../../../lang/stackir/src/low/protocols/prefix.rs) follows these requirements
+through stack lets and incoming label jumps, even when the label has no declared protocol.
+An argument pop exposes its suffix, and a tag exposes its suffix only to the selected arm.
+An explicit argument or tag in the return slot fails validation.
+An opaque suffix supplies no evidence, and a continuation package hides its saved stack.
+Control operations select a closure or terminate, so they have no such return slot.
+Host argument and result types still come from the upstream signature.
+
 For a supplied observation, the verifier selects that alternative from the expected codata descriptor
 and checks its remainder.
 A retained case checks its supplied stack against the declared interface, validates branch coverage and tag indices,
