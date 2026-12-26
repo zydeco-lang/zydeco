@@ -247,13 +247,15 @@ impl<'a> ProtocolValidator<'a> {
                     ValueFact::with_protocol(ValueProtocol::Address)
                 }
                 | Value::Primitive(Primitive { operation, operands }) => {
-                    for value in operands {
-                        self.value(*value, context)?;
-                    }
-                    ValueFact::with_protocol(ValueProtocol::Primitive(match operation {
+                    let expected = ValueProtocol::Primitive(match operation {
                         | PrimitiveOp::Integer(ty, _) => PrimitiveType::Integer(*ty),
                         | PrimitiveOp::Float(ty, _) => PrimitiveType::Float(*ty),
-                    }))
+                    });
+                    for &operand in operands {
+                        let fact = self.value(operand, context)?;
+                        self.check_value(operand, &expected, &fact.protocol)?;
+                    }
+                    ValueFact::with_protocol(expected)
                 }
                 | Value::Ctor(Ctor(_, body)) => {
                     self.value(*body, context)?;
@@ -537,6 +539,168 @@ impl<'a> ProtocolValidator<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        SpsFragment,
+        low::{SpsLowProgram, SpsLowValidationError},
+    };
+
+    fn check_arithmetic(arena: SpsLowArena, root: CompuId, error: Option<ProtocolError>) {
+        let checked = SpsLowProgram::try_new(arena, root, SpsFragment::Duplicating);
+        match error {
+            | None => checked.unwrap().validate().unwrap(),
+            | Some(error) => {
+                assert_eq!(checked.err(), Some(SpsLowValidationError::Protocol(error)))
+            }
+        }
+    }
+
+    fn check_integer_inputs(ty: IntegerType, found: PrimitiveType) {
+        for bad in [None, Some(0), Some(1)] {
+            let mut arena = SpsLowArena::default();
+            let operands = [0, 1].map(|i| {
+                let n: i32 = [7, 3][i];
+                let input = if bad == Some(i) { found } else { PrimitiveType::Integer(ty) };
+                let literal = match input {
+                    | PrimitiveType::Integer(int) => {
+                        Literal::Integer(IntegerLiteral::from_value(n.into(), int))
+                    }
+                    | PrimitiveType::Float(float) => {
+                        Literal::Float(FloatLiteral::from(f64::from(n)).with_type(float).unwrap())
+                    }
+                    | PrimitiveType::Char => Literal::Char(char::from_digit(n as u32, 10).unwrap()),
+                    | _ => unreachable!(),
+                };
+                literal.build(&mut arena, None)
+            });
+            let value =
+                Primitive { operation: PrimitiveOp::Integer(ty, IntegerArithmetic::Sub), operands }
+                    .build(&mut arena, None);
+            let stack = Cons(value, StackVar.build(&mut arena, None)).build(&mut arena, None);
+            let root = SHole(stack).build(&mut arena, None);
+            check_arithmetic(
+                arena,
+                root,
+                bad.map(|i| ProtocolError::Value {
+                    value: operands[i],
+                    expected: ValueProtocol::Primitive(PrimitiveType::Integer(ty)),
+                    found: ValueProtocol::Primitive(found),
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn arithmetic_checks_tagged_and_boxed_operands_on_both_sides() {
+        use IntegerType::{Int, Int64};
+        check_integer_inputs(Int64, PrimitiveType::Integer(Int));
+        check_integer_inputs(Int, PrimitiveType::Integer(Int64));
+    }
+
+    #[test]
+    fn arithmetic_distinguishes_types_with_identical_storage() {
+        use IntegerType::{Int32, Int64, UInt32, UInt64};
+        check_integer_inputs(Int64, PrimitiveType::Integer(UInt64));
+        check_integer_inputs(Int64, PrimitiveType::Float(FloatType::Float64));
+        check_integer_inputs(Int32, PrimitiveType::Integer(UInt32));
+        check_integer_inputs(UInt32, PrimitiveType::Float(FloatType::Float32));
+        check_integer_inputs(Int64, PrimitiveType::Char);
+    }
+
+    #[test]
+    fn arithmetic_uses_the_producer_protocol() {
+        use IntegerType::{Int, Int64};
+        #[derive(Clone, Copy)]
+        enum Producer {
+            Binding,
+            Field,
+            Nested,
+        }
+        for producer in [Producer::Binding, Producer::Field, Producer::Nested] {
+            for ty in [Int64, Int] {
+                let mut arena = SpsLowArena::default();
+                let def = arena.admin.fresh_def();
+                let literal = |n, ty| Literal::Integer(IntegerLiteral::from_value(n, ty));
+                let sub = |ty, operands| Primitive {
+                    operation: PrimitiveOp::Integer(ty, IntegerArithmetic::Sub),
+                    operands,
+                };
+                let source = literal(7, ty).build(&mut arena, None);
+                let operand = match producer {
+                    | Producer::Nested => sub(ty, [source, literal(1, ty).build(&mut arena, None)])
+                        .build(&mut arena, None),
+                    | _ => def.build(&mut arena, None),
+                };
+                let value = sub(Int64, [operand, literal(3, Int64).build(&mut arena, None)])
+                    .build(&mut arena, None);
+                let stack = Cons(value, StackVar.build(&mut arena, None)).build(&mut arena, None);
+                let tail = SHole(stack).build(&mut arena, None);
+                let root = match producer {
+                    | Producer::Nested => tail,
+                    | Producer::Binding => {
+                        LetValue { binder: def.build(&mut arena, None), bindee: source, tail }
+                            .build(&mut arena, None)
+                    }
+                    | Producer::Field => {
+                        let fields = vec![Triv.build(&mut arena, None), source];
+                        let patterns =
+                            vec![Hole.build(&mut arena, None), def.build(&mut arena, None)];
+                        SProductMatch {
+                            scrut: VCons::new(fields).build(&mut arena, None),
+                            binder: VCons::new(patterns).build(&mut arena, None),
+                            body: tail,
+                        }
+                        .build(&mut arena, None)
+                    }
+                };
+                check_arithmetic(
+                    arena,
+                    root,
+                    (ty != Int64).then_some(ProtocolError::Value {
+                        value: operand,
+                        expected: ValueProtocol::Primitive(PrimitiveType::Integer(Int64)),
+                        found: ValueProtocol::Primitive(PrimitiveType::Integer(ty)),
+                    }),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn arithmetic_permits_unknown_words_and_rejects_known_unit() {
+        for known in [false, true] {
+            let mut arena = SpsLowArena::default();
+            let def = arena.admin.fresh_def();
+            let pattern = def.build(&mut arena, None);
+            if known {
+                arena.inner.pattern_protocols.insert_new(pattern, ValueProtocol::Unit);
+            }
+            let operand = def.build(&mut arena, None);
+            let three =
+                Literal::Float(FloatLiteral::Float64(3f64.to_bits())).build(&mut arena, None);
+            let value = Primitive {
+                operation: PrimitiveOp::Float(FloatType::Float64, FloatArithmetic::Sub),
+                operands: [operand, three],
+            }
+            .build(&mut arena, None);
+            let stack = Cons(value, StackVar.build(&mut arena, None)).build(&mut arena, None);
+            let tail = SHole(stack).build(&mut arena, None);
+            let root = LetArg {
+                binder: Cons(pattern, StackVar),
+                bindee: StackVar.build(&mut arena, None),
+                tail,
+            }
+            .build(&mut arena, None);
+            check_arithmetic(
+                arena,
+                root,
+                known.then_some(ProtocolError::Value {
+                    value: operand,
+                    expected: ValueProtocol::Primitive(PrimitiveType::Float(FloatType::Float64)),
+                    found: ValueProtocol::Unit,
+                }),
+            );
+        }
+    }
 
     #[test]
     fn comparisons_check_both_operands_and_both_successor_protocols() {

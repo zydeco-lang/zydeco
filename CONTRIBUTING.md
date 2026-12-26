@@ -142,6 +142,31 @@ for profile in dev release; do
 done
 ```
 
+### Verify Scalar Conversions
+
+Run the [scalar boundary checks](docs/references/compiler/src/native-runtime.md#scalar-value-boundaries)
+in both profiles.
+These cover operand diagnostics, conversion order, native allocations, Wasm instructions,
+collection and arithmetic failures.
+The pass inspection test also enables `--verify-passes`.
+
+```sh
+set -e
+for profile in dev release; do
+    cargo test --locked --offline --profile "$profile" -p zydeco-machine -p zydeco-host --lib -- \
+        word::tests opaque_blocks_do_not_trace_payload_words
+    cargo test --locked --offline --profile "$profile" -p zydeco-syntax --lib -- scalar::tests word::tests
+    cargo test --locked --offline --profile "$profile" -p zydeco-stackir --lib -- \
+        low::scalar::tests low::protocols::tests
+    cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --test interprocedural_exec
+    cargo test --locked --offline --profile "$profile" -p zydeco-wasm-sps --lib -- scalar_conversions
+    cargo test --locked --offline --profile "$profile" -p zydeco-cli --test passes -- \
+        scalar_regions_ scalar_memory_ inspection_preserves_the_selected_program_and_pass_order
+    cargo test --locked --offline --profile "$profile" -p zydeco-cli --test runtime_errors -- \
+        inline_arithmetic_executes_at_every_numeric_width
+done
+```
+
 ### Iterate with Resumable Tests
 
 `cargo test-all` always runs every test.

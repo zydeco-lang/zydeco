@@ -22,6 +22,59 @@ pub struct ScalarCall {
     pub program: ScalarProgram,
 }
 
+/// The ordinary word encoding is fixed by the scalar type, even for small payloads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScalarConversion {
+    UntagImmediate(ScalarType),
+    UnboxScalar(ScalarType),
+    TagImmediate(ScalarType),
+    BoxScalar(ScalarType),
+}
+
+impl ScalarConversion {
+    pub fn decode(ty: ScalarType) -> Self {
+        match ty.representation() {
+            | ScalarRepresentation::Immediate => Self::UntagImmediate(ty),
+            | ScalarRepresentation::OpaqueBox => Self::UnboxScalar(ty),
+        }
+    }
+
+    pub fn encode(ty: ScalarType) -> Self {
+        match ty.representation() {
+            | ScalarRepresentation::Immediate => Self::TagImmediate(ty),
+            | ScalarRepresentation::OpaqueBox => Self::BoxScalar(ty),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScalarAction {
+    Convert { conversion: ScalarConversion, source: ScalarId },
+    Arithmetic { operation: PrimitiveOp, operands: [ScalarId; 2] },
+}
+
+impl ScalarCall {
+    /// Project the verified region in definition order. Input IDs precede all step results.
+    pub fn actions(&self) -> impl ExactSizeIterator<Item = (ScalarId, ScalarAction)> + '_ {
+        let region = self.program.region();
+        region.steps.iter().enumerate().map(|(index, &step)| {
+            let action = match step {
+                | ScalarStep::Decode { ty, value } => ScalarAction::Convert {
+                    conversion: ScalarConversion::decode(ty),
+                    source: value,
+                },
+                | ScalarStep::Encode { ty, raw } => {
+                    ScalarAction::Convert { conversion: ScalarConversion::encode(ty), source: raw }
+                }
+                | ScalarStep::Arithmetic { operation, operands } => {
+                    ScalarAction::Arithmetic { operation, operands }
+                }
+            };
+            (ScalarId(region.inputs.len() + index), action)
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct ScalarPlans {
     calls: SecondaryMap<ValueId, ScalarCall>,

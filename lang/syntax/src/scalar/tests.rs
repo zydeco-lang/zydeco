@@ -7,21 +7,57 @@ fn addition() -> PrimitiveOp {
     PrimitiveOp::Integer(IntegerType::Int64, IntegerArithmetic::Add)
 }
 
+fn round_trip(scalar: ScalarType) -> ScalarProgram {
+    ScalarRegion {
+        inputs: vec![scalar],
+        output: scalar,
+        steps: vec![
+            ScalarStep::Decode { ty: scalar, value: ScalarId(0) },
+            ScalarStep::Encode { ty: scalar, raw: ScalarId(1) },
+        ],
+        result: ScalarId(2),
+    }
+    .verify()
+    .unwrap()
+}
+
+#[test]
+fn float_conversions_preserve_signed_zero_and_nan_payloads() {
+    use crate::{
+        FloatLiteral,
+        word::{EncodedScalar, RuntimeWord},
+    };
+    for value in [
+        FloatLiteral::Float32(0x8000_0000),
+        FloatLiteral::Float32(0x7fc0_0042),
+        FloatLiteral::Float64(0x8000_0000_0000_0000),
+        FloatLiteral::Float64(0x7ff8_0000_0000_0042),
+    ] {
+        match (value, value.encode_runtime()) {
+            | (FloatLiteral::Float32(bits), EncodedScalar::Immediate(word)) => {
+                assert_eq!(RuntimeWord::decode_unsigned(word), Some(bits.into()));
+            }
+            | (FloatLiteral::Float64(bits), EncodedScalar::Boxed(payload)) => {
+                assert_eq!(payload, bits)
+            }
+            | _ => panic!("unexpected encoding for {value:?}"),
+        }
+        let literal = Literal::Float(value);
+        let scalar = ScalarType::of_literal(&literal).unwrap();
+        let program = round_trip(scalar);
+        assert_eq!(program.evaluate(std::slice::from_ref(&literal)).unwrap(), literal);
+        assert_eq!(
+            program.allocation_count(),
+            usize::from(matches!(value, FloatLiteral::Float64(_)))
+        );
+    }
+}
+
 #[test]
 fn exact_bits_survive_checked_round_trips() {
     for ty in [IntegerType::Int64, IntegerType::UInt64] {
         let scalar = ScalarType::Integer(ty);
-        let program = ScalarRegion {
-            inputs: vec![scalar],
-            output: scalar,
-            steps: vec![
-                ScalarStep::Decode { ty: scalar, value: ScalarId(0) },
-                ScalarStep::Encode { ty: scalar, raw: ScalarId(1) },
-            ],
-            result: ScalarId(2),
-        }
-        .verify()
-        .unwrap();
+        let program = round_trip(scalar);
         for bits in [0, 1, 0x1000, i64::MAX as u64, i64::MIN as u64, u64::MAX] {
             let literal = Literal::Integer(match ty {
                 | IntegerType::Int64 => IntegerLiteral::Int64(bits as i64),
@@ -52,7 +88,26 @@ fn verifier_rejects_wrong_representation_type_and_definition_order() {
     let mut bad = baseline.region().clone();
     bad.steps[0] =
         ScalarStep::Decode { ty: ScalarType::Integer(IntegerType::UInt64), value: ScalarId(0) };
-    assert!(matches!(bad.verify(), Err(ScalarError::Representation { at: ScalarId(2), .. })));
+    assert_eq!(
+        bad.verify().unwrap_err(),
+        ScalarError::Representation {
+            at: ScalarId(2),
+            value: ScalarId(0),
+            expected: ScalarRepr::Value(ScalarType::Integer(IntegerType::UInt64)),
+            found: ScalarRepr::Value(I64),
+        }
+    );
+    let mut bad = baseline.region().clone();
+    bad.steps[3] = ScalarStep::Encode { ty: I64, raw: ScalarId(1) };
+    assert_eq!(
+        bad.verify().unwrap_err(),
+        ScalarError::Representation {
+            at: ScalarId(5),
+            value: ScalarId(1),
+            expected: ScalarRepr::Raw(I64),
+            found: ScalarRepr::Value(I64),
+        }
+    );
     let mut bad = baseline.region().clone();
     bad.steps[0] = ScalarStep::Decode { ty: I64, value: ScalarId(5) };
     assert!(matches!(

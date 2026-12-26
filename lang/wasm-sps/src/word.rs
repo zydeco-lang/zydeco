@@ -6,8 +6,9 @@
 //! that decode, encode, box, divide, and access linear-memory words.
 
 use wasm_encoder::{Instruction as WasmInstruction, MemArg};
+use zydeco_stackir::low::scalar::{ScalarAction, ScalarCall, ScalarConversion};
 use zydeco_syntax::memory::{AccessWidth, MemoryScalar};
-use zydeco_syntax::scalar::{ScalarProgram, ScalarStep, ScalarType};
+use zydeco_syntax::scalar::ScalarType;
 use zydeco_syntax::{
     ComparisonOp, ComparisonPredicate, FloatArithmetic, FloatType, IntegerArithmetic, IntegerType,
     PrimitiveOp, SpareBox,
@@ -147,23 +148,12 @@ impl<'f> WordEmitter<'f> {
 
     /// Decode an ordinary store operand into raw bits in its occurrence-local home.
     pub fn memory_decode(&mut self, scalar: MemoryScalar, local: u32) {
-        match scalar {
-            | MemoryScalar::Integer(ty) => self.decode_integer(local, ty),
-            | MemoryScalar::Float(ty) => {
-                self.function.instruction(&WasmInstruction::LocalGet(local));
-                match ty {
-                    | FloatType::Float32 => {
-                        self.function.instruction(&WasmInstruction::I64Const(1));
-                        self.function.instruction(&WasmInstruction::I64ShrU);
-                    }
-                    | FloatType::Float64 => {
-                        self.function.instruction(&WasmInstruction::I32WrapI64);
-                        self.function.instruction(&WasmInstruction::I64Load(WORD_MEMORY));
-                    }
-                }
-                self.function.instruction(&WasmInstruction::LocalSet(local));
+        if let Some(ty) = scalar.value_type() {
+            match ty.representation() {
+                | ScalarRepresentation::Immediate => self.untag_local(local, ty),
+                | ScalarRepresentation::OpaqueBox => self.unbox_local(local),
             }
-            | MemoryScalar::Address => {}
+            self.function.instruction(&WasmInstruction::LocalSet(local));
         }
     }
 
@@ -281,42 +271,21 @@ impl<'f> WordEmitter<'f> {
 
     /// Each definition has a distinct i64 local; raw bits never enter value memory.
     /// Inputs have been placed in the first locals. Leave the ordinary result on the stack.
-    pub fn scalar_region(&mut self, program: &ScalarProgram, base: u32, pointer: PointerLocal) {
-        for (index, step) in program.region().steps.iter().enumerate() {
-            let target = base + (program.region().inputs.len() + index) as u32;
-            match *step {
-                | ScalarStep::Decode { ty, value } => {
-                    let source = base + value.0 as u32;
-                    self.function.instruction(&WasmInstruction::LocalGet(source));
-                    self.function.instruction(&WasmInstruction::LocalSet(target));
-                    match ty {
-                        | ScalarType::Integer(ty) => self.decode_integer(target, ty),
-                        | ScalarType::Float(ty) => {
-                            self.function.instruction(&WasmInstruction::LocalGet(target));
-                            match ty {
-                                | FloatType::Float32 => {
-                                    self.function.instruction(&WasmInstruction::I64Const(1));
-                                    self.function.instruction(&WasmInstruction::I64ShrU);
-                                }
-                                | FloatType::Float64 => {
-                                    self.function.instruction(&WasmInstruction::I32WrapI64);
-                                    self.function
-                                        .instruction(&WasmInstruction::I64Load(WORD_MEMORY));
-                                }
-                            }
-                            self.function.instruction(&WasmInstruction::LocalSet(target));
-                        }
-                    }
-                }
-                | ScalarStep::Encode { ty, raw } => {
-                    let source = base + raw.0 as u32;
-                    match ty.representation() {
-                        | ScalarRepresentation::Immediate => self.tag_local(source),
-                        | ScalarRepresentation::OpaqueBox => self.box_local(source, pointer),
+    pub fn scalar_region(&mut self, call: &ScalarCall, base: u32, pointer: PointerLocal) {
+        for (result, action) in call.actions() {
+            let target = base + result.0 as u32;
+            match action {
+                | ScalarAction::Convert { conversion, source } => {
+                    let local = base + source.0 as u32;
+                    match conversion {
+                        | ScalarConversion::UntagImmediate(ty) => self.untag_local(local, ty),
+                        | ScalarConversion::UnboxScalar(_) => self.unbox_local(local),
+                        | ScalarConversion::TagImmediate(_) => self.tag_local(local),
+                        | ScalarConversion::BoxScalar(_) => self.box_local(local, pointer),
                     }
                     self.function.instruction(&WasmInstruction::LocalSet(target));
                 }
-                | ScalarStep::Arithmetic { operation, operands } => {
+                | ScalarAction::Arithmetic { operation, operands } => {
                     self.raw_arithmetic(
                         operation,
                         base + operands[0].0 as u32,
@@ -327,7 +296,7 @@ impl<'f> WordEmitter<'f> {
             }
         }
         self.function
-            .instruction(&WasmInstruction::LocalGet(base + program.region().result.0 as u32));
+            .instruction(&WasmInstruction::LocalGet(base + call.program.region().result.0 as u32));
     }
 
     /// Inputs are raw locals. No value memory, allocation, or source callback is used.
@@ -452,23 +421,20 @@ impl<'f> WordEmitter<'f> {
         }
     }
 
-    fn decode_integer(&mut self, local: u32, ty: IntegerType) {
+    fn unbox_local(&mut self, local: u32) {
         self.function.instruction(&WasmInstruction::LocalGet(local));
-        match ty.representation() {
-            | ScalarRepresentation::OpaqueBox => {
-                self.function.instruction(&WasmInstruction::I32WrapI64);
-                self.function.instruction(&WasmInstruction::I64Load(WORD_MEMORY));
-            }
-            | ScalarRepresentation::Immediate => {
-                self.function.instruction(&WasmInstruction::I64Const(1));
-                self.function.instruction(&if ty.is_signed() {
-                    WasmInstruction::I64ShrS
-                } else {
-                    WasmInstruction::I64ShrU
-                });
-            }
-        }
-        self.function.instruction(&WasmInstruction::LocalSet(local));
+        self.function.instruction(&WasmInstruction::I32WrapI64);
+        self.function.instruction(&WasmInstruction::I64Load(WORD_MEMORY));
+    }
+
+    fn untag_local(&mut self, local: u32, ty: ScalarType) {
+        self.function.instruction(&WasmInstruction::LocalGet(local));
+        self.function.instruction(&WasmInstruction::I64Const(1));
+        self.function.instruction(&if matches!(ty, ScalarType::Integer(int) if int.is_signed()) {
+            WasmInstruction::I64ShrS
+        } else {
+            WasmInstruction::I64ShrU
+        });
     }
 
     fn tag_local(&mut self, local: u32) {

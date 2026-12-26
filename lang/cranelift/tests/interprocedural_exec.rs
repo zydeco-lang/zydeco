@@ -337,6 +337,48 @@ fn closed_label_non_tail_int64_and_float64_elide_call_boxes() {
 }
 
 #[test]
+fn scalar_conversions_box_only_the_ordinary_result() {
+    for raw_binder in [false, true] {
+        let mut arena = SpsLowArena::default();
+        let [label, x] = std::array::from_fn(|_| arena.admin.fresh_def());
+        let int = |n| Literal::Integer(IntegerLiteral::Int64(n));
+        let ty = IntegerType::Int64;
+        let binder = if raw_binder {
+            typed_var_pat(&mut arena, x, PrimitiveType::Integer(ty))
+        } else {
+            x.build(&mut arena, None)
+        };
+        let value = Primitive {
+            operation: PrimitiveOp::Integer(ty, IntegerArithmetic::Sub),
+            operands: [7, 3].map(|n| int(n).build(&mut arena, None)),
+        }
+        .build(&mut arena, None);
+        let stack = Cons(value, StackVar.build(&mut arena, None)).build(&mut arena, None);
+        let tail = JumpLabel { label, stack }.build(&mut arena, None);
+        let test = CompareBranch {
+            operation: ComparisonOp::Integer(ty, ComparisonPredicate::Eq),
+            operands: [x.build(&mut arena, None), int(4).build(&mut arena, None)],
+            when_true: exit_with(&mut arena, 0),
+            when_false: exit_with(&mut arena, 41),
+        }
+        .build(&mut arena, None);
+        let guarded = guard_branch(&mut arena, test);
+        let body = build_let_args(&mut arena, &[binder], guarded);
+        let root = LetLabel { label, kind: LabelKind::Closed, recursive: false, body, tail }
+            .build(&mut arena, None);
+        let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+        for &strategy in RepresentationStrategy::ALL {
+            let (out, metrics) = compile_and_run(&program, strategy);
+            assert_run_ok(&out);
+            // Boxed materializes both operands, the result and the comparison literal.
+            let boxes =
+                if strategy == RepresentationStrategy::Boxed { 4 } else { u64::from(!raw_binder) };
+            assert_eq!(metrics.allocated_bytes, boxes * 16, "{strategy} raw binder {raw_binder}");
+        }
+    }
+}
+
+#[test]
 fn closed_label_groups_preserve_the_ambient_sentinel() {
     use zydeco_stackir::low::layout::CallLayout;
 

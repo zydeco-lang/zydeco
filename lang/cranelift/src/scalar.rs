@@ -1,18 +1,19 @@
 use crate::EmitError;
 use crate::lower::{CaseEmitter, EvalValue};
+use crate::raw_scalars::raw_clif_type;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{BlockArg, InstBuilder, MemFlagsData, Value as ClifValue, types};
 use cranelift_frontend::Variable;
 use zydeco_abi::RuntimeFailure;
 use zydeco_machine::clif::ALLOC_KIND_OPAQUE;
 use zydeco_machine::word::ScalarRepresentation;
-use zydeco_stackir::low::scalar::MemoryCall;
+use zydeco_stackir::low::scalar::{MemoryCall, ScalarAction, ScalarConversion};
 use zydeco_stackir::low::syntax::{self as sps, CompuId, Value, ValueId, ValuePattern};
 use zydeco_syntax::memory::{AccessWidth, MemoryScalar};
 use zydeco_syntax::primitive::{
     ComparisonOp, ComparisonPredicate, FloatArithmetic, IntegerArithmetic, PrimitiveOp,
 };
-use zydeco_syntax::scalar::{KernelStep, ScalarId, ScalarStep, ScalarType};
+use zydeco_syntax::scalar::{KernelStep, ScalarType};
 use zydeco_syntax::{FloatLiteral, FloatType, IntegerLiteral, IntegerType, Literal};
 
 fn literal_const_i64(lit: &Literal) -> Option<i64> {
@@ -70,7 +71,7 @@ pub(crate) fn emit_raw_scalar(
             if em.plan.raw_scalars_enabled()
                 && em.plan.scalars.call(id).program.region().output == ty =>
         {
-            emit_scalar_call_inner(em, id, true)
+            emit_scalar_call_inner(em, id, Some(ty))
         }
         | _ => {
             let word = em.emit_word(id)?;
@@ -82,21 +83,21 @@ pub(crate) fn emit_raw_scalar(
 pub(crate) fn emit_scalar_call(
     em: &mut CaseEmitter<'_, '_>, id: ValueId,
 ) -> Result<ClifValue, EmitError> {
-    emit_scalar_call_inner(em, id, false).map(|(val, _)| val)
+    emit_scalar_call_inner(em, id, None).map(|(val, _)| val)
 }
 
 fn emit_scalar_call_inner(
-    em: &mut CaseEmitter<'_, '_>, id: ValueId, want_raw: bool,
+    em: &mut CaseEmitter<'_, '_>, id: ValueId, raw_result: Option<ScalarType>,
 ) -> Result<(ClifValue, Option<i64>), EmitError> {
     enum EvalInput {
         Raw(ClifValue, Option<i64>),
-        Boxed(Variable, Option<i64>),
+        Word(Variable, Option<i64>),
     }
 
     let call = em.plan.scalars.call(id).clone();
     let region = call.program.region();
     let temp_base = em.temp_vars.len();
-    let mut rev_inputs = Vec::with_capacity(call.inputs.len());
+    let mut inputs = Vec::with_capacity(call.inputs.len());
     for (idx, &input) in call.inputs.iter().enumerate().rev() {
         let ty = region.inputs[idx];
         match em.arena.inner.values[&input].clone() {
@@ -105,75 +106,62 @@ fn emit_scalar_call_inner(
                     || em.plan.raw_scalars_enabled()
                 {
                     let (raw, c) = validated_raw_literal(em, &lit)?;
-                    rev_inputs.push(EvalInput::Raw(raw, c));
+                    inputs.push(EvalInput::Raw(raw, c));
                 } else {
                     let word = em.emit_word(input)?;
-                    rev_inputs.push(EvalInput::Boxed(em.push_temp(word), literal_const_i64(&lit)));
+                    inputs.push(EvalInput::Word(em.push_temp(word), literal_const_i64(&lit)));
                 }
             }
             | Value::Var(def) if em.raw_scalars.get(def) == Some(ty) => {
-                rev_inputs.push(EvalInput::Raw(em.use_raw_var(def)?, None));
+                inputs.push(EvalInput::Raw(em.use_raw_var(def)?, None));
             }
             | _ => {
                 let word = em.emit_word(input)?;
-                rev_inputs.push(EvalInput::Boxed(em.push_temp(word), None));
+                inputs.push(EvalInput::Word(em.push_temp(word), None));
             }
         }
     }
 
-    let inputs_len = call.inputs.len();
-    let mut vals = Vec::with_capacity(inputs_len + region.steps.len());
-    let mut already_raw = Vec::with_capacity(inputs_len + region.steps.len());
-    let mut consts = Vec::with_capacity(inputs_len + region.steps.len());
-    for item in rev_inputs.into_iter().rev() {
-        match item {
-            | EvalInput::Raw(v, c) => {
-                vals.push(v);
-                already_raw.push(true);
-                consts.push(c);
-            }
-            | EvalInput::Boxed(var, c) => {
-                vals.push(em.builder.use_var(var));
-                already_raw.push(false);
-                consts.push(c);
-            }
-        }
-    }
+    // Return to definition order and reload rooted words after evaluating all inputs.
+    inputs.reverse();
+    let mut values = Vec::with_capacity(call.program.representations().len());
+    values.extend(inputs.iter().map(|input| match *input {
+        | EvalInput::Raw(value, constant) => (value, constant),
+        | EvalInput::Word(var, constant) => (em.builder.use_var(var), constant),
+    }));
     em.temp_vars.truncate(temp_base);
 
-    for (step_idx, step) in region.steps.iter().enumerate() {
-        let step_id = ScalarId(inputs_len + step_idx);
-        let (out, is_raw, c) = match *step {
-            | ScalarStep::Decode { ty, value } => {
-                if already_raw[value.0] {
-                    (vals[value.0], true, consts[value.0])
-                } else {
-                    (decode_scalar(em, ty, vals[value.0]), true, consts[value.0])
+    for (target, action) in call.actions() {
+        let result = match action {
+            | ScalarAction::Convert { conversion, source } => {
+                let (input, constant) = values[source.0];
+                match conversion {
+                    | ScalarConversion::UntagImmediate(_) | ScalarConversion::UnboxScalar(_) => {
+                        // Only inputs checked against the exact type above can skip decoding.
+                        if matches!(inputs.get(source.0), Some(EvalInput::Raw(..))) {
+                            (input, constant)
+                        } else {
+                            (convert_scalar(em, conversion, input), constant)
+                        }
+                    }
+                    | ScalarConversion::TagImmediate(ty) | ScalarConversion::BoxScalar(ty) => {
+                        if target == region.result && raw_result == Some(ty) {
+                            (input, constant)
+                        } else {
+                            (convert_scalar(em, conversion, input), None)
+                        }
+                    }
                 }
             }
-            | ScalarStep::Encode { ty, raw } => {
-                if want_raw && step_id == region.result {
-                    (vals[raw.0], true, consts[raw.0])
-                } else {
-                    (encode_scalar(em, ty, vals[raw.0]), false, None)
-                }
-            }
-            | ScalarStep::Arithmetic { operation, operands } => {
-                let res = emit_primitive_op(
-                    em,
-                    operation,
-                    vals[operands[0].0],
-                    vals[operands[1].0],
-                    consts[operands[1].0],
-                );
-                (res, true, None)
+            | ScalarAction::Arithmetic { operation, operands: [lhs, rhs] } => {
+                let (left, _) = values[lhs.0];
+                let (right, constant) = values[rhs.0];
+                (emit_primitive_op(em, operation, left, right, constant), None)
             }
         };
-        vals.push(out);
-        already_raw.push(is_raw);
-        consts.push(c);
+        values.push(result);
     }
-    Ok((vals[region.result.0], consts[region.result.0]))
+    Ok(values[region.result.0])
 }
 
 pub(crate) fn emit_compare_branch(
@@ -394,31 +382,15 @@ fn raw_literal(em: &mut CaseEmitter<'_, '_>, lit: &Literal) -> ClifValue {
     }
 }
 
-pub(crate) fn decode_scalar(
-    em: &mut CaseEmitter<'_, '_>, ty: ScalarType, word: ClifValue,
+fn convert_scalar(
+    em: &mut CaseEmitter<'_, '_>, conversion: ScalarConversion, input: ClifValue,
 ) -> ClifValue {
-    match ty {
-        | ScalarType::Integer(int_ty) => decode_integer(em, int_ty, word),
-        | ScalarType::Float(FloatType::Float32) => {
-            let shifted = em.builder.ins().ushr_imm_u(word, 1);
-            let bits32 = em.builder.ins().ireduce(types::I32, shifted);
-            em.builder.ins().bitcast(types::F32, MemFlagsData::new(), bits32)
-        }
-        | ScalarType::Float(FloatType::Float64) => {
-            em.builder.ins().load(types::F64, MemFlagsData::trusted(), word, 0)
-        }
-    }
-}
-
-pub(crate) fn decode_integer(
-    em: &mut CaseEmitter<'_, '_>, ty: IntegerType, word: ClifValue,
-) -> ClifValue {
-    match ty.representation() {
-        | ScalarRepresentation::Immediate => {
+    match conversion {
+        | ScalarConversion::UntagImmediate(ScalarType::Integer(ty)) => {
             let shifted = if ty.is_signed() {
-                em.builder.ins().sshr_imm_u(word, 1)
+                em.builder.ins().sshr_imm_u(input, 1)
             } else {
-                em.builder.ins().ushr_imm_u(word, 1)
+                em.builder.ins().ushr_imm_u(input, 1)
             };
             if matches!(ty, IntegerType::Int | IntegerType::UInt) {
                 shifted
@@ -426,45 +398,55 @@ pub(crate) fn decode_integer(
                 narrow_integer(em, ty, shifted)
             }
         }
-        | ScalarRepresentation::OpaqueBox => {
-            em.builder.ins().load(types::I64, MemFlagsData::trusted(), word, 0)
+        | ScalarConversion::UntagImmediate(ScalarType::Float(_)) => {
+            let shifted = em.builder.ins().ushr_imm_u(input, 1);
+            let bits = em.builder.ins().ireduce(types::I32, shifted);
+            em.builder.ins().bitcast(types::F32, MemFlagsData::new(), bits)
+        }
+        | ScalarConversion::UnboxScalar(ty) => {
+            em.builder.ins().load(raw_clif_type(ty), MemFlagsData::trusted(), input, 0)
+        }
+        | ScalarConversion::TagImmediate(ty) => {
+            let bits = match ty {
+                | ScalarType::Integer(_) => input,
+                | ScalarType::Float(_) => {
+                    let bits = em.builder.ins().bitcast(types::I32, MemFlagsData::new(), input);
+                    em.builder.ins().uextend(types::I64, bits)
+                }
+            };
+            let shifted = em.builder.ins().ishl_imm_u(bits, 1);
+            em.builder.ins().bor_imm_u(shifted, 1)
+        }
+        | ScalarConversion::BoxScalar(_) => {
+            let ptr = em.emit_alloc(ALLOC_KIND_OPAQUE, 1);
+            em.builder.ins().store(MemFlagsData::trusted(), input, ptr, 0);
+            ptr
         }
     }
+}
+
+pub(crate) fn decode_scalar(
+    em: &mut CaseEmitter<'_, '_>, ty: ScalarType, word: ClifValue,
+) -> ClifValue {
+    convert_scalar(em, ScalarConversion::decode(ty), word)
+}
+
+pub(crate) fn decode_integer(
+    em: &mut CaseEmitter<'_, '_>, ty: IntegerType, word: ClifValue,
+) -> ClifValue {
+    decode_scalar(em, ScalarType::Integer(ty), word)
 }
 
 pub(crate) fn encode_scalar(
     em: &mut CaseEmitter<'_, '_>, ty: ScalarType, raw: ClifValue,
 ) -> ClifValue {
-    match ty {
-        | ScalarType::Integer(int_ty) => encode_integer(em, int_ty, raw),
-        | ScalarType::Float(FloatType::Float32) => {
-            let bits32 = em.builder.ins().bitcast(types::I32, MemFlagsData::new(), raw);
-            let bits64 = em.builder.ins().uextend(types::I64, bits32);
-            let shifted = em.builder.ins().ishl_imm_u(bits64, 1);
-            em.builder.ins().bor_imm_u(shifted, 1)
-        }
-        | ScalarType::Float(FloatType::Float64) => {
-            let ptr = em.emit_alloc(ALLOC_KIND_OPAQUE, 1);
-            em.builder.ins().store(MemFlagsData::trusted(), raw, ptr, 0);
-            ptr
-        }
-    }
+    convert_scalar(em, ScalarConversion::encode(ty), raw)
 }
 
 pub(crate) fn encode_integer(
     em: &mut CaseEmitter<'_, '_>, ty: IntegerType, raw: ClifValue,
 ) -> ClifValue {
-    match ty.representation() {
-        | ScalarRepresentation::Immediate => {
-            let shifted = em.builder.ins().ishl_imm_u(raw, 1);
-            em.builder.ins().bor_imm_u(shifted, 1)
-        }
-        | ScalarRepresentation::OpaqueBox => {
-            let ptr = em.emit_alloc(ALLOC_KIND_OPAQUE, 1);
-            em.builder.ins().store(MemFlagsData::trusted(), raw, ptr, 0);
-            ptr
-        }
-    }
+    encode_scalar(em, ScalarType::Integer(ty), raw)
 }
 
 fn narrow_integer(em: &mut CaseEmitter<'_, '_>, ty: IntegerType, val: ClifValue) -> ClifValue {

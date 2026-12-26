@@ -42,14 +42,23 @@ This includes arguments, returns, products, captures, existential/polymorphic va
 The payload contains raw bits and the collector never traces it; only the enclosing pointer is a root.
 These compiler-owned primitive representations require no source meta annotation.
 
+[SPSLow protocol validation](../../../../lang/stackir/src/low/protocols.rs) checks both operands
+of each arithmetic primitive against its exact scalar type before region planning.
+For example, `7:Int` is a tagged word, while `7:Int64` points to an opaque box.
+Even `UInt64` and `Int64`, which share a box layout, require distinct arithmetic types.
+A known mismatch identifies the operand and its expected and inferred protocols.
+An unknown protocol remains compatible with ordinary word transport and provides no evidence for raw specialization.
+[Public construction and explicit validation](../../../../lang/stackir/src/low/check.rs) run these checks
+in both profiles.
+Internal pass results are checked automatically in debug builds.
+In release builds, use `--verify-passes` to check them.
+
 [Scalar regions](../../../../lang/syntax/src/scalar.rs) make representation changes explicit as `Decode`,
 `Encode`, and raw `Arithmetic` instructions.
 Their verifier derives each definition's `Value(T)` or `Raw(T)` representation, checks width and signedness
 through its scalar type, rejects unavailable operands, and checks the declared ordinary result type.
 Regions contain no calls, branches, or scanned-field construction.
 Only a verified, immutable `ScalarProgram` reaches instruction selection.
-Source typing and SPSLow protocol validation supply the input classifiers;
-region verification checks their representation-preserving use, rather than reconstructing source typing.
 
 The shared [SPSLow analysis](../../../../lang/stackir/src/low/scalar.rs) groups `Int64`, `UInt64`,
 and `Float64` primitive trees and adjacent single-use primitive bindings, up to 32 operations per region.
@@ -61,11 +70,18 @@ The rewrite cancels `Decode(Encode(raw))`, removes unused conversions, and verif
 The [execution regression](../../../../cli/tests/passes.rs) compares both policies with the interpreter
 and all compiled backends, and counts the removed scalar allocation sites.
 
-Cranelift keeps additional temporary values live inside virtual registers and stack root slots across allocations.
-[`scalar::emit_scalar_call`](../../../../lang/cranelift/src/scalar.rs) evaluates inputs in operand order
-before inline arithmetic and keeps raw bits in unspilled SSA registers outside the GC root slot (`roots_slot`).
-Live box pointers can therefore move during collection while raw numeric bits remain unchanged.
-The [Wasm emitter](../../../../lang/wasm-sps/src/word.rs) uses distinct locals; its heap currently does not collect.
+Both emitters use [`ScalarCall::actions`](../../../../lang/stackir/src/low/scalar.rs)
+to read the verified steps in definition order, preserving the source and result IDs and exact scalar type.
+For immediate types, `Decode` untags and `Encode` tags.
+For opaque types, `Decode` loads the payload and `Encode` allocates a one-word box and stores the payload.
+
+Both emitters evaluate inputs right to left and preserve the source operand positions in arithmetic.
+[Cranelift](../../../../lang/cranelift/src/scalar.rs) can skip decoding an input already available raw
+at the exact type and skip the result encoding when a consumer requests that same raw type.
+It roots live ordinary temporaries during input evaluation and reloads them after possible collection.
+Raw bits stay outside the GC root slots. The [Wasm emitter](../../../../lang/wasm-sps/src/word.rs) starts
+with ordinary words and gives each definition its own local.
+Its heap currently does not collect.
 Signed minimum divided by `-1` is handled before target overflow traps.
 Host builtins still receive spare boxes before decoding arguments, so their conversion helpers do not collect.
 

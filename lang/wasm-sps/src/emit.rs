@@ -1488,13 +1488,13 @@ impl<'a> CaseEncoder<'a> {
             self.emit_value(operand)?;
             self.function.instruction(&WasmInstruction::Drop);
         }
-        for (index, operand) in call.inputs.into_iter().enumerate() {
+        for (index, &operand) in call.inputs.iter().enumerate() {
             self.function.instruction(&WasmInstruction::LocalGet(self.locals.value(operand)?));
             self.function
                 .instruction(&WasmInstruction::LocalSet(self.locals.scalar_base + index as u32));
         }
         WordEmitter::new(&mut self.function, HostSections::ALLOC_FUNCTION).scalar_region(
-            &call.program,
+            &call,
             self.locals.scalar_base,
             self.locals.pointer(),
         );
@@ -2430,6 +2430,53 @@ mod tests {
                         root_args,
                         "{strategy}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_conversions_follow_the_ordinary_word_abi() {
+        use sps::*;
+        for (ty, literals) in [
+            (IntegerType::Int, [IntegerLiteral::Int(7), IntegerLiteral::Int(3)]),
+            (IntegerType::UInt, [IntegerLiteral::UInt(7), IntegerLiteral::UInt(3)]),
+            (IntegerType::Int64, [IntegerLiteral::Int64(7), IntegerLiteral::Int64(3)]),
+        ] {
+            let mut fixture = Fixture::new();
+            let operands = literals.map(|n| Literal::Integer(n).build(&mut fixture.arena, None));
+            let bindee =
+                Primitive { operation: PrimitiveOp::Integer(ty, IntegerArithmetic::Sub), operands }
+                    .build(&mut fixture.arena, None);
+            let root = LetValue {
+                binder: Hole.build(&mut fixture.arena, None),
+                bindee,
+                tail: fixture.hole(),
+            }
+            .build(&mut fixture.arena, None);
+            let program =
+                SpsLowProgram::try_new(fixture.arena, root, SpsFragment::BranchJoin).unwrap();
+            for &policy in RepresentationStrategy::ALL {
+                let module = Emitter::new(&program).with_representation(policy).run().unwrap();
+                Validator::new().validate_all(module.as_bytes()).unwrap();
+                let mut ops = Fixture::case_ops(&module, 0);
+                let mut inputs = 0;
+                for op in ops.by_ref() {
+                    match op {
+                        | Operator::I64Sub => break,
+                        | Operator::I64ShrS if ty == IntegerType::Int => inputs += 1,
+                        | Operator::I64ShrU if ty == IntegerType::UInt => inputs += 1,
+                        | Operator::I64Load { .. } if ty == IntegerType::Int64 => inputs += 1,
+                        | _ => {}
+                    }
+                }
+                assert_eq!(inputs, 2, "{ty} {policy}");
+                if ty == IntegerType::Int64 {
+                    assert!(ops.any(|op| matches!(op, Operator::I64Store { .. })));
+                    assert_eq!(Fixture::calls(&module, 0, HostSections::ALLOC_FUNCTION), 3);
+                } else {
+                    assert!(ops.any(|op| matches!(op, Operator::I64Or)));
+                    assert_eq!(Fixture::calls(&module, 0, HostSections::ALLOC_FUNCTION), 0);
                 }
             }
         }

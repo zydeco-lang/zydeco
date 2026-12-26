@@ -60,6 +60,97 @@ impl Fixture {
 }
 
 #[test]
+fn scalar_actions_preserve_types_and_definition_ids() {
+    use ScalarAction::{Arithmetic, Convert};
+    use ScalarConversion::{BoxScalar, TagImmediate, UnboxScalar, UntagImmediate};
+    use ScalarId as Id;
+    let integers =
+        IntegerType::VARIANTS.iter().map(|&ty| PrimitiveOp::Integer(ty, IntegerArithmetic::Sub));
+    let floats = FloatType::VARIANTS.iter().map(|&ty| PrimitiveOp::Float(ty, FloatArithmetic::Sub));
+    for operation in integers.chain(floats) {
+        let ty = operation.scalar_type();
+        let (decode, encode) = match ty {
+            | ScalarType::Integer(IntegerType::Int64 | IntegerType::UInt64)
+            | ScalarType::Float(FloatType::Float64) => (UnboxScalar(ty), BoxScalar(ty)),
+            | _ => (UntagImmediate(ty), TagImmediate(ty)),
+        };
+        let mut arena = SpsLowArena::default();
+        let literal = |n: i32| match ty {
+            | ScalarType::Integer(int) => {
+                Literal::Integer(IntegerLiteral::from_value(n.into(), int))
+            }
+            | ScalarType::Float(FloatType::Float32) => {
+                Literal::Float(FloatLiteral::Float32((n as f32).to_bits()))
+            }
+            | ScalarType::Float(FloatType::Float64) => {
+                Literal::Float(FloatLiteral::Float64(f64::from(n).to_bits()))
+            }
+        };
+        let operands = [7, 3].map(|n| literal(n).build(&mut arena, None));
+        let id: ValueId = Primitive { operation, operands }.build(&mut arena, None);
+        let plans = ScalarPlans::unoptimized(&arena.inner);
+        let call = plans.call(id);
+        assert_eq!(call.program.evaluate(&[7, 3].map(literal)).unwrap(), literal(4));
+        assert_eq!(call.inputs, operands);
+        assert_eq!(
+            call.actions().collect::<Vec<_>>(),
+            [
+                (Id(2), Convert { conversion: decode, source: Id(0) }),
+                (Id(3), Convert { conversion: decode, source: Id(1) }),
+                (Id(4), Arithmetic { operation, operands: [Id(2), Id(3)] }),
+                (Id(5), Convert { conversion: encode, source: Id(4) }),
+            ]
+        );
+        assert_eq!(call.program.region().result, Id(5));
+    }
+}
+
+#[test]
+fn fused_subtractions_preserve_operand_order_and_only_box_the_exit() {
+    use ScalarAction::{Arithmetic, Convert};
+    use ScalarConversion::{BoxScalar, UnboxScalar};
+    use ScalarId as Id;
+
+    let mut fixture = Fixture::default();
+    let inputs = [37, 9, 5].map(|n| fixture.literal(n));
+    let operation = PrimitiveOp::Integer(IntegerType::Int64, IntegerArithmetic::Sub);
+    let inner =
+        Primitive { operation, operands: [inputs[1], inputs[2]] }.build(&mut fixture.arena, None);
+    let outer =
+        Primitive { operation, operands: [inputs[0], inner] }.build(&mut fixture.arena, None);
+    let stack =
+        Cons(outer, StackVar.build(&mut fixture.arena, None)).build(&mut fixture.arena, None);
+    let root = SHole(stack).build(&mut fixture.arena, None);
+    let program = SpsLowProgram::try_new(fixture.arena, root, SpsFragment::Duplicating).unwrap();
+
+    let literal = |n| Literal::Integer(IntegerLiteral::Int64(n));
+    let keep = ScalarPlans::new(&program, ScalarBoxing::Keep);
+    assert_eq!(keep.call(inner).inputs, [inputs[1], inputs[2]]);
+    assert_eq!(keep.call(outer).inputs, [inputs[0], inner]);
+    let delta = keep.call(inner).program.evaluate(&[literal(9), literal(5)]).unwrap();
+    let expected = keep.call(outer).program.evaluate(&[literal(37), delta]).unwrap();
+    assert_eq!(expected, literal(33));
+
+    let fused = ScalarPlans::new(&program, ScalarBoxing::Eliminate);
+    let call = fused.call(outer);
+    let ty = operation.scalar_type();
+    assert_eq!(call.inputs, inputs);
+    assert_eq!(
+        call.actions().collect::<Vec<_>>(),
+        [
+            (Id(3), Convert { conversion: UnboxScalar(ty), source: Id(1) }),
+            (Id(4), Convert { conversion: UnboxScalar(ty), source: Id(2) }),
+            (Id(5), Arithmetic { operation, operands: [Id(3), Id(4)] }),
+            (Id(6), Convert { conversion: UnboxScalar(ty), source: Id(0) }),
+            (Id(7), Arithmetic { operation, operands: [Id(6), Id(5)] }),
+            (Id(8), Convert { conversion: BoxScalar(ty), source: Id(7) }),
+        ]
+    );
+    assert_eq!(call.program.region().result, Id(8));
+    assert_eq!(call.program.evaluate(&[37, 9, 5].map(literal)).unwrap(), expected);
+}
+
+#[test]
 fn adjacent_single_use_bindings_remove_one_box_and_preserve_wrapping() {
     let (program, first_binding, first, second) = Fixture::chain(false, false);
     let keep = ScalarPlans::new(&program, ScalarBoxing::Keep);
