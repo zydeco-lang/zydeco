@@ -259,12 +259,13 @@ implementation proceeds in four self-contained milestones:
 
 - **M6 — Verified `SlotKind`, `ValueRep`, and `EntryAbi` in `zydeco-stackir::low`.** Promote `ClosedLabelAbi`,
   `CaptureLayouts`, and `ConstructorReturns` into explicit `SPSLow` entry contracts with explicit scalar coercions,
-  `EntryValidator` kind/root-purity checks, paired rejection tests, and `zir` pretty-printing.
-  Keep `TailSps` behavior intact for `Boxed` and WebAssembly compatibility
-  while sharing the single verified layout across both emitters.
-  M6.1 is complete.
-  The [shared call layout](../references/compiler/src/representation-and-scalar-regions.md#shared-call-layout)
-  verifies saved continuation environments in `CallLayout::new`, including self-jumps.
+  `EntryValidator` kind/root-purity checks, paired rejection tests, and `zir` pretty-printing. Keep `TailSps` behavior
+  intact for `Boxed` and WebAssembly compatibility while sharing the single verified layout across both emitters.
+  `CallLayout::new` now verifies
+  [saved continuation environments](../references/compiler/src/representation-and-scalar-regions.md#shared-call-layout)
+  (M6.1) and
+  [constructor return indexes](../references/compiler/src/representation-and-scalar-regions.md#constructor-results-from-callbacks)
+  (M6.2). Constructor payloads still travel as ordinary words.
 - **M7 — `PinnedTail` unboxed continuation returns.** Allow known `Continuation` blocks and their callers
   to agree on `RawScalar`, `Tuple`, and `SplitCtor` result representations in `SPSLow`.
   Verify `tree_sum_i64(20)` drops from `50.3 MB` (`191` collections) to `0 B` allocation (`0` collections),

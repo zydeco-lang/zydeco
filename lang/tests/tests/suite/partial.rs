@@ -104,26 +104,38 @@ fn callback_payload_and_partial_match_failure_keep_the_callers_stack() {
     );
     std::fs::write(&path, source).unwrap();
     let compiler = CommandCompiler::default();
-    let program = compiler.lower(&path).unwrap().sps_low;
-    let layout = CallLayout::new(&program, &RepresentationStrategy::Local).unwrap();
-    assert!(program.arena().inner.values.iter().any(|(_, value)| {
-        let Value::Ext(ValueExt::Block(block)) = value else { return false };
-        let EntryParameters::Continuation { result, .. } = block.entry else { return false };
-        layout.constructor_entry(result)
-    }));
-    for target in [ExecutionTarget::Exe, ExecutionTarget::WasmSps] {
-        let runner = ExecutionRunner::new(&compiler, [target], root.join("runtime")).unwrap();
-        let executable = compiler.executable(&path).unwrap();
-        let run = |args: &[String]| {
-            runner.prepare(executable.clone()).unwrap().pop().unwrap().test(args, "").unwrap()
-        };
-        let success = run(&["λ🙂".to_owned()]);
-        assert_eq!(success.code, 0);
-        assert_eq!(success.output, "λ🙂\n");
-        let failure = run(&[]);
-        assert_eq!(failure.code, 1);
-        assert_eq!(failure.output, "");
-        assert!(failure.stderr.contains("pattern match failed"), "{failure:?}");
+    let executable = compiler.executable(&path).unwrap();
+    let program = compiler.lower_executable(executable.clone()).unwrap().sps_low;
+    for &strategy in RepresentationStrategy::ALL {
+        let layout = CallLayout::new(&program, &strategy).unwrap();
+        let split =
+            matches!(strategy, RepresentationStrategy::Local | RepresentationStrategy::Shared);
+        let arena = &program.arena().inner;
+        let selected = arena.values.iter().any(|(_, value)| {
+            let Value::Ext(ValueExt::Block(block)) = value else { return false };
+            let EntryParameters::Continuation { result, .. } = block.entry else { return false };
+            layout.constructor_entry(result)
+        });
+        assert_eq!(selected, split, "{strategy:?}");
+        let compiler = compiler.clone().with_representation(strategy);
+        let targets = [ExecutionTarget::Exe, ExecutionTarget::WasmSps];
+        let runner = ExecutionRunner::new(&compiler, targets, root.join("runtime")).unwrap();
+        for args in [vec!["λ🙂".to_owned()], vec![]] {
+            for prepared in runner.prepare(executable.clone()).unwrap() {
+                let target = prepared.target;
+                let run = prepared.test(&args, "").unwrap();
+                if args.is_empty() {
+                    assert_eq!((run.code, run.output.as_str()), (1, ""), "{strategy:?} {target:?}");
+                    assert!(run.stderr.contains("pattern match failed"), "{run:?}");
+                } else {
+                    assert_eq!(
+                        (run.code, run.output.as_str()),
+                        (0, "λ🙂\n"),
+                        "{strategy:?} {target:?}"
+                    );
+                }
+            }
+        }
     }
 }
 

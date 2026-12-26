@@ -86,6 +86,20 @@ cargo test -p zydeco-wasm-sps --lib -- capture_locals_and_emitted_operands
 cargo test -p zydeco-tests --test suite -- representation_policies:: instantiated_recursive
 ```
 
+The layout tests above also check
+[constructor returns](docs/references/compiler/src/representation-and-scalar-regions.md#constructor-results-from-callbacks).
+Verify callback transfers and runtime failures in both profiles with these additional commands.
+
+```sh
+for profile in dev release; do
+    cargo test --profile "$profile" -p zydeco-wasm-sps --lib -- callback_constructor_return only_a_nonrecursive_wrapper
+    cargo test --profile "$profile" -p zydeco-tests --test suite -- \
+        callback_constructor_return shared_callback_returns callback_payload_and_partial_match_failure
+    cargo test --profile "$profile" -p zydeco-cranelift --test native_exec -- \
+        nullary_and_payload_constructors_and_cocase_dispatch
+done
+```
+
 ### Iterate with Resumable Tests
 
 `cargo test-all` always runs every test.

@@ -68,44 +68,121 @@ struct Analysis<'a> {
 #[derive(Default)]
 struct Group {
     returns: Vec<ValueId>,
-    entries: Vec<(VPatId, DefId)>,
+    // A receiver can be addressed directly only if its label has a unique binding.
+    entries: Vec<(VPatId, Option<DefId>)>,
     matches: Vec<ValueId>,
+}
+
+impl Group {
+    // Even identical match arms at two call sites resume different continuations.
+    fn direct_target(&self) -> Option<DefId> {
+        match self.entries.as_slice() {
+            | [(_, target)] => *target,
+            | _ => None,
+        }
+    }
+}
+
+/// Retain the proof for each accepted group only until the four indexes agree with it.
+#[derive(Default)]
+pub(super) struct SelectedReturns {
+    groups: Vec<Group>,
+    pub(super) indexes: ConstructorReturns,
+}
+
+impl SelectedReturns {
+    fn add(&mut self, group: Group) {
+        let plan = &mut self.indexes;
+        plan.producers.extend(group.returns.iter().copied());
+        plan.entries.extend(group.entries.iter().map(|&(pattern, _)| pattern));
+        plan.matches.extend(group.matches.iter().copied());
+        if let Some(label) = group.direct_target() {
+            plan.direct.extend(group.returns.iter().map(|&result| (result, label)));
+        }
+        self.groups.push(group);
+    }
+
+    fn check_index<I: DenseId>(
+        actual: &IdBitSet<I>, expected: impl Iterator<Item = I>, error: impl Fn(I) -> LayoutError,
+    ) -> Result<(), LayoutError> {
+        // Discharge each occurrence by identity. A missing item and an unrelated extra
+        // can cancel in the count, and an unselected group must contribute nothing.
+        let mut extra = actual.clone();
+        for id in expected {
+            if !actual.contains(id) {
+                return Err(error(id));
+            }
+            extra.remove(id);
+        }
+        if let Some(id) = extra.iter().next() {
+            return Err(error(id));
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify(self) -> Result<ConstructorReturns, LayoutError> {
+        let Self { groups, indexes } = self;
+        Self::check_index(
+            &indexes.producers,
+            groups.iter().flat_map(|g| g.returns.iter().copied()),
+            LayoutError::ConstructorProducer,
+        )?;
+        Self::check_index(
+            &indexes.entries,
+            groups.iter().flat_map(|g| g.entries.iter().map(|&(id, _)| id)),
+            LayoutError::ConstructorEntry,
+        )?;
+        Self::check_index(
+            &indexes.matches,
+            groups.iter().flat_map(|g| g.matches.iter().copied()),
+            LayoutError::ConstructorMatch,
+        )?;
+
+        for group in &groups {
+            let expected = group.direct_target();
+            for &producer in &group.returns {
+                let actual = indexes.direct.get(&producer).copied();
+                if actual != expected {
+                    return Err(LayoutError::ConstructorDirectTarget {
+                        producer,
+                        expected,
+                        actual,
+                    });
+                }
+            }
+        }
+        // The loop covers all producers, including groups requiring indirect dispatch.
+        for (&producer, &label) in &indexes.direct {
+            if !indexes.producers.contains(producer) {
+                return Err(LayoutError::ConstructorDirectTarget {
+                    producer,
+                    expected: None,
+                    actual: Some(label),
+                });
+            }
+        }
+        Ok(indexes)
+    }
 }
 
 impl ConstructorReturns {
     pub(super) fn select(
         program: &SpsLowProgram, policy: &(impl RepresentationPolicy + ?Sized),
-    ) -> Self {
+    ) -> SelectedReturns {
         let arena = &program.arena().inner;
         let mut uses = Uses::default();
         Traversal { arena }.run(program.root().into(), &mut uses);
         let analysis = Analysis { arena, uses };
-        let mut plan = Self::default();
+        let mut selected = SelectedReturns::default();
         for &id in &analysis.uses.candidates {
             let Some(group) = analysis.group(id) else { continue };
-            if !policy
+            if policy
                 .unbox(UnboxingOpportunity { reason: UnboxingReason::ConstructorReturn, fields: 2 })
             {
-                continue;
-            }
-            for result in group.returns {
-                plan.producers.insert(result);
-                // Distinct call sites still need their own continuations even when
-                // their match arms have the same shape.
-                if let [(_, label)] = group.entries.as_slice()
-                    && analysis.unique(*label)
-                {
-                    plan.direct.insert(result, *label);
-                }
-            }
-            for (result, _) in group.entries {
-                plan.entries.insert(result);
-            }
-            for scrut in group.matches {
-                plan.matches.insert(scrut);
+                selected.add(group);
             }
         }
-        plan
+        selected
     }
 }
 
@@ -316,7 +393,7 @@ impl Analysis<'_> {
             return None;
         }
         let before = group.matches.len();
-        group.entries.push((result, label));
+        group.entries.push((result, self.unique(label).then_some(label)));
         group.matches.push(scrut);
         for arm in arms {
             if !matches!(arena.vpats[arm.binder], ValuePattern::Ctor(_)) {

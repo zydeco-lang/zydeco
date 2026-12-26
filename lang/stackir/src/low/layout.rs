@@ -22,12 +22,19 @@ pub enum StackWord {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[error(
-    "inconsistent continuation layout for package {package:?} and environment pattern {pattern:?}"
-)]
-pub struct LayoutError {
-    pub package: StackId,
-    pub pattern: VPatId,
+pub enum LayoutError {
+    #[error(
+        "inconsistent continuation layout for package {package:?} and environment pattern {pattern:?}"
+    )]
+    Capture { package: StackId, pattern: VPatId },
+    #[error("inconsistent constructor return producer {0:?}")]
+    ConstructorProducer(ValueId),
+    #[error("inconsistent constructor return entry {0:?}")]
+    ConstructorEntry(VPatId),
+    #[error("inconsistent constructor return match {0:?}")]
+    ConstructorMatch(ValueId),
+    #[error("constructor return {producer:?} expected target {expected:?}, found {actual:?}")]
+    ConstructorDirectTarget { producer: ValueId, expected: Option<DefId>, actual: Option<DefId> },
 }
 
 /// Both endpoints refer to this same ordered sequence. An empty row omits the unit word,
@@ -140,7 +147,7 @@ impl CaptureLayouts {
                         && site.fields().eq(row.fields.iter().copied())
                 })
             {
-                return Err(LayoutError { package: row.package, pattern: row.pattern });
+                return Err(LayoutError::Capture { package: row.package, pattern: row.pattern });
             }
         }
         Ok(())
@@ -161,7 +168,7 @@ impl<'p> CallLayout<'p> {
         let arena = &program.arena().inner;
         let (unboxing, self_references) = LocalUnboxing::select(program, policy);
         unboxing.captures.check(arena, &self_references)?;
-        let returns = ConstructorReturns::select(program, policy);
+        let returns = ConstructorReturns::select(program, policy).verify()?;
         Ok(Self { arena, unboxing, returns })
     }
 

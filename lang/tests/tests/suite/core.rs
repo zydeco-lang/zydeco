@@ -1,7 +1,6 @@
 use zydeco_tests::{check_source, e2e_sources};
 
 e2e_sources!({
-    callback_constructor_return => "tests/core/callback-constructor-return.zy",
     comatch => "tests/core/comatch.zy",
     r#const => "tests/core/const.zy",
     direct_closure => "tests/core/direct-closure.zy",
@@ -50,6 +49,22 @@ e2e_sources!({
     runtime_package_callback => "tests/core/runtime-package-callback.zy",
     runtime_package_payload => "tests/core/runtime-package-payload.zy",
 });
+
+#[test]
+fn callback_constructor_return() {
+    use zydeco_cli::RepresentationStrategy;
+    use zydeco_tests::utils::{ExecutionTarget, SourceProgram};
+
+    // The two calls to narrow resume different captures. The fixture checks their
+    // payloads, caller state and effect order under both return conventions.
+    let fixture = "tests/core/callback-constructor-return.zy";
+    SourceProgram::setup(fixture).test(ExecutionTarget::Interpreter);
+    for &strategy in RepresentationStrategy::ALL {
+        SourceProgram::setup(fixture)
+            .with_representation(strategy)
+            .test_backends([ExecutionTarget::Exe, ExecutionTarget::WasmSps]);
+    }
+}
 
 mod normalization {
     use std::path::PathBuf;

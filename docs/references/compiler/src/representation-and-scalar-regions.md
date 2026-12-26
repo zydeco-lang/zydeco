@@ -149,7 +149,17 @@ An empty rematch in a failure arm still fails there.
 Any other use of the result, including a capture, rules out the change for every member of the group.
 Unit-only groups keep their immediate representation.
 
-`jump_argument` supplies a tagged constructor index and the ordinary payload word in consumption order.
+The selector asks the policy once per eligible group and retains the accepted groups
+until `CallLayout::new` has checked the four indexes.
+The producer, result pattern and match indexes must contain exactly the selected occurrences,
+including direct exits and empty rematches.
+The direct target for each producer must agree with its group, and an unselected producer cannot have a target.
+A mismatch returns a `LayoutError` before either backend emits code.
+The [regression tests](../../../../lang/stackir/src/low/layout/tests/returns.rs) change one index at a time
+while preserving the original groups.
+
+`jump_argument` supplies the constructor index and payload occurrence.
+Each emitter encodes the index once with `RuntimeWord::index` and transports the ordinary payload word.
 The receiver saves the extra tag locally before `entry` binds the payload in the original result slot.
 The payload remains a normal GC root.
 The match dispatches on the saved tag and binds the payload directly.
@@ -163,7 +173,7 @@ The receiver consumes `2 + len(E)` words, leaving `S`.
 A nullary exit supplies the unit word for `v`.
 Neither the callback arguments nor the outer continuation require a new public ABI.
 
-When a selected group has exactly one literal continuation package,
+When a selected group has exactly one literal continuation package with a uniquely bound label,
 `direct_return` associates every producer with that block label.
 Both emitters can tail-call it directly.
 The proof covers the opened code variable and its sole use as the jump target.

@@ -5,6 +5,8 @@ use crate::{
 };
 use std::cell::RefCell;
 
+mod returns;
+
 /// The caller sentinel must survive both omitting an empty environment and expanding a tuple.
 struct Fixture {
     program: SpsLowProgram,
@@ -125,7 +127,10 @@ impl Fixture {
                     .collect(),
             }]
         );
-        assert_eq!(captures.check(arena, &self_references), Err(LayoutError { package, pattern }));
+        assert_eq!(
+            captures.check(arena, &self_references),
+            Err(LayoutError::Capture { package, pattern })
+        );
         fixture.check(&Local, false);
     }
 }
@@ -256,16 +261,17 @@ fn each_pair_queries_the_policy_once_even_on_refusal() {
 fn rejects_misindexed_or_reordered_fields_before_emission() {
     let fixture = Fixture::new(3, false);
     let arena = &fixture.program.arena().inner;
-    let expected = LayoutError { package: fixture.package, pattern: fixture.entry.environment() };
+    let pattern = fixture.entry.environment();
+    let expected = LayoutError::Capture { package: fixture.package, pattern };
     let (unboxing, self_references) = LocalUnboxing::select(&fixture.program, &Local);
     let mut captures = unboxing.captures;
     captures.check(arena, &self_references).unwrap();
     captures.rows[0].fields.swap(0, 1);
     assert_eq!(captures.check(arena, &self_references), Err(expected.clone()));
     captures.rows[0].fields.swap(0, 1);
-    captures.consumers.remove(&expected.pattern);
+    captures.consumers.remove(&pattern);
     assert_eq!(captures.check(arena, &self_references), Err(expected.clone()));
-    captures.consumers.insert(expected.pattern, 0);
+    captures.consumers.insert(pattern, 0);
     captures.select(arena, fixture.package, &self_references, &Local);
     assert_eq!(captures.check(arena, &self_references), Err(expected));
 }
