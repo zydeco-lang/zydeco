@@ -275,7 +275,12 @@ implementation proceeds in four self-contained milestones:
   from verified regions (M6.6). SPSLow follows
   [scalar requirements through labels](../references/compiler/src/representation-and-scalar-regions.md#scalar-agreement-through-labels),
   and Cranelift checks [raw definitions](../references/compiler/src/native-emission.md#activation-lifetime) before SSA
-  binding and root filtering (M6.7).
+  binding and root filtering (M6.7). SPSLow now separates label and value identities and checks known code uses,
+  environment shapes and
+  [continuation positions](../references/compiler/src/closure-conversion/word-contracts-and-protocols.md#partial-source-protocols)
+  (M6.8). Native tests check
+  [root publication and reloads](../references/compiler/src/native-runtime.md#managed-allocation) during allocation and
+  constructor payload reification. General root-map verification remains open.
 - **M7 — `PinnedTail` unboxed continuation returns.** Allow known `Continuation` blocks and their callers
   to agree on `RawScalar`, `Tuple`, and `SplitCtor` result representations in `SPSLow`.
   Verify `tree_sum_i64(20)` drops from `50.3 MB` (`191` collections) to `0 B` allocation (`0` collections),

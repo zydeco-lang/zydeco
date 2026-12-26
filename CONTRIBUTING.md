@@ -168,6 +168,26 @@ for profile in dev release; do
 done
 ```
 
+### Verify Code References and GC Roots
+
+Check [word entry contracts](docs/references/compiler/src/closure-conversion/word-contracts-and-protocols.md)
+and [native roots](docs/references/compiler/src/native-runtime.md#safepoint-roots-and-control-stack) in both profiles.
+The validation tests exercise conflicting identities, code used as data, structured environments and return slots.
+The native tests inspect root spills and reloads in emitted Cranelift IR and force collections on valid programs.
+
+```sh
+set -e
+for profile in dev release; do
+    cargo test --locked --offline --profile "$profile" -p zydeco-abi -p zydeco-stackir --lib
+    cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --lib -- module::roots
+    cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --test native_exec -- \
+        capture_temporaries_survive_collection_between_fields reified_inline_ctor_payloads
+    cargo test --locked --offline --profile "$profile" -p zydeco-host --lib -- gc::tests
+    cargo test --locked --offline --profile "$profile" -p zydeco-tests --test suite -- \
+        stack_protocols:: representation_policies:: native_gc::
+done
+```
+
 ### Iterate with Resumable Tests
 
 `cargo test-all` always runs every test.
