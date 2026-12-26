@@ -246,6 +246,118 @@ fn direct_jumps_check_the_known_environment_layout() {
 }
 
 #[test]
+fn product_environment_rejects_an_integer_at_each_entry_site() {
+    for kind in [EntryKind::Closure, EntryKind::Continuation] {
+        for packaged in [false, true] {
+            for integer in [false, true] {
+                let mut f = Fixture::default();
+                let label = f.def();
+                let field = f.def();
+                let item = f.build(field);
+                let environment = f.build(VCons::new(vec![item]));
+                let entry = match kind {
+                    | EntryKind::Closure => EntryParameters::Closure { environment },
+                    | EntryKind::Continuation => {
+                        EntryParameters::Continuation { environment, result: f.build(Hole) }
+                    }
+                };
+                let body = f.terminal();
+                let code = f.build(Block { label, entry, body });
+                let environment = if integer {
+                    f.build(Literal::Integer(IntegerLiteral::Int(7)))
+                } else {
+                    f.environment(1)
+                };
+                let (root, site) = match (kind, packaged) {
+                    | (EntryKind::Closure, false) => {
+                        let jump = f.jump(code, EntryArgument::Closure { environment });
+                        (jump, EntrySite::Jump(jump))
+                    }
+                    | (EntryKind::Closure, true) => {
+                        let bindee = f.build(ClosurePackage { environment, code });
+                        let binder = f.build(Hole);
+                        let tail = f.terminal();
+                        (f.build(LetValue { binder, bindee, tail }), EntrySite::Closure(bindee))
+                    }
+                    | (EntryKind::Continuation, _) => {
+                        let ambient = f.build(StackVar);
+                        let residual = f.build(Cons(environment, ambient));
+                        if packaged {
+                            let stack = f.build(ContinuationPackage { code, residual });
+                            (f.build(SHole(stack)), EntrySite::Continuation(stack))
+                        } else {
+                            let argument = EntryArgument::Continuation { result: f.build(Triv) };
+                            let jump = f.build(Jump { target: code, argument, stack: residual });
+                            (jump, EntrySite::Jump(jump))
+                        }
+                    }
+                };
+                if integer {
+                    f.rejects(
+                        root,
+                        EntryContractError::NonProductEnvironment { site, expected: 1 },
+                    );
+                } else {
+                    f.check(root).unwrap().validate().unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn recursive_block_accepts_opaque_environment_but_checks_known_aliases() {
+    for integer in [false, true] {
+        let mut f = Fixture::default();
+        let [label, captured, local, input] = std::array::from_fn(|_| f.def());
+        let field = f.build(captured);
+        let environment = f.build(VCons::new(vec![field]));
+        let entry = EntryParameters::Closure { environment };
+        let target = f.build(label);
+        let environment = f.build(local);
+        let jump = f.jump(target, EntryArgument::Closure { environment });
+        let bindee = if integer {
+            f.build(Literal::Integer(IntegerLiteral::Int(7)))
+        } else {
+            let field = f.build(captured);
+            f.build(VCons::new(vec![field]))
+        };
+        let binder = f.build(local);
+        let body = f.build(LetValue { binder, bindee, tail: jump });
+        let block = f.build(Block { label, entry, body });
+        let environment = f.build(input);
+        let tail = f.jump(block, EntryArgument::Closure { environment });
+        let binder = Cons(f.build(input), StackVar);
+        let bindee = f.build(StackVar);
+        let root = f.build(LetArg { binder, bindee, tail });
+        if integer {
+            f.rejects(
+                root,
+                EntryContractError::NonProductEnvironment {
+                    site: EntrySite::Jump(jump),
+                    expected: 1,
+                },
+            );
+        } else {
+            f.check(root).unwrap().validate().unwrap();
+        }
+    }
+}
+
+#[test]
+fn scalar_environment_is_valid_for_a_single_capture() {
+    let mut f = Fixture::default();
+    let label = f.def();
+    let capture = f.def();
+    let entry = EntryParameters::Closure { environment: f.build(capture) };
+    let body = f.terminal();
+    let target = f.build(Block { label, entry, body });
+    let environment = f.build(Literal::Integer(IntegerLiteral::Int(7)));
+    let root = f.jump(target, EntryArgument::Closure { environment });
+    f.check(root).unwrap().validate().unwrap();
+}
+
+#[test]
 fn indirect_closure_calls_keep_code_and_environment_paired_through_aliases() {
     for crossed in [false, true] {
         let mut f = Fixture::default();

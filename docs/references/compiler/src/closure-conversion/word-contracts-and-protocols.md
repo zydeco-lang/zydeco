@@ -27,8 +27,11 @@ Their lowering preserves the existing physical word convention.
 The [entry verifier](../../../../../lang/stackir/src/low/contracts.rs) checks a code value's origin
 and entry kind at each record construction and jump.
 A block and its recursive self label carry the declared kind.
-Known unit/product environments must agree with a direct block's outer environment arity;
-unknown shapes remain subject to upstream source typing.
+A direct block can bind an environment as a whole word or destructure it.
+A single capture can hold any word, including a scalar.
+For unit and product patterns, the verifier compares known arities and rejects known non-product values such
+as integer literals or bare code.
+Opaque environments remain subject to upstream source typing.
 This is a partial shape check, not reconstruction of the erased source types or their field classifiers.
 
 Opening a closure establishes a local association between its code and its whole environment.

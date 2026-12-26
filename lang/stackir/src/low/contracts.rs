@@ -33,6 +33,8 @@ pub enum EntryContractError {
         "{site:?} supplies a known environment with {found} fields to a {expected}-field entry"
     )]
     EnvironmentLayout { site: EntrySite, expected: usize, found: usize },
+    #[error("{site:?} supplies a non-product environment to a {expected}-field entry")]
+    NonProductEnvironment { site: EntrySite, expected: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +58,7 @@ enum ValueEvidence {
     Unknown,
     Code(CodeEvidence),
     Environment(CompuId),
+    NonProduct,
     Unit,
     Product {
         arity: usize,
@@ -115,22 +118,39 @@ impl<'a> EntryValidator<'a> {
                 }
             }
             | CodeEvidence::Block(entry) => {
-                let expected = match &self.arena.vpats[&entry.environment()] {
-                    | ValuePattern::Triv(_) => Some(0),
-                    | ValuePattern::VCons(product) => Some(product.arity()),
-                    | _ => None,
-                };
-                let found = match value {
-                    | ValueEvidence::Unit => Some(0),
-                    | ValueEvidence::Product { arity, .. } => Some(*arity),
-                    | _ => None,
-                };
-                if let (Some(expected), Some(found)) = (expected, found)
-                    && expected != found
-                {
-                    return Err(EntryContractError::EnvironmentLayout { site, expected, found });
-                }
+                self.environment_pattern(entry.environment(), value, site)?;
             }
+        }
+        Ok(())
+    }
+
+    fn environment_pattern(
+        &self, pattern: VPatId, value: &ValueEvidence, site: EntrySite,
+    ) -> Result<(), EntryContractError> {
+        let expected = match &self.arena.vpats[pattern] {
+            | ValuePattern::Triv(_) => 0,
+            | ValuePattern::VCons(product) => product.arity(),
+            | ValuePattern::Alias(Alias(patterns)) => {
+                return zydeco_foundation::stack::maybe_grow(|| {
+                    for &pattern in patterns {
+                        self.environment_pattern(pattern, value, site)?;
+                    }
+                    Ok(())
+                });
+            }
+            // A single capture binds the word directly, with no product projection.
+            | _ => return Ok(()),
+        };
+        let found = match value {
+            | ValueEvidence::Unknown | ValueEvidence::Environment(_) => return Ok(()),
+            | ValueEvidence::Unit => 0,
+            | ValueEvidence::Product { arity, .. } => *arity,
+            | ValueEvidence::NonProduct | ValueEvidence::Code(_) => {
+                return Err(EntryContractError::NonProductEnvironment { site, expected });
+            }
+        };
+        if expected != found {
+            return Err(EntryContractError::EnvironmentLayout { site, expected, found });
         }
         Ok(())
     }
@@ -209,7 +229,7 @@ impl<'a> EntryValidator<'a> {
                     let site = EntrySite::Closure(id);
                     let code = self.code(*code, evidence, EntryKind::Closure, site)?;
                     self.environment(code, &env, site)?;
-                    ValueEvidence::Unknown
+                    ValueEvidence::NonProduct
                 }
                 | Value::VCons(product) => ValueEvidence::Product {
                     arity: product.arity(),
@@ -221,21 +241,22 @@ impl<'a> EntryValidator<'a> {
                 },
                 | Value::Ctor(Ctor(_, value)) => {
                     self.value(*value, context)?;
-                    ValueEvidence::Unknown
+                    ValueEvidence::NonProduct
                 }
                 | Value::Primitive(Primitive { operands, .. }) => {
                     for value in operands {
                         self.value(*value, context)?;
                     }
-                    ValueEvidence::Unknown
+                    ValueEvidence::NonProduct
                 }
                 | Value::AddrOffset(AddrOffset { base, displacement }) => {
                     self.value(*base, context)?;
                     self.value(*displacement, context)?;
-                    ValueEvidence::Unknown
+                    ValueEvidence::NonProduct
                 }
                 | Value::Triv(_) => ValueEvidence::Unit,
-                | Value::Hole(_) | Value::Literal(_) => ValueEvidence::Unknown,
+                | Value::Literal(_) => ValueEvidence::NonProduct,
+                | Value::Hole(_) => ValueEvidence::Unknown,
             };
             if let ValueEvidence::Code(code) = evidence {
                 self.code_values.insert_new(id, code.kind());
@@ -278,7 +299,7 @@ impl<'a> EntryValidator<'a> {
                 match &self.arena.compus[&id] {
                     | Computation::Memory(MemoryStep::Load { address, result, next, .. }) => {
                         self.value(*address, &context)?;
-                        self.bind(*result, ValueEvidence::Unknown, &mut context);
+                        self.bind(*result, ValueEvidence::NonProduct, &mut context);
                         id = *next;
                     }
                     | Computation::Memory(MemoryStep::Store { address, value, next, .. }) => {
