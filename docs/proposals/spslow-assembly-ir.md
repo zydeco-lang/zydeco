@@ -265,7 +265,9 @@ implementation proceeds in four self-contained milestones:
   [saved continuation environments](../references/compiler/src/representation-and-scalar-regions.md#shared-call-layout)
   (M6.1) and
   [constructor return indexes](../references/compiler/src/representation-and-scalar-regions.md#constructor-results-from-callbacks)
-  (M6.2). Constructor payloads still travel as ordinary words.
+  (M6.2). Constructor payloads still travel as ordinary words. Cranelift also verifies
+  [closed-label arguments](../references/compiler/src/representation-and-scalar-regions.md#closed-label-arguments)
+  against every incoming jump before declaring functions (M6.3). WebAssembly keeps the explicit stack.
 - **M7 — `PinnedTail` unboxed continuation returns.** Allow known `Continuation` blocks and their callers
   to agree on `RawScalar`, `Tuple`, and `SplitCtor` result representations in `SPSLow`.
   Verify `tree_sum_i64(20)` drops from `50.3 MB` (`191` collections) to `0 B` allocation (`0` collections),

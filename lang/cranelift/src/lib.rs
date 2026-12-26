@@ -21,6 +21,7 @@ use zydeco_stackir::{
 use zydeco_syntax::{ForeignImport, ForeignLibraryName, ForeignSymbolName, UnitImport};
 
 pub use module::emit_guard_object;
+pub use plan::{ClosedLabelError, ClosedParamAbi};
 
 /// Target CPU architecture supported by `zydeco-cranelift`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -150,6 +151,8 @@ pub enum EmitError {
     InvalidUnboxingPattern(zydeco_stackir::low::syntax::VPatId),
     #[error(transparent)]
     Layout(#[from] LayoutError),
+    #[error(transparent)]
+    ClosedLabel(#[from] ClosedLabelError),
     #[error(transparent)]
     Word(#[from] WordError),
     #[error("Cranelift target setup failed: {0}")]

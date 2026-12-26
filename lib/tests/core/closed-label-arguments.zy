@@ -1,0 +1,16 @@
+param (/process; /stdio; builtin) : @(import("../../std/builtin.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let (/int) = numeric in
+begin
+  def fix score (factor : Int) ((left, right) : Int * Int) : Ret Int =
+    ! int/eq (Ret Int) factor 0 { ret left } {
+      do next <- ! int/sub factor 1;
+      do previous <- ! score next (left, right);
+      ! int/sub previous right
+    }
+  in
+  do sentinel <- ! score 4 (59, 5);
+  do result <- (! int/eq (Int * Int -> Ret Int) sentinel 39 { ! score 3 } { ! score 2 }) (51, 7);
+  do rendered <- ! int/to_string sentinel;
+  ! stdio/write_line rendered { ! process/exit result }
+end

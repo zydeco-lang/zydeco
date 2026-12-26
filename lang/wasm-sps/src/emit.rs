@@ -2135,6 +2135,141 @@ mod tests {
         assert_eq!(bodies, 3);
     }
 
+    impl Fixture {
+        fn int(&mut self, value: i64) -> ValueId {
+            Literal::Integer(sps::IntegerLiteral::Int(value)).build(&mut self.arena, None)
+        }
+
+        fn jump(&mut self, label: DefId, args: &[ValueId]) -> CompuId {
+            let mut stack = sps::StackVar.build(&mut self.arena, None);
+            for &arg in args.iter().rev() {
+                stack = sps::Cons(arg, stack).build(&mut self.arena, None);
+            }
+            sps::JumpLabel { label, stack }.build(&mut self.arena, None)
+        }
+
+        fn pop_args(&mut self, patterns: &[VPatId], mut tail: CompuId) -> CompuId {
+            for &pattern in patterns.iter().rev() {
+                let binder = sps::Cons(pattern, sps::StackVar);
+                let bindee = sps::StackVar.build(&mut self.arena, None);
+                tail = sps::LetArg { binder, bindee, tail }.build(&mut self.arena, None);
+            }
+            tail
+        }
+
+        fn check_closed_call(
+            mut self, label: DefId, body: CompuId, tail: CompuId, root_args: usize,
+            other: Option<(DefId, usize)>,
+        ) {
+            let kind = sps::LabelKind::Closed;
+            let root = sps::LetLabel { label, kind, recursive: false, body, tail }
+                .build(&mut self.arena, None);
+            let program =
+                SpsLowProgram::try_new(self.arena, root, SpsFragment::Duplicating).unwrap();
+            for &strategy in RepresentationStrategy::ALL {
+                let module = Emitter::new(&program).with_representation(strategy).run().unwrap();
+                let types = Validator::new().validate_all(module.as_bytes()).unwrap();
+                let plan = ModulePlan::new(&program, strategy).unwrap();
+                let case = plan.label(label).unwrap();
+                let target = plan.case_function(case);
+                let signature = types[types.as_ref().core_function_at(target.0)].unwrap_func();
+                assert_eq!(signature.params(), [wasmparser::ValType::I64]);
+                assert!(signature.results().is_empty());
+                let check_jump = |caller, count| {
+                    assert_eq!(
+                        Self::calls(&module, caller, HostSections::PUSH_FUNCTION),
+                        count,
+                        "{strategy} case {caller}"
+                    );
+                    let targets = Self::case_ops(&module, caller).filter_map(|op| match op {
+                        | Operator::ReturnCall { function_index } => Some(function_index),
+                        | _ => None,
+                    });
+                    assert!(targets.eq([target.0]), "{strategy} case {caller}");
+                };
+                check_jump(0, root_args);
+                if let Some((q, count)) = other {
+                    check_jump(plan.label(q).unwrap() as usize, count);
+                } else {
+                    // The isolated case ends in a hole, so only its argument bindings pop.
+                    assert_eq!(
+                        Self::calls(&module, case as usize, HostSections::POP_FUNCTION),
+                        root_args,
+                        "{strategy}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closed_label_tuple_and_scalar_use_two_stack_words() {
+        use sps::*;
+        let mut fixture = Fixture::new();
+        let [p, a, b, c] = std::array::from_fn(|_| fixture.arena.admin.fresh_def());
+        let fields: [VPatId; 2] = [a, b].map(|def| def.build(&mut fixture.arena, None));
+        let tuple = VCons::new(fields.into()).build(&mut fixture.arena, None);
+        let scalar = c.build(&mut fixture.arena, None);
+        let end = fixture.hole();
+        let body = fixture.pop_args(&[tuple, scalar], end);
+        let values = vec![fixture.int(20), fixture.int(22)];
+        let tuple = VCons::new(values).build(&mut fixture.arena, None);
+        let scalar = fixture.int(7);
+        let tail = fixture.jump(p, &[tuple, scalar]);
+        fixture.check_closed_call(p, body, tail, 2, None);
+    }
+
+    #[test]
+    fn closed_label_jumps_in_uncalled_cases_use_the_explicit_stack() {
+        use sps::*;
+        enum Caller {
+            Short,
+            Matching,
+            BoxedTuple,
+        }
+        for caller in [Caller::Short, Caller::Matching, Caller::BoxedTuple] {
+            let mut fixture = Fixture::new();
+            let [p, q, a, b] = std::array::from_fn(|_| fixture.arena.admin.fresh_def());
+            let fields: Vec<VPatId> = [a, b].map(|def| def.build(&mut fixture.arena, None)).into();
+            let values = vec![fixture.int(20), fixture.int(22)];
+            let (patterns, args) = if matches!(caller, Caller::BoxedTuple) {
+                (
+                    vec![VCons::new(fields).build(&mut fixture.arena, None)],
+                    vec![VCons::new(values).build(&mut fixture.arena, None)],
+                )
+            } else {
+                (fields, values)
+            };
+            let stack = Cons(fixture.int(0), StackVar.build(&mut fixture.arena, None))
+                .build(&mut fixture.arena, None);
+            let function = ExternalFunction::Host(BuiltinValueRole::Exit.into());
+            let exit = ExternCall { function, stack }.build(&mut fixture.arena, None);
+            let body = fixture.pop_args(&patterns, exit);
+            let full = fixture.jump(p, &args);
+            let (other, count) = match caller {
+                | Caller::Short => {
+                    let args = [fixture.int(19)];
+                    (fixture.jump(p, &args), 1)
+                }
+                | Caller::Matching => {
+                    let args = [fixture.int(19), fixture.int(23)];
+                    (fixture.jump(p, &args), 2)
+                }
+                | Caller::BoxedTuple => {
+                    let v = fixture.arena.admin.fresh_def();
+                    let arg = v.build(&mut fixture.arena, None);
+                    let pattern = v.build(&mut fixture.arena, None);
+                    let jump = fixture.jump(p, &[arg]);
+                    (fixture.pop_args(&[pattern], jump), 1)
+                }
+            };
+            let kind = LabelKind::Closed;
+            let tail = LetLabel { label: q, kind, recursive: false, body: other, tail: full }
+                .build(&mut fixture.arena, None);
+            fixture.check_closed_call(p, body, tail, args.len(), Some((q, count)));
+        }
+    }
+
     #[test]
     fn local_labels_stay_in_their_function_and_closed_labels_become_cases() {
         // label p • -> _ ! • in compare 1 < 2 | true -> jump p ! • | false -> jump p ! • end,

@@ -470,6 +470,9 @@ fn closed_label_forced_gc_mid_recursion_relocates_stack_and_word_params() {
     let pat_n = typed_var_pat(&mut arena, n, PrimitiveType::Integer(IntegerType::Int));
     let pat_wp = wp.build(&mut arena, None);
     let pat_acc = typed_var_pat(&mut arena, raw_acc, PrimitiveType::Integer(IntegerType::Int64));
+    let [left, right] = std::array::from_fn(|_| arena.admin.fresh_def());
+    let fields = [left, right].map(|d| d.build(&mut arena, None));
+    let flat_pat = VCons::new(fields.into()).build(&mut arena, None);
 
     // Base case: unpack word_pair, verify both Int64 fields and raw_acc, then unwind stack.
     let ok_ret = Literal::Integer(IntegerLiteral::Int(0)).build(&mut arena, None);
@@ -486,6 +489,10 @@ fn closed_label_forced_gc_mid_recursion_relocates_stack_and_word_params() {
     let check_acc = guard_branch(&mut arena, check_acc);
     let wp_scrut = wp.build(&mut arena, None);
     let base = check_int64_pair(&mut arena, wp_scrut, 111, 222, 31, check_acc);
+    let right_pair = right.build(&mut arena, None);
+    let base = check_int64_pair(&mut arena, right_pair, 77, 88, 36, base);
+    let left_pair = left.build(&mut arena, None);
+    let base = check_int64_pair(&mut arena, left_pair, 55, 66, 38, base);
 
     // Recursive step: push a ContinuationPackage holding a live heap tuple on sps_storage,
     // and pass a freshly allocated heap tuple as `wp` (kept as Word because caller passes a Var).
@@ -523,9 +530,10 @@ fn closed_label_forced_gc_mid_recursion_relocates_stack_and_word_params() {
         Literal::Integer(IntegerLiteral::Int64(222)).build(&mut arena, None),
     ])
     .build(&mut arena, None);
-    let rec =
-        JumpLabel { label, stack: push_args(&mut arena, &[next_n, fresh_wp, next_acc], cont_pkg) }
-            .build(&mut arena, None);
+    let fields = [left, right].map(|d| d.build(&mut arena, None));
+    let flat_next = VCons::new(fields.into()).build(&mut arena, None);
+    let stack = push_args(&mut arena, &[next_n, flat_next, fresh_wp, next_acc], cont_pkg);
+    let rec = JumpLabel { label, stack }.build(&mut arena, None);
 
     let body = CompareBranch {
         operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
@@ -538,7 +546,18 @@ fn closed_label_forced_gc_mid_recursion_relocates_stack_and_word_params() {
     }
     .build(&mut arena, None);
     let body = guard_branch(&mut arena, body);
-    let body = build_let_args(&mut arena, &[pat_n, pat_wp, pat_acc], body);
+    let body = build_let_args(&mut arena, &[pat_n, flat_pat, pat_wp, pat_acc], body);
+
+    // Both fields must retain the same heap objects across all collections.
+    let pairs: Vec<ValueId> = [[55, 66], [77, 88]]
+        .into_iter()
+        .map(|pair| {
+            let fields =
+                pair.map(|n| Literal::Integer(IntegerLiteral::Int64(n)).build(&mut arena, None));
+            VCons::new(fields.into()).build(&mut arena, None)
+        })
+        .collect();
+    let flat_init = VCons::new(pairs).build(&mut arena, None);
 
     // Caller passes `wp` as a `Var` so `wp` uses `ClosedParamAbi::Word` (not flattened).
     let init_wp_def = arena.admin.fresh_def();
@@ -565,7 +584,7 @@ fn closed_label_forced_gc_mid_recursion_relocates_stack_and_word_params() {
     let init_acc = Literal::Integer(IntegerLiteral::Int64(0)).build(&mut arena, None);
     let entry_jump = JumpLabel {
         label,
-        stack: push_args(&mut arena, &[init_n, init_wp_ref, init_acc], root_cont),
+        stack: push_args(&mut arena, &[init_n, flat_init, init_wp_ref, init_acc], root_cont),
     }
     .build(&mut arena, None);
     let tail = LetValue {

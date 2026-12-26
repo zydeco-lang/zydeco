@@ -277,6 +277,19 @@ fn rejects_misindexed_or_reordered_fields_before_emission() {
 }
 
 #[test]
+fn peeling_leaves_the_expanded_capture_and_its_sentinel_intact() {
+    let fixture = Fixture::new(3, false);
+    let local = CallLayout::new(&fixture.program, &Local).unwrap();
+    let boxed = CallLayout::new(&fixture.program, &RepresentationStrategy::Boxed).unwrap();
+    let Stack::Arg(Cons(_, suffix)) = fixture.program.arena().inner.stacks[fixture.residual] else {
+        unreachable!()
+    };
+    assert_eq!(boxed.peel_args(fixture.residual, 1), (vec![fixture.outer], suffix));
+    assert_eq!(local.peel_args(fixture.residual, 1), (vec![], fixture.residual));
+    assert_eq!(local.stack(suffix).collect::<Vec<_>>(), [StackWord::Value(fixture.sentinel)]);
+}
+
+#[test]
 fn peeling_stops_at_its_limit_at_a_tag_and_at_the_ambient_suffix() {
     let mut arena = SpsLowArena::default();
     let ambient = StackVar.build(&mut arena, None);

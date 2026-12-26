@@ -25,6 +25,8 @@ before creating any Cranelift function:
   and separately compiled unit imports (`UnitImport`).
 - Builds the [shared call layout](representation-and-scalar-regions.md#shared-call-layout)
   and [`ScalarPlans`](../../../../lang/stackir/src/low/scalar.rs) for the selected `RepresentationStrategy`.
+- Selects and verifies [closed-label arguments](representation-and-scalar-regions.md#closed-label-arguments)
+  against all incoming jumps, including those in uncalled cases.
 
 [`target::build_isa`](../../../../lang/cranelift/src/target.rs) configures Cranelift
 with PIC relocation (`is_pic = true`), preserved frame pointers (`preserve_frame_pointers = true`),
@@ -35,15 +37,17 @@ and `emit_unit` share this single emission pipeline via `NativeEntry::{Process, 
 
 ## Activation Lifetime
 
-Each `Case` compiles as a standalone Cranelift function using the tail calling convention (`CallConv::Tail`)
-with two pointer-sized parameters: `(vmctx: I64, sps_sp: I64) -> ()`.
+Each `Case` compiles as a standalone Cranelift function using `CallConv::Tail`.
+The ordinary signature is `(vmctx: I64, sps_sp: I64) -> I64`.
+Specialized closed labels append their verified arguments after these two fixed parameters.
 `vmctx` points to [`ClifVmCtxHeader`](../../../../lang/machine/src/clif.rs) (at offset 0
 of the active runtime instance), while `sps_sp` holds the current top-of-stack cursor
 into the growable SPS stack buffer (`sps_storage`).
 
-Every SPS stack frame (`Stack::Arg`, `Stack::Tag`, `ContinuationPackage { code, residual }`) pushes tagged words
-onto `sps_storage` (growing automatically via `zydeco_clif_grow_sps` when headroom runs out)
-and every entry parameter, `LetArg`, or `CoCase` tag pops from `sps_sp`.
+After evaluating direct arguments, the caller pushes the remaining explicit stack words onto `sps_storage`,
+growing it via `zydeco_clif_grow_sps` when headroom runs out.
+The caller passes the updated `sps_sp` with the direct arguments.
+The callee binds direct parameters in order and pops the remaining arguments from `sps_sp`.
 Keeping the Zydeco control and argument stack in `sps_storage` separate from the native CPU stack lets `Jump`
 and closed `JumpLabel` emit `return_call` / `return_call_indirect` with `CallConv::Tail`,
 executing unbounded tail recursion across `x86_64` and `aarch64` with zero native frame growth.
@@ -167,7 +171,7 @@ and residual return root, preserving sharing between exported values.
 Closed structural classifiers are preserved in [`UnitValueType` and `UnitStackType`](../../../../lang/abi/src/unit.rs)
 without producer-local arena identities.
 
-`NativeEntry::Unit` exports the unit initializer using `CallConv::Tail` `(vmctx, sps_sp) -> ()`
+`NativeEntry::Unit` exports the unit initializer using `CallConv::Tail` `(vmctx, sps_sp) -> I64`
 under its content-addressed linker symbol.
 An imported initializer lowers to an ordinary thunk that forwards `(vmctx, sps_sp)` via `return_call` to that symbol,
 sharing the active `ClifRuntimeInstance` heap and `sps_storage` across linked objects without global export tables.

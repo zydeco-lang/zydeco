@@ -1,3 +1,6 @@
+mod verify;
+pub use verify::ClosedLabelError;
+
 use crate::EmitError;
 use crate::raw_scalars::peel_leading_let_args_with_tails;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -19,14 +22,23 @@ use zydeco_syntax::{
 pub(crate) const MAX_CLOSED_LABEL_REGS: usize = 8;
 
 /// ABI classification for one peeled leading `LetArg` parameter of a `LabelKind::Closed` case.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ClosedParamAbi {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosedParamAbi {
     /// Passed directly in a raw Cranelift `I64`, `F32`, or `F64` register.
     RawScalar(ScalarType),
     /// Passed as one tagged machine `Word` (`I64`) register and rooted across GC safepoints.
     Word,
     /// A peeled `VCons` of simple fields flattened into `arity` direct `Word` registers.
     FlattenedTuple { arity: usize },
+}
+
+impl ClosedParamAbi {
+    fn width(self) -> usize {
+        match self {
+            | Self::RawScalar(_) | Self::Word => 1,
+            | Self::FlattenedTuple { arity } => arity,
+        }
+    }
 }
 
 /// Cross-case direct-register calling convention for one reachable `LabelKind::Closed` label.
@@ -57,7 +69,7 @@ pub(crate) struct ModulePlan<'p> {
     pub(crate) arena: &'p SpsLowArena,
     pub(crate) cases: Vec<Case>,
     pub(crate) case_labels: HashMap<DefId, usize>,
-    pub(crate) closed_labels: HashMap<DefId, ClosedLabelAbi>,
+    closed_labels: HashMap<DefId, ClosedLabelAbi>,
     pub(crate) static_strings: Vec<StaticStringLiteral>,
     pub(crate) string_indices: HashMap<ValueId, usize>,
     pub(crate) host_roles: BTreeSet<HostOp>,
@@ -79,11 +91,9 @@ impl<'p> ModulePlan<'p> {
         let (host_roles, foreign_imports, foreign_libraries, unit_imports) = collect_externs(arena);
         let layout = CallLayout::new(program, &strategy)?;
         let scalars = ScalarPlans::new(program, strategy.scalar_boxing());
-        let closed_labels = if strategy == RepresentationStrategy::Boxed {
-            HashMap::new()
-        } else {
-            analyze_closed_labels(arena, &cases, &case_labels, &layout, &scalars)
-        };
+        let facts =
+            ClosedLabelCollector::collect(arena, &cases, &case_labels, &layout, &scalars, strategy);
+        let closed_labels = facts.verify(&cases, facts.select(&cases))?;
 
         Ok(Self {
             arena,
@@ -170,7 +180,76 @@ struct ClosedLabelCollector<'a> {
     def_aliases: Vec<(DefId, DefId)>,
 }
 
-impl ClosedLabelCollector<'_> {
+impl<'a> ClosedLabelCollector<'a> {
+    fn collect(
+        arena: &'a SpsLowArena, cases: &[Case], case_labels: &'a HashMap<DefId, usize>,
+        layout: &'a CallLayout<'a>, scalars: &'a ScalarPlans, strategy: RepresentationStrategy,
+    ) -> Self {
+        let closed_defs: HashSet<DefId> = cases
+            .iter()
+            .filter_map(|case| case.entry.is_none().then_some(case.label).flatten())
+            .collect();
+        let mut facts = Self {
+            arena,
+            case_labels,
+            layout,
+            scalars,
+            closed_defs,
+            reachable_cases: HashSet::new(),
+            worklist: Vec::new(),
+            visited_compus: HashSet::new(),
+            closed_jumps: HashMap::new(),
+            value_ref_labels: HashSet::new(),
+            unboxed_tuple_vars: HashMap::new(),
+            def_scalars: HashMap::new(),
+            def_aliases: Vec::new(),
+        };
+        if strategy == RepresentationStrategy::Boxed || facts.closed_defs.is_empty() {
+            return facts;
+        }
+
+        // Emission compiles even uncalled cases. Their jumps constrain a reachable target's
+        // signature, but must not make a dead target eligible for specialization.
+        for (_, compu) in arena.inner.compus.iter() {
+            if let Computation::Ext(sps::CompuExt::JumpLabel(jump)) = compu
+                && facts.closed_defs.contains(&jump.label)
+            {
+                facts.closed_jumps.entry(jump.label).or_default().push(jump.stack);
+            }
+        }
+        for (_, value) in arena.inner.values.iter() {
+            if let Value::Var(def) = value
+                && facts.closed_defs.contains(def)
+            {
+                facts.value_ref_labels.insert(*def);
+            }
+        }
+        facts.reachable_cases.insert(0);
+        facts.worklist.push(0);
+        while let Some(case_idx) = facts.worklist.pop() {
+            let case = cases[case_idx];
+            if let Some(entry) = case.entry {
+                for (_, pat) in facts.layout.entry(entry) {
+                    facts.record_pattern_protocols(pat);
+                }
+            }
+            facts.visit_compu(case.body);
+        }
+        facts.propagate_aliases();
+        facts
+    }
+
+    fn eligible(&self, case: &Case) -> Option<&[StackId]> {
+        let label = case.label?;
+        if case.entry.is_some()
+            || !self.reachable_cases.contains(&case.index)
+            || self.value_ref_labels.contains(&label)
+        {
+            return None;
+        }
+        self.closed_jumps.get(&label).map(Vec::as_slice)
+    }
+
     fn record_def_state(&mut self, def: DefId, state: ScalarState) {
         self.def_scalars.entry(def).and_modify(|cur| *cur = cur.meet(state)).or_insert(state);
     }
@@ -221,12 +300,7 @@ impl ClosedLabelCollector<'_> {
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             match &self.arena.inner.values[&id] {
-                | Value::Hole(_) | Value::Triv(_) | Value::Literal(_) => {}
-                | Value::Var(def) => {
-                    if self.closed_defs.contains(def) {
-                        self.value_ref_labels.insert(*def);
-                    }
-                }
+                | Value::Hole(_) | Value::Triv(_) | Value::Literal(_) | Value::Var(_) => {}
                 | Value::Ext(ValueExt::Block(block)) => {
                     if let Some(EntryProtocol::Continuation(proto)) =
                         self.arena.inner.entry_protocols.get(id)
@@ -375,7 +449,6 @@ impl ClosedLabelCollector<'_> {
                 | Computation::Ext(sps::CompuExt::JumpLabel(sps::JumpLabel { label, stack })) => {
                     self.visit_stack(*stack);
                     if self.closed_defs.contains(label) {
-                        self.closed_jumps.entry(*label).or_default().push(*stack);
                         self.mark_case_reachable(*label);
                     }
                     return;
@@ -487,9 +560,7 @@ impl ClosedLabelCollector<'_> {
         all_simple.then_some(items.len())
     }
 
-    fn raw_scalar_param(
-        &self, pat: VPatId, incoming: &[Vec<ValueId>], slot: usize,
-    ) -> Option<ScalarType> {
+    fn raw_scalar_param(&self, pat: VPatId) -> Option<ScalarType> {
         let ValuePattern::Var(def) = self.arena.inner.vpats[&pat] else {
             return None;
         };
@@ -499,34 +570,38 @@ impl ClosedLabelCollector<'_> {
             return None;
         }
         let proto = self.arena.inner.pattern_protocols.get(pat)?;
-        let ty = scalar_of_protocol(proto)?;
-        incoming.iter().all(|args| self.arg_matches_scalar(args[slot], ty)).then_some(ty)
+        scalar_of_protocol(proto)
     }
 
-    fn finish(mut self, cases: &[Case]) -> HashMap<DefId, ClosedLabelAbi> {
-        self.reachable_cases.insert(0);
-        self.worklist.push(0);
-        while let Some(case_idx) = self.worklist.pop() {
-            let case = cases[case_idx];
-            if let Some(entry) = case.entry {
-                for (_, pat) in self.layout.entry(entry) {
-                    self.record_pattern_protocols(pat);
+    fn preferred_param(&self, pat: VPatId) -> ClosedParamAbi {
+        if let Some(ty) = self.raw_scalar_param(pat) {
+            ClosedParamAbi::RawScalar(ty)
+        } else if let Some(arity) = self.is_simple_tuple_pattern(pat) {
+            ClosedParamAbi::FlattenedTuple { arity }
+        } else {
+            ClosedParamAbi::Word
+        }
+    }
+
+    fn accepts(&self, abi: ClosedParamAbi, val: ValueId) -> bool {
+        match abi {
+            | ClosedParamAbi::RawScalar(ty) => self.arg_matches_scalar(val, ty),
+            | ClosedParamAbi::FlattenedTuple { arity } => self.arg_matches_tuple(val, arity),
+            | ClosedParamAbi::Word => {
+                let unboxing = self.layout.unboxing();
+                match self.arena.inner.values[val] {
+                    | Value::Var(def) => !unboxing.unboxed_vars.contains_key(def),
+                    | _ => !unboxing.values.contains(val),
                 }
             }
-            self.visit_compu(case.body);
         }
-        self.propagate_aliases();
+    }
 
+    fn select(&self, cases: &[Case]) -> HashMap<DefId, ClosedLabelAbi> {
         let mut out = HashMap::new();
         for case in cases {
             let Some(label) = case.label else { continue };
-            if !self.closed_defs.contains(&label) || self.value_ref_labels.contains(&label) {
-                continue;
-            }
-            let Some(jumps) = self.closed_jumps.get(&label) else { continue };
-            if jumps.is_empty() {
-                continue;
-            }
+            let Some(jumps) = self.eligible(case) else { continue };
             let peeled_pairs = peel_leading_let_args_with_tails(
                 self.arena,
                 self.layout.unboxing(),
@@ -552,19 +627,15 @@ impl ClosedLabelCollector<'_> {
                 if used_regs >= MAX_CLOSED_LABEL_REGS {
                     break;
                 }
-                let abi = if let Some(ty) = self.raw_scalar_param(pat, &incoming, slot) {
-                    used_regs += 1;
-                    ClosedParamAbi::RawScalar(ty)
-                } else if let Some(arity) = self.is_simple_tuple_pattern(pat)
-                    && used_regs + arity <= MAX_CLOSED_LABEL_REGS
-                    && incoming.iter().all(|args| self.arg_matches_tuple(args[slot], arity))
+                let preferred = self.preferred_param(pat);
+                let abi = if used_regs + preferred.width() <= MAX_CLOSED_LABEL_REGS
+                    && incoming.iter().all(|args| self.accepts(preferred, args[slot]))
                 {
-                    used_regs += arity;
-                    ClosedParamAbi::FlattenedTuple { arity }
+                    preferred
                 } else {
-                    used_regs += 1;
                     ClosedParamAbi::Word
                 };
+                used_regs += abi.width();
                 params.push(abi);
                 patterns.push(pat);
             }
@@ -573,35 +644,6 @@ impl ClosedLabelCollector<'_> {
         }
         out
     }
-}
-
-fn analyze_closed_labels<'a>(
-    arena: &'a SpsLowArena, cases: &[Case], case_labels: &'a HashMap<DefId, usize>,
-    layout: &'a CallLayout<'a>, scalars: &'a ScalarPlans,
-) -> HashMap<DefId, ClosedLabelAbi> {
-    let closed_defs: HashSet<DefId> = cases
-        .iter()
-        .filter_map(|case| case.entry.is_none().then_some(case.label).flatten())
-        .collect();
-    if closed_defs.is_empty() {
-        return HashMap::new();
-    }
-    let collector = ClosedLabelCollector {
-        arena,
-        case_labels,
-        layout,
-        scalars,
-        closed_defs,
-        reachable_cases: HashSet::new(),
-        worklist: Vec::new(),
-        visited_compus: HashSet::new(),
-        closed_jumps: HashMap::new(),
-        value_ref_labels: HashSet::new(),
-        unboxed_tuple_vars: HashMap::new(),
-        def_scalars: HashMap::new(),
-        def_aliases: Vec::new(),
-    };
-    collector.finish(cases)
 }
 
 fn collect_cases(arena: &SpsLowArena, root: CompuId) -> (Vec<Case>, HashMap<DefId, usize>) {
@@ -715,6 +757,8 @@ fn collect_externs(
 
 #[cfg(test)]
 mod tests {
+    mod closed_label;
+
     use super::ModulePlan;
     use crate::{liveness::CaseLiveness, raw_scalars::RawScalarPlan};
     use zydeco_stackir::{
@@ -825,11 +869,19 @@ mod tests {
     #[test]
     fn closed_label_abi_promotes_scalars_and_tuples_and_disables_when_boxed() {
         use super::ClosedParamAbi;
+        use crate::ClosedLabelError as Error;
+        use cranelift_codegen::{
+            ir::{
+                AbiParam,
+                types::{F32, F64, I64},
+            },
+            isa::CallConv,
+        };
         use zydeco_stackir::protocol::ValueProtocol;
         use zydeco_syntax::{FloatType, IntegerType, PrimitiveType, scalar::ScalarType};
 
         let mut arena = SpsLowArena::default();
-        let [label, p_i, p_f, p_t1, p_t2, p_w, p_u, k_var] =
+        let [label, p_i, p_f, p_t1, p_t2, p_w, p_u, p_f32, k_var] =
             std::array::from_fn(|_| arena.admin.fresh_def());
         let pat_i = p_i.build(&mut arena, None);
         arena.inner.pattern_protocols.insert_new(
@@ -841,6 +893,11 @@ mod tests {
             .inner
             .pattern_protocols
             .insert_new(pat_f, ValueProtocol::Primitive(PrimitiveType::Float(FloatType::Float64)));
+        let pat_f32 = p_f32.build(&mut arena, None);
+        arena.inner.pattern_protocols.insert_new(
+            pat_f32,
+            ValueProtocol::Primitive(PrimitiveType::Float(FloatType::Float32)),
+        );
         let pat_t1 = p_t1.build(&mut arena, None);
         let pat_t2 = p_t2.build(&mut arena, None);
         let pat_tuple = VCons::new(vec![pat_t1, pat_t2]).build(&mut arena, None);
@@ -851,7 +908,8 @@ mod tests {
             .pattern_protocols
             .insert_new(pat_u, ValueProtocol::Primitive(PrimitiveType::Integer(IntegerType::Int)));
         let body = SHole(StackVar.build(&mut arena, None)).build(&mut arena, None);
-        let body = build_let_args(&mut arena, &[pat_i, pat_f, pat_tuple, pat_w, pat_u], body);
+        let body =
+            build_let_args(&mut arena, &[pat_i, pat_f, pat_tuple, pat_w, pat_u, pat_f32], body);
 
         let v_i = Literal::Integer(IntegerLiteral::Int64(7)).build(&mut arena, None);
         let v_f = Literal::Float(FloatLiteral::Float64(1.5_f64.to_bits())).build(&mut arena, None);
@@ -860,8 +918,10 @@ mod tests {
         let v_tup = VCons::new(vec![t_a, t_b]).build(&mut arena, None);
         let v_w = Literal::Integer(IntegerLiteral::Int64(9)).build(&mut arena, None);
         let v_u = Literal::Integer(IntegerLiteral::Int64(10)).build(&mut arena, None);
+        let v_f32 =
+            Literal::Float(FloatLiteral::Float32(2.5_f32.to_bits())).build(&mut arena, None);
         let ambient = StackVar.build(&mut arena, None);
-        let stack = push_args(&mut arena, &[v_i, v_f, v_tup, v_w, v_u], ambient);
+        let stack = push_args(&mut arena, &[v_i, v_f, v_tup, v_w, v_u, v_f32], ambient);
         let jump = JumpLabel { label, stack }.build(&mut arena, None);
 
         let k_block = Block {
@@ -899,8 +959,31 @@ mod tests {
                     ClosedParamAbi::FlattenedTuple { arity: 2 },
                     ClosedParamAbi::Word,
                     ClosedParamAbi::Word,
+                    ClosedParamAbi::RawScalar(ScalarType::Float(FloatType::Float32)),
                 ],
                 "{strategy}"
+            );
+            let sig = crate::module::closed_label_sig(closed);
+            assert_eq!(sig.call_conv, CallConv::Tail);
+            assert_eq!(
+                sig.params.iter().map(|p| p.value_type).collect::<Vec<_>>(),
+                [I64, I64, I64, F64, I64, I64, I64, I64, F32]
+            );
+            assert_eq!(sig.returns, [AbiParam::new(I64)]);
+            let raw = ClosedParamAbi::RawScalar(ScalarType::Integer(IntegerType::Int));
+            // Int and Int64 both lower to I64. Only the original protocol distinguishes them.
+            closed_label::reject(
+                &plan,
+                label,
+                |row| row.params[0] = raw,
+                Error::Representation { label, slot: 0, expected: closed.params[0], actual: raw },
+            );
+            // The fifth binder has an Int protocol but the argument is an Int64.
+            closed_label::reject(
+                &plan,
+                label,
+                |row| row.params[4] = raw,
+                Error::Argument { label, stack, slot: 4, expected: raw, value: v_u },
             );
         }
     }
@@ -931,12 +1014,13 @@ mod tests {
             Literal::Integer(IntegerLiteral::Int(2)).build(&mut arena, None),
         ];
         let s_full = StackVar.build(&mut arena, None);
-        let j_full = JumpLabel { label, stack: push_args(&mut arena, &full_args, s_full) }
-            .build(&mut arena, None);
+        let suffix = Cons(full_args[1], s_full).build(&mut arena, None);
+        let full_stack = Cons(full_args[0], suffix).build(&mut arena, None);
+        let j_full = JumpLabel { label, stack: full_stack }.build(&mut arena, None);
         let short_arg = [Literal::Integer(IntegerLiteral::Int(3)).build(&mut arena, None)];
         let s_short = StackVar.build(&mut arena, None);
-        let j_short = JumpLabel { label, stack: push_args(&mut arena, &short_arg, s_short) }
-            .build(&mut arena, None);
+        let short_stack = push_args(&mut arena, &short_arg, s_short);
+        let j_short = JumpLabel { label, stack: short_stack }.build(&mut arena, None);
         let cmp = CompareBranch {
             operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Eq),
             operands: [
@@ -958,6 +1042,8 @@ mod tests {
             plan.closed_label(label).unwrap().params,
             vec![ClosedParamAbi::RawScalar(ScalarType::Integer(IntegerType::Int))]
         );
+        assert_eq!(plan.layout.peel_args(full_stack, 1), (vec![full_args[0]], suffix));
+        assert_eq!(plan.layout.peel_args(short_stack, 1), (short_arg.to_vec(), s_short));
 
         // Unreachable Closed label (0 jumps) is skipped.
         let mut arena = SpsLowArena::default();
@@ -1018,5 +1104,23 @@ mod tests {
             .sum();
         assert!(total_regs <= MAX_CLOSED_LABEL_REGS);
         assert_eq!(total_regs, 7);
+        let wrong = ClosedParamAbi::FlattenedTuple { arity: 2 };
+        closed_label::reject(
+            &plan,
+            label,
+            |row| row.params[0] = wrong,
+            crate::ClosedLabelError::Representation {
+                label,
+                slot: 0,
+                expected: closed.params[0],
+                actual: wrong,
+            },
+        );
+        closed_label::reject(
+            &plan,
+            label,
+            |row| row.params[2] = closed.params[0],
+            crate::ClosedLabelError::Width { label, width: 9 },
+        );
     }
 }

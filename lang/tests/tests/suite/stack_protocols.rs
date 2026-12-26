@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use zydeco_cli::{CommandCompiler, SpsPass, SpsPlan};
+use zydeco_cli::{CommandCompiler, RepresentationStrategy, SpsPass, SpsPlan};
 use zydeco_stackir::{
     SpsFragment, SpsLowProgram, SpsLowValidationError,
     low::{protocols::ProtocolError, syntax::*},
@@ -730,6 +730,56 @@ fn dynamic_argument_stacks_and_returned_workers_execute_on_every_backend() {
             SourceProgram::setup("tests/core/stack-protocols.zy")
                 .with_args([argument])
                 .test(backend);
+        }
+    }
+}
+
+#[test]
+fn closed_label_calls_preserve_arguments_and_live_suffix() {
+    let program = Fixture::source("closed-label-arguments.zy");
+    let arena = &program.arena().inner;
+    let Computation::Ext(CompuExt::LetLabel(LetLabel {
+        label, kind: LabelKind::Closed, tail, ..
+    })) = arena.compus[&program.root()]
+    else {
+        panic!("score must lower to a closed label")
+    };
+    let after_factor = |id| {
+        let Computation::Ext(CompuExt::JumpLabel(jump)) = &arena.compus[&id] else {
+            panic!("expected a direct call to score")
+        };
+        assert_eq!(jump.label, label);
+        let Stack::Arg(Cons(factor, rest)) = arena.stacks[&jump.stack] else { unreachable!() };
+        assert!(matches!(arena.values[&factor], Value::Literal(Literal::Integer(_))));
+        rest
+    };
+    let after_tuple = |stack| {
+        let Stack::Arg(Cons(pair, rest)) = arena.stacks[&stack] else { unreachable!() };
+        assert!(matches!(&arena.values[&pair], Value::VCons(tuple) if tuple.arity() == 2));
+        let Stack::Ext(StackExt::ContinuationPackage(package)) = &arena.stacks[&rest] else {
+            panic!("the pair must sit above a continuation")
+        };
+        package
+    };
+    let first = after_tuple(after_factor(tail));
+    let Value::Ext(ValueExt::Block(block)) = &arena.values[&first.code] else { unreachable!() };
+
+    // Both branches supply only the factor. Their shared stack already holds the pair.
+    let Computation::LetStack(LetStack { bindee, tail, .. }) = arena.compus[&block.body] else {
+        panic!("the second call must share its tuple and continuation across the choice")
+    };
+    after_tuple(bindee);
+    let Computation::Compare(branch) = &arena.compus[&tail] else { unreachable!() };
+    for arm in [branch.when_true, branch.when_false] {
+        assert!(matches!(arena.stacks[&after_factor(arm)], Stack::Var(_)));
+    }
+
+    // score computes left - factor * right. The second continuation prints the first result.
+    for &strategy in RepresentationStrategy::ALL {
+        for backend in [ExecutionTarget::Exe, ExecutionTarget::WasmSps] {
+            SourceProgram::setup("tests/core/closed-label-arguments.zy")
+                .with_representation(strategy)
+                .test_io(backend, "39\n", 30);
         }
     }
 }

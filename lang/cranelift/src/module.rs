@@ -259,7 +259,7 @@ fn declare_symbols(
     })
 }
 
-fn closed_label_sig(closed: &ClosedLabelAbi) -> Signature {
+pub(crate) fn closed_label_sig(closed: &ClosedLabelAbi) -> Signature {
     let mut sig = Signature::new(CallConv::Tail);
     sig.params.push(AbiParam::new(types::I64));
     sig.params.push(AbiParam::new(types::I64));

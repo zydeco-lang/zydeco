@@ -127,6 +127,35 @@ The [focused tests](../../../../CONTRIBUTING.md#verify-continuation-layouts) als
 The [space measurements](../../../evaluations/2026-12-18-sps-compiler-audit/README.md#wasm-stack-and-heap)
 separate eliminated tuple allocations from peak live stack depth.
 
+### Closed-Label Arguments
+
+A closed label has one signature for all incoming jumps.
+For example, if one caller supplies two arguments and another supplies the second
+through the ambient stack, only the first can become a direct parameter.
+The [native planner](../../../../lang/cranelift/src/plan.rs) considers reachable closed labels
+that have direct callers and no value references.
+Every `JumpLabel` in the arena constrains that choice.
+Even a case with no callers of its own has a function body that Cranelift must compile.
+
+Under `Direct`, `Local` and `Shared`, each promoted argument replaces one leading `LetArg` on the ambient stack.
+A tagged word takes one parameter. A raw scalar takes one parameter of the corresponding Cranelift type
+and requires the same scalar protocol at the binder and evidence for that type at every caller.
+A simple tuple can use one tagged word per field when every caller supplies the same number
+of fields as a literal tuple or a known unboxed variable.
+Incompatible or oversized tuples keep one word.
+At most eight parameters follow the fixed `vmctx` and stack pointer inputs.
+The caller emits the exact suffix returned by `peel_args`.
+Live tagged words, including flattened fields, remain GC roots across allocation.
+
+Before declaring functions,
+the [native verifier](../../../../lang/cranelift/src/plan/verify.rs) checks each selected row
+against the original ordered pattern IDs, the remaining body, the parameter budget
+and the argument prefix of every incoming jump.
+A mismatch yields `EmitError::ClosedLabel` in both profiles.
+Native `Boxed` and [WebAssembly](webassembly.md) keep all arguments on the explicit stack.
+The [regressions](../../../../lang/cranelift/src/plan/tests/closed_label.rs) include short and boxed-tuple calls
+in uncalled cases, recursive shortfalls and deliberately corrupted plans.
+
 ### Constructor Results from Callbacks
 
 A branch operation can pass control to a thunk that returns a constructor to a waiting match.
