@@ -43,8 +43,8 @@ pub enum EntryRole {
     Result,
 }
 
-/// Parameters consumed before the block body sees its residual stack.
-/// Each component uses the target's ordinary value-word representation.
+/// Logical parameters consumed before the block body sees its residual stack.
+/// [`super::layout::EntryAbi`] describes their physical slots for a chosen policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryParameters {
     Closure { environment: VPatId },
@@ -65,7 +65,7 @@ impl EntryParameters {
         }
     }
 
-    /// Stack-consumption order, including the environment restored by a continuation package.
+    /// Logical order, including the environment restored by a continuation package.
     pub fn words(self) -> impl DoubleEndedIterator<Item = (EntryRole, VPatId)> {
         let result = match self {
             | Self::Closure { .. } => None,
@@ -75,7 +75,7 @@ impl EntryParameters {
     }
 }
 
-/// The word supplied at a transfer. A continuation's environment is already
+/// The logical argument supplied at a transfer. A continuation's environment is already
 /// part of the residual stack restored by `OpenContinuation`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryArgument {

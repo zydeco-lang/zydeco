@@ -113,8 +113,7 @@ fn callback_payload_and_partial_match_failure_keep_the_callers_stack() {
         let arena = &program.arena().inner;
         let selected = arena.values.iter().any(|(_, value)| {
             let Value::Ext(ValueExt::Block(block)) = value else { return false };
-            let EntryParameters::Continuation { result, .. } = block.entry else { return false };
-            layout.constructor_entry(result)
+            layout.entry_abi(block.entry).is_split()
         });
         assert_eq!(selected, split, "{strategy:?}");
         let compiler = compiler.clone().with_representation(strategy);

@@ -118,6 +118,29 @@ for profile in dev release; do
 done
 ```
 
+### Verify Physical Block Entries
+
+Run the [block entry checks](docs/references/compiler/src/representation-and-scalar-regions.md#physical-block-entries)
+for both profiles.
+They cover mixed receivers, forced native collection, Wasm local writes and callback failure.
+
+```sh
+set -e
+for profile in dev release; do
+    cargo test --locked --offline --profile "$profile" -p zydeco-stackir --lib -- \
+        low::contracts::tests low::layout::tests
+    cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --lib -- closed_label
+    cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --test interprocedural_exec
+    cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --test native_exec -- \
+        inline_ctor_payload_aliases_and_flattened_continuations_survive_gc callback_constructor_return
+    cargo test --locked --offline --profile "$profile" -p zydeco-wasm-sps --lib -- \
+        capture_locals callback_constructor_return only_a_nonrecursive_wrapper closed_label
+    cargo test --locked --offline --profile "$profile" -p zydeco-tests --test suite -- \
+        callback_constructor_return shared_callback_returns callback_payload_and_partial_match_failure \
+        closed_label_calls_preserve_arguments_and_live_suffix dynamic_argument_stacks_and_returned_workers
+done
+```
+
 ### Iterate with Resumable Tests
 
 `cargo test-all` always runs every test.

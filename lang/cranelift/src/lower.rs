@@ -25,7 +25,7 @@ use zydeco_machine::clif::{
 use zydeco_machine::closure::ClosureField;
 use zydeco_machine::word::RuntimeWord;
 use zydeco_stackir::low::RepresentationStrategy;
-use zydeco_stackir::low::layout::StackWord;
+use zydeco_stackir::low::layout::{JumpSlot, SlotKind, StackWord};
 use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, SpsLowArena, Stack, StackId, VPatId, Value, ValueExt,
     ValueId, ValuePattern,
@@ -123,14 +123,13 @@ pub(crate) fn emit_case(
 
     let mut body = case.body;
     if let Some(entry) = case.entry {
-        if let sps::EntryParameters::Continuation { result, .. } = entry
-            && plan.layout.constructor_entry(result)
-        {
-            emitter.constructor_tag = Some(emitter.pop_sps_word());
-        }
-        for (_, pat) in plan.layout.entry(entry) {
+        for slot in plan.layout.entry_abi(entry).slots() {
             let word = emitter.pop_sps_word();
-            emitter.bind_pattern(pat, EvalValue::Word(word))?;
+            if let Some((_, pat)) = slot.binding() {
+                emitter.bind_pattern(pat, EvalValue::Word(word))?;
+            } else {
+                emitter.constructor_tag = Some(word);
+            }
         }
     } else if let Some(label) = case.label
         && let Some(closed) = plan.closed_label(label)
@@ -612,13 +611,15 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
 
     fn emit_jump(&mut self, jump: sps::Jump) -> Result<(), EmitError> {
         let temp_base = self.temp_vars.len();
-        let (tag, argument) = self.plan.layout.jump_argument(jump.argument);
-        if let Some(idx) = tag {
-            let tag = self.builder.ins().iconst(types::I64, RuntimeWord::index(idx)? as i64);
-            self.push_temp(tag);
+        for slot in self.plan.layout.jump_abi(jump.argument).slots() {
+            let word = match slot {
+                | JumpSlot::EncodedCtorTag(tag) => {
+                    self.builder.ins().iconst(types::I64, tag.encode()? as i64)
+                }
+                | JumpSlot::Value(value) => self.emit_word(value)?,
+            };
+            self.push_temp(word);
         }
-        let arg_word = self.emit_word(argument)?;
-        self.push_temp(arg_word);
         self.eval_stack_words(jump.stack)?;
         let prefix = temp_base..self.temp_vars.len();
         if let Some(label) = self.plan.layout.direct_return(jump.argument) {
@@ -948,20 +949,9 @@ impl<'a, 'b> CaseEmitter<'a, 'b> {
         let temp_base = self.temp_vars.len();
         let mut rooted = vec![None; reg_params.len()];
         if has_ctor {
-            let mut slot = 0;
-            for abi in &closed.params {
-                match *abi {
-                    | ClosedParamAbi::RawScalar(_) => slot += 1,
-                    | ClosedParamAbi::Word => {
-                        rooted[slot] = Some(self.push_temp(reg_params[slot]));
-                        slot += 1;
-                    }
-                    | ClosedParamAbi::FlattenedTuple { arity } => {
-                        for offset in 0..arity {
-                            rooted[slot + offset] = Some(self.push_temp(reg_params[slot + offset]));
-                        }
-                        slot += arity;
-                    }
+            for (slot, kind) in closed.slots().enumerate() {
+                if kind == SlotKind::GcWord {
+                    rooted[slot] = Some(self.push_temp(reg_params[slot]));
                 }
             }
         }

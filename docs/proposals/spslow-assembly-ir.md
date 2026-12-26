@@ -73,11 +73,11 @@ that genuinely need unbounded stack extent, polymorphic protocols, or tail tramp
 ## Physical representation kinds in SPSLow
 
 Current [`EntryParameters`](../../lang/stackir/src/low/entry.rs) describe administrative roles (`Environment`,
-`Result`) without distinguishing traced references from raw machine bits.
-As a result, `RawScalarPlan` and `ClosedLabelAbi` live inside `zydeco-cranelift`
-while `zydeco-wasm-sps` keeps a narrower layout surface,
-and `EntryValidator` ([`contracts.rs`](../../lang/stackir/src/low/contracts.rs)) cannot verify
-that a raw `Int64` never enters a GC-scanned slot.
+`Result`) without distinguishing traced references from raw machine bits. Both emitters now consume
+[physical block entries](../references/compiler/src/representation-and-scalar-regions.md#physical-block-entries).
+`RawScalarPlan` and `ClosedLabelAbi` still live inside `zydeco-cranelift`.
+The logical [entry validator](../../lang/stackir/src/low/contracts.rs) has no representation policy,
+and verification of all GC-scanned storage remains open.
 
 Inspired by Call-by-Unboxed-Value kinds and STAL register/slot typing,
 `SPSLow` should attach an explicit representation kind to every entry parameter,
@@ -267,7 +267,9 @@ implementation proceeds in four self-contained milestones:
   [constructor return indexes](../references/compiler/src/representation-and-scalar-regions.md#constructor-results-from-callbacks)
   (M6.2). Constructor payloads still travel as ordinary words. Cranelift also verifies
   [closed-label arguments](../references/compiler/src/representation-and-scalar-regions.md#closed-label-arguments)
-  against every incoming jump before declaring functions (M6.3). WebAssembly keeps the explicit stack.
+  against every incoming jump before declaring functions (M6.3). WebAssembly keeps the explicit stack. The shared
+  `EntryAbi` and `JumpAbi` now order block data words, including split constructor tags, and `SlotKind` distinguishes
+  these words from native direct scalars (M6.4).
 - **M7 — `PinnedTail` unboxed continuation returns.** Allow known `Continuation` blocks and their callers
   to agree on `RawScalar`, `Tuple`, and `SplitCtor` result representations in `SPSLow`.
   Verify `tree_sum_i64(20)` drops from `50.3 MB` (`191` collections) to `0 B` allocation (`0` collections),

@@ -73,7 +73,7 @@ impl ClosedLabelCollector<'_> {
                         actual: param,
                     });
                 }
-                width += param.width();
+                width += param.slots().len();
             }
             if width > MAX_CLOSED_LABEL_REGS {
                 return Err(Error::Width { label, width });

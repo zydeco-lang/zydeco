@@ -95,7 +95,7 @@ impl Fixture {
         } else {
             bindings.push((EntryRole::Environment, self.entry.environment()));
         }
-        assert_eq!(plan.entry(self.entry).collect::<Vec<_>>(), bindings);
+        assert_eq!(plan.entry_abi(self.entry).bindings().collect::<Vec<_>>(), bindings);
         assert_eq!(plan.peel_args(self.package, 1), (vec![], self.package));
     }
 
@@ -186,8 +186,8 @@ fn nested_self_jump_keeps_only_its_own_environment_word() {
             .stack(inner.package)
             .eq([inner.code, inner.outer, inner.sentinel].map(StackWord::Value))
     );
-    assert_eq!(layout.entry(entry).count(), 1);
-    assert_eq!(layout.entry(inner.entry).count(), 2);
+    assert_eq!(layout.entry_abi(entry).slots().count(), 1);
+    assert_eq!(layout.entry_abi(inner.entry).slots().count(), 2);
 }
 
 #[test]
@@ -227,8 +227,14 @@ fn reopening_forwards_the_opaque_suffix_and_binds_a_product_result_once() {
     assert!(layout.stack(original).eq([code, fields[0], fields[1]].map(StackWord::Value)));
     assert!(layout.stack(forwarded).eq([StackWord::Value(opened)]));
     assert_eq!(layout.stack(residual).next(), None);
-    assert_eq!(layout.entry(entry).next(), Some((EntryRole::Result, result)));
-    assert_eq!(layout.entry(entry).count(), 3);
+    assert!(
+        layout
+            .jump_abi(EntryArgument::Continuation { result: pair })
+            .slots()
+            .eq([JumpSlot::Value(pair)])
+    );
+    assert_eq!(layout.entry_abi(entry).slots().next(), Some(EntrySlot::Result(result)));
+    assert_eq!(layout.entry_abi(entry).slots().count(), 3);
     let cells = crate::low::unbox::CellCounts::collect(&program, Some(layout.unboxing()));
     assert_eq!((cells.products, cells.eliminated), (1, 1));
 }

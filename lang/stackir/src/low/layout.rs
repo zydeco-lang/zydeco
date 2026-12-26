@@ -8,10 +8,12 @@ use super::{
 };
 use rustc_hash::FxHashMap;
 
+mod entry;
 mod returns;
 #[cfg(test)]
 mod tests;
 
+pub use entry::{ConstructorIndex, EntryAbi, EntrySlot, JumpAbi, JumpSlot, SlotKind};
 use returns::ConstructorReturns;
 
 /// A single word of the explicit stack prefix, in consumption order.
@@ -23,10 +25,16 @@ pub enum StackWord {
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum LayoutError {
+    #[error("entry slot {slot:?} expected {expected:?}, found {actual:?}")]
+    SlotKind { slot: EntrySlot, expected: SlotKind, actual: SlotKind },
     #[error(
         "inconsistent continuation layout for package {package:?} and environment pattern {pattern:?}"
     )]
     Capture { package: StackId, pattern: VPatId },
+    #[error("unexpected capture producer {value:?} for row {row}")]
+    CaptureProducer { value: ValueId, row: usize },
+    #[error("unexpected capture consumer {pattern:?} for row {row}")]
+    CaptureConsumer { pattern: VPatId, row: usize },
     #[error("inconsistent constructor return producer {0:?}")]
     ConstructorProducer(ValueId),
     #[error("inconsistent constructor return entry {0:?}")]
@@ -150,6 +158,21 @@ impl CaptureLayouts {
                 return Err(LayoutError::Capture { package: row.package, pattern: row.pattern });
             }
         }
+        // Every row has its exact keys. Only a larger index can redirect an unrelated word.
+        if self.producers.len() > self.rows.len() {
+            for (&value, &row) in &self.producers {
+                if self.rows.get(row).map(|r| r.value) != Some(value) {
+                    return Err(LayoutError::CaptureProducer { value, row });
+                }
+            }
+        }
+        if self.consumers.len() > self.rows.len() {
+            for (&pattern, &row) in &self.consumers {
+                if self.rows.get(row).map(|r| r.pattern) != Some(pattern) {
+                    return Err(LayoutError::CaptureConsumer { pattern, row });
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -172,26 +195,11 @@ impl<'p> CallLayout<'p> {
         Ok(Self { arena, unboxing, returns })
     }
 
-    /// Optional leading tag and ordinary value word in stack consumption order.
-    pub fn jump_argument(&self, argument: EntryArgument) -> (Option<usize>, ValueId) {
-        if let EntryArgument::Continuation { result } = argument
-            && self.returns.producers.contains(result)
-            && let Value::Ctor(Ctor(ref tag, payload)) = self.arena.values[result]
-        {
-            return (Some(tag.idx), payload);
-        }
-        (None, argument.word().1)
-    }
-
     /// The one literal receiver proven for this constructor occurrence. Opening the
     /// continuation still consumes its code word and restores the residual stack.
     pub fn direct_return(&self, argument: EntryArgument) -> Option<DefId> {
         let EntryArgument::Continuation { result } = argument else { return None };
         self.returns.direct.get(&result).copied()
-    }
-
-    pub fn constructor_entry(&self, pattern: VPatId) -> bool {
-        self.returns.entries.contains(pattern)
     }
 
     pub fn constructor_match(&self, scrut: ValueId) -> bool {
@@ -236,18 +244,6 @@ impl<'p> CallLayout<'p> {
                     }
                 }
             }
-        })
-    }
-
-    /// Bind a result first, then exactly the environment words transported by `stack`.
-    pub fn entry(&self, entry: EntryParameters) -> impl Iterator<Item = (EntryRole, VPatId)> + '_ {
-        let captures = &self.unboxing.captures;
-        entry.words().flat_map(move |(role, pattern)| {
-            let fields = captures.consumers.get(&pattern).map(|&i| &captures.rows[i].fields);
-            let single = fields.is_none().then_some((role, pattern));
-            single
-                .into_iter()
-                .chain(fields.into_iter().flatten().map(move |&(_, field)| (role, field)))
         })
     }
 

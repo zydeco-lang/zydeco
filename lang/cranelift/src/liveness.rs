@@ -25,7 +25,7 @@ impl CaseLiveness {
             visited: HashSet::new(),
         };
         if let Some(entry) = case.entry {
-            for (_, pat) in plan.layout.entry(entry) {
+            for (_, pat) in plan.layout.entry_abi(entry).bindings() {
                 builder.intern_pattern(pat);
             }
         }
@@ -243,7 +243,7 @@ impl LivenessBuilder<'_> {
             }
             | Computation::Ext(sps::CompuExt::Jump(sps::Jump { target, argument, stack })) => {
                 self.collect_value_uses(*target, &mut uses);
-                self.collect_value_uses(argument.word().1, &mut uses);
+                self.collect_value_uses(self.plan.layout.jump_abi(*argument).value(), &mut uses);
                 self.collect_stack_uses(*stack, &mut uses);
             }
             | Computation::Ext(sps::CompuExt::LetLabel(sps::LetLabel {

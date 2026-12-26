@@ -6,7 +6,7 @@ use crate::raw_scalars::peel_leading_let_args_with_tails;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use zydeco_abi::DirectTextOp;
 use zydeco_stackir::SpsLowProgram;
-use zydeco_stackir::low::layout::{CallLayout, StackWord};
+use zydeco_stackir::low::layout::{CallLayout, SlotKind, StackWord};
 use zydeco_stackir::low::representation::{RepresentationPolicy, RepresentationStrategy};
 use zydeco_stackir::low::scalar::ScalarPlans;
 use zydeco_stackir::low::syntax::{
@@ -33,11 +33,13 @@ pub enum ClosedParamAbi {
 }
 
 impl ClosedParamAbi {
-    fn width(self) -> usize {
-        match self {
-            | Self::RawScalar(_) | Self::Word => 1,
-            | Self::FlattenedTuple { arity } => arity,
-        }
+    fn slots(self) -> impl ExactSizeIterator<Item = SlotKind> {
+        let (kind, width) = match self {
+            | Self::RawScalar(ty) => (SlotKind::RawScalar(ty), 1),
+            | Self::Word => (SlotKind::GcWord, 1),
+            | Self::FlattenedTuple { arity } => (SlotKind::GcWord, arity),
+        };
+        std::iter::repeat_n(kind, width)
     }
 }
 
@@ -47,6 +49,13 @@ pub(crate) struct ClosedLabelAbi {
     pub(crate) params: Vec<ClosedParamAbi>,
     pub(crate) patterns: Vec<VPatId>,
     pub(crate) inner_body: CompuId,
+}
+
+impl ClosedLabelAbi {
+    /// Direct parameters in register order, after `vmctx` and `sps_sp`.
+    pub(crate) fn slots(&self) -> impl Iterator<Item = SlotKind> {
+        self.params.iter().copied().flat_map(ClosedParamAbi::slots)
+    }
 }
 
 /// A first-order native procedure compiled as its own `CallConv::Tail` function.
@@ -229,7 +238,7 @@ impl<'a> ClosedLabelCollector<'a> {
         while let Some(case_idx) = facts.worklist.pop() {
             let case = cases[case_idx];
             if let Some(entry) = case.entry {
-                for (_, pat) in facts.layout.entry(entry) {
+                for (_, pat) in facts.layout.entry_abi(entry).bindings() {
                     facts.record_pattern_protocols(pat);
                 }
             }
@@ -436,7 +445,7 @@ impl<'a> ClosedLabelCollector<'a> {
                 }
                 | Computation::Ext(sps::CompuExt::Jump(sps::Jump { target, argument, stack })) => {
                     self.visit_value(*target);
-                    self.visit_value(argument.word().1);
+                    self.visit_value(self.layout.jump_abi(*argument).value());
                     self.visit_stack(*stack);
                     return;
                 }
@@ -628,14 +637,14 @@ impl<'a> ClosedLabelCollector<'a> {
                     break;
                 }
                 let preferred = self.preferred_param(pat);
-                let abi = if used_regs + preferred.width() <= MAX_CLOSED_LABEL_REGS
+                let abi = if used_regs + preferred.slots().len() <= MAX_CLOSED_LABEL_REGS
                     && incoming.iter().all(|args| self.accepts(preferred, args[slot]))
                 {
                     preferred
                 } else {
                     ClosedParamAbi::Word
                 };
-                used_regs += abi.width();
+                used_regs += abi.slots().len();
                 params.push(abi);
                 patterns.push(pat);
             }
@@ -877,6 +886,7 @@ mod tests {
             },
             isa::CallConv,
         };
+        use zydeco_stackir::low::layout::SlotKind::{GcWord, RawScalar};
         use zydeco_stackir::protocol::ValueProtocol;
         use zydeco_syntax::{FloatType, IntegerType, PrimitiveType, scalar::ScalarType};
 
@@ -960,6 +970,19 @@ mod tests {
                     ClosedParamAbi::Word,
                     ClosedParamAbi::Word,
                     ClosedParamAbi::RawScalar(ScalarType::Float(FloatType::Float32)),
+                ],
+                "{strategy}"
+            );
+            assert_eq!(
+                closed.slots().collect::<Vec<_>>(),
+                [
+                    RawScalar(ScalarType::Integer(IntegerType::Int64)),
+                    RawScalar(ScalarType::Float(FloatType::Float64)),
+                    GcWord,
+                    GcWord,
+                    GcWord,
+                    GcWord,
+                    RawScalar(ScalarType::Float(FloatType::Float32)),
                 ],
                 "{strategy}"
             );
@@ -1094,14 +1117,7 @@ mod tests {
                 ClosedParamAbi::Word,
             ]
         );
-        let total_regs: usize = closed
-            .params
-            .iter()
-            .map(|p| match *p {
-                | ClosedParamAbi::FlattenedTuple { arity } => arity,
-                | ClosedParamAbi::RawScalar(_) | ClosedParamAbi::Word => 1,
-            })
-            .sum();
+        let total_regs = closed.slots().count();
         assert!(total_regs <= MAX_CLOSED_LABEL_REGS);
         assert_eq!(total_regs, 7);
         let wrong = ClosedParamAbi::FlattenedTuple { arity: 2 };

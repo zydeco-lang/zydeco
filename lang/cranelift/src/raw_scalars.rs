@@ -109,7 +109,7 @@ impl RawScalarPlan {
         };
         let mut start_body = case.body;
         if let Some(entry) = case.entry {
-            for (_, pat) in plan.layout.entry(entry) {
+            for (_, pat) in plan.layout.entry_abi(entry).bindings() {
                 collector.record_pattern_protocols(pat);
             }
         } else if let Some(label) = case.label
@@ -369,7 +369,8 @@ impl Collector<'_> {
                 }
                 | Computation::Ext(sps::CompuExt::Jump(sps::Jump { target, argument, stack })) => {
                     self.visit_escaping_value(*target, loop_depth);
-                    self.visit_escaping_value(argument.word().1, loop_depth);
+                    let value = self.plan.layout.jump_abi(*argument).value();
+                    self.visit_escaping_value(value, loop_depth);
                     self.visit_escaping_stack(*stack, loop_depth);
                     return;
                 }

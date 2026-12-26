@@ -16,7 +16,7 @@ use zydeco_machine::{
 use zydeco_stackir::SpsLowProgram;
 use zydeco_stackir::low::{
     LocalUnboxing,
-    layout::{CallLayout, LayoutError, StackWord},
+    layout::{CallLayout, JumpSlot, LayoutError, StackWord},
     representation::{RepresentationPolicy, RepresentationStrategy},
     scalar::ScalarPlans,
     syntax::{
@@ -122,8 +122,9 @@ impl LocalPlan {
             visited_compus: HashSet::new(),
             scalar_count: 0,
         };
-        if let Some(entry) = case.entry {
-            for (_, pattern) in plan.layout.entry(entry) {
+        let abi = case.entry.map(|entry| plan.layout.entry_abi(entry));
+        if let Some(abi) = abi {
+            for (_, pattern) in abi.bindings() {
                 collector.visit_pattern(pattern);
             }
         }
@@ -143,13 +144,10 @@ impl LocalPlan {
         patterns.sort_unstable();
         let patterns = Self::assign(patterns, &mut next, "SPS pattern count")?;
 
-        let constructor_tag = match case.entry {
-            | Some(sps::EntryParameters::Continuation { result, .. })
-                if plan.layout.constructor_entry(result) =>
-            {
-                Some(Self::take(&mut next, "SPS local count")?)
-            }
-            | _ => None,
+        let constructor_tag = if abi.is_some_and(|abi| abi.is_split()) {
+            Some(Self::take(&mut next, "SPS local count")?)
+        } else {
+            None
         };
         let scratch_word = Self::take(&mut next, "SPS local count")?;
         let scratch_payload = Self::take(&mut next, "SPS local count")?;
@@ -268,7 +266,7 @@ impl CaseNodeCollector<'_> {
                     self.visit_stack(*stack);
                 }
                 | Computation::Ext(sps::CompuExt::Jump(sps::Jump { target, argument, stack })) => {
-                    self.visit_value(self.plan.layout.jump_argument(*argument).1);
+                    self.visit_value(self.plan.layout.jump_abi(*argument).value());
                     self.visit_stack(*stack);
                     self.visit_value(*target);
                 }
@@ -712,14 +710,15 @@ impl<'a> CaseEncoder<'a> {
         let mut encoder =
             Self { plan, symbols, locals, function, depth: 0, local_labels: HashMap::new() };
         if let Some(entry) = case.entry {
-            if let Some(tag) = encoder.locals.constructor_tag {
+            for slot in plan.layout.entry_abi(entry).slots() {
                 encoder.function.instruction(&WasmInstruction::LocalGet(0));
                 encoder.pop_frame();
-                encoder.function.instruction(&WasmInstruction::LocalSet(tag));
-            }
-            for (_, pattern) in plan.layout.entry(entry) {
-                encoder.function.instruction(&WasmInstruction::LocalGet(0));
-                encoder.consume_argument(pattern)?;
+                if let Some((_, pattern)) = slot.binding() {
+                    encoder.emit_pattern(pattern)?;
+                } else {
+                    let tag = encoder.locals.constructor_tag.expect("split entry has a tag local");
+                    encoder.function.instruction(&WasmInstruction::LocalSet(tag));
+                }
             }
         }
         encoder.emit_compu(case.body)?;
@@ -856,16 +855,18 @@ impl<'a> CaseEncoder<'a> {
                         argument,
                         stack,
                     })) => {
-                        let (tag, value) = self.plan.layout.jump_argument(argument);
-                        if let Some(index) = tag {
-                            self.function.instruction(&WasmInstruction::I64Const(
-                                RuntimeWord::index(index)? as i64,
-                            ));
+                        let mut words = 0_usize;
+                        for slot in self.plan.layout.jump_abi(argument).slots() {
+                            match slot {
+                                | JumpSlot::EncodedCtorTag(tag) => self
+                                    .function
+                                    .instruction(&WasmInstruction::I64Const(tag.encode()? as i64)),
+                                | JumpSlot::Value(value) => self.emit_value(value)?,
+                            }
+                            words += 1;
                         }
-                        self.emit_value(value)?;
                         self.emit_stack(stack)?;
-                        self.function.call(HostSections::PUSH_FUNCTION);
-                        if tag.is_some() {
+                        for _ in 0..words {
                             self.function.call(HostSections::PUSH_FUNCTION);
                         }
                         if let Some(label) = self.plan.layout.direct_return(argument) {
@@ -1903,82 +1904,123 @@ mod tests {
         Ambient,
     }
 
-    fn callback_program(receiver: Receiver) -> (SpsLowProgram, DefId, VPatId) {
-        use sps::*;
-        let mut arena = SpsLowArena::default();
-        let ctors =
-            [CtorIdx { idx: 0, name: "Left".into() }, CtorIdx { idx: 1, name: "Right".into() }];
-        let [none, some] = ctors.clone().map(|ctor| {
-            let [label, k, x] = std::array::from_fn(|_| arena.admin.fresh_def());
-            let has_arg = ctor.idx == 1;
-            let payload: ValueId =
-                if has_arg { x.build(&mut arena, None) } else { Triv.build(&mut arena, None) };
-            let result = Ctor(ctor, payload).build(&mut arena, None);
+    impl Fixture {
+        fn callback_ctors() -> [sps::CtorIdx; 2] {
+            [
+                sps::CtorIdx { idx: 0, name: "Left".into() },
+                sps::CtorIdx { idx: 1, name: "Right".into() },
+            ]
+        }
+
+        fn return_value(&mut self, result: ValueId) -> CompuId {
+            use sps::*;
+            let arena = &mut self.arena;
+            let k = arena.admin.fresh_def();
             let body = Jump {
-                target: k.build(&mut arena, None),
+                target: k.build(arena, None),
                 argument: EntryArgument::Continuation { result },
-                stack: StackVar.build(&mut arena, None),
+                stack: StackVar.build(arena, None),
             }
-            .build(&mut arena, None);
-            let mut body = OpenContinuation {
-                package: StackVar.build(&mut arena, None),
-                code: k.build(&mut arena, None),
+            .build(arena, None);
+            OpenContinuation {
+                package: StackVar.build(arena, None),
+                code: k.build(arena, None),
                 body,
             }
-            .build(&mut arena, None);
-            if has_arg {
-                body = LetArg {
-                    binder: Cons(x.build(&mut arena, None), StackVar),
-                    bindee: StackVar.build(&mut arena, None),
-                    tail: body,
+            .build(arena, None)
+        }
+
+        fn callbacks(&mut self) -> [ValueId; 2] {
+            use sps::*;
+            Self::callback_ctors().map(|ctor| {
+                let [label, x] = std::array::from_fn(|_| self.arena.admin.fresh_def());
+                let has_arg = ctor.idx == 1;
+                let payload: ValueId = if has_arg {
+                    x.build(&mut self.arena, None)
+                } else {
+                    Triv.build(&mut self.arena, None)
+                };
+                let result = Ctor(ctor, payload).build(&mut self.arena, None);
+                let mut body = self.return_value(result);
+                if has_arg {
+                    let binder = x.build(&mut self.arena, None);
+                    body = self.pop_args(&[binder], body);
                 }
-                .build(&mut arena, None);
+                let arena = &mut self.arena;
+                let entry = EntryParameters::Closure { environment: Triv.build(arena, None) };
+                let code = Block { label, entry, body }.build(arena, None);
+                ClosurePackage { code, environment: Triv.build(arena, None) }.build(arena, None)
+            })
+        }
+
+        fn callback_receiver(
+            &mut self, environment: VPatId, residual: StackId,
+        ) -> (DefId, StackId) {
+            use sps::*;
+            let arena = &mut self.arena;
+            let label = arena.admin.fresh_def();
+            let r = arena.admin.fresh_def();
+            let entry = EntryParameters::Continuation { result: r.build(arena, None), environment };
+            // Match in reverse callback order. The empty rematch must reuse the saved tag.
+            let [none, some] = Self::callback_ctors();
+            let arms = [some, none].map(|ctor| {
+                let tail = if ctor.idx == 0 {
+                    SCoprodMatch { scrut: r.build(arena, None), arms: vec![] }.build(arena, None)
+                } else {
+                    SHole(StackVar.build(arena, None)).build(arena, None)
+                };
+                Matcher { binder: Ctor(ctor, Hole.build(arena, None)).build(arena, None), tail }
+            });
+            let body =
+                SCoprodMatch { scrut: r.build(arena, None), arms: arms.into() }.build(arena, None);
+            let code = Block { label, entry, body }.build(arena, None);
+            let package = ContinuationPackage { code, residual }.build(arena, None);
+            (label, package)
+        }
+
+        fn callback_call(&mut self, [none, some]: [ValueId; 2], mut stack: StackId) -> CompuId {
+            use sps::*;
+            for arg in [some, none, self.int(65)] {
+                stack = Cons(arg, stack).build(&mut self.arena, None);
             }
-            let entry = EntryParameters::Closure { environment: Triv.build(&mut arena, None) };
-            let code = Block { label, entry, body }.build(&mut arena, None);
-            ClosurePackage { code, environment: Triv.build(&mut arena, None) }
-                .build(&mut arena, None)
-        });
-        let label = arena.admin.fresh_def();
-        let r = arena.admin.fresh_def();
-        let result = r.build(&mut arena, None);
-        let entry =
-            EntryParameters::Continuation { result, environment: Hole.build(&mut arena, None) };
-        let arms = ctors.map(|ctor| {
-            let tail = if ctor.idx == 0 {
-                // An empty re-match must fail without dereferencing the payload.
-                SCoprodMatch { scrut: r.build(&mut arena, None), arms: vec![] }
-                    .build(&mut arena, None)
-            } else {
-                SHole(StackVar.build(&mut arena, None)).build(&mut arena, None)
-            };
-            Matcher {
-                binder: Ctor(ctor, Hole.build(&mut arena, None)).build(&mut arena, None),
-                tail,
+            let function =
+                ExternalFunction::Host(HostOp::Intrinsic(IntrinsicOp::CharFromCodepoint));
+            ExternCall { function, stack }.build(&mut self.arena, None)
+        }
+
+        fn branch(&mut self, when_true: CompuId, when_false: CompuId) -> CompuId {
+            use sps::*;
+            CompareBranch {
+                operation: ComparisonOp::Integer(IntegerType::Int, ComparisonPredicate::Lt),
+                operands: [self.int(1), self.int(2)],
+                when_true,
+                when_false,
             }
-        });
-        let body = SCoprodMatch { scrut: r.build(&mut arena, None), arms: arms.into() }
-            .build(&mut arena, None);
-        let code = Block { label, entry, body }.build(&mut arena, None);
-        let saved: ValueId = Literal::Integer(IntegerLiteral::Int(9)).build(&mut arena, None);
-        let residual = Cons(saved, StackVar.build(&mut arena, None)).build(&mut arena, None);
-        let package = ContinuationPackage { code, residual }.build(&mut arena, None);
+            .build(&mut self.arena, None)
+        }
+    }
+
+    fn callback_program(receiver: Receiver) -> (SpsLowProgram, DefId) {
+        use sps::*;
+        let mut fixture = Fixture::new();
+        let callbacks = fixture.callbacks();
+        let environment = Hole.build(&mut fixture.arena, None);
+        let residual = Cons(fixture.int(9), StackVar.build(&mut fixture.arena, None))
+            .build(&mut fixture.arena, None);
+        let (label, package) = fixture.callback_receiver(environment, residual);
+        let arena = &mut fixture.arena;
         let opened = arena.admin.fresh_def();
-        let mut stack = match receiver {
+        let stack = match receiver {
             | Receiver::Literal => package,
-            | Receiver::Wrapper { .. } => StackVar.build(&mut arena, None),
+            | Receiver::Wrapper { .. } => StackVar.build(arena, None),
             | Receiver::Ambient => {
-                let code = opened.build(&mut arena, None);
-                let residual = StackVar.build(&mut arena, None);
-                ContinuationPackage { code, residual }.build(&mut arena, None)
+                let code = opened.build(arena, None);
+                let residual = StackVar.build(arena, None);
+                ContinuationPackage { code, residual }.build(arena, None)
             }
         };
-        let scalar = Literal::Integer(IntegerLiteral::Int(65)).build(&mut arena, None);
-        for arg in [some, none, scalar] {
-            stack = Cons(arg, stack).build(&mut arena, None);
-        }
-        let function = ExternalFunction::Host(HostOp::Intrinsic(IntrinsicOp::CharFromCodepoint));
-        let call = ExternCall { function, stack }.build(&mut arena, None);
+        let call = fixture.callback_call(callbacks, stack);
+        let mut arena = fixture.arena;
         let root = match receiver {
             | Receiver::Literal => call,
             | Receiver::Wrapper { recursive } => {
@@ -1993,7 +2035,7 @@ mod tests {
             }
         };
         let program = SpsLowProgram::try_new(arena, root, SpsFragment::Duplicating).unwrap();
-        (program, label, result)
+        (program, label)
     }
 
     #[test]
@@ -2003,16 +2045,14 @@ mod tests {
             (Receiver::Wrapper { recursive: true }, false),
             (Receiver::Ambient, false),
         ] {
-            let (program, label, result) = callback_program(receiver);
+            let (program, label) = callback_program(receiver);
             let plan = ModulePlan::new(&program, RepresentationStrategy::Local).unwrap();
             let module = plan.encode().unwrap();
             Validator::new().validate_all(module.as_bytes()).unwrap();
-            assert_eq!(plan.layout.constructor_entry(result), direct, "{receiver:?}");
-            assert_callback_transfers(
-                &module,
-                plan.case_function(plan.label(label).unwrap()),
-                direct,
-            );
+            let index = plan.label(label).unwrap();
+            let entry = plan.cases[index as usize].entry.unwrap();
+            assert_eq!(plan.layout.entry_abi(entry).is_split(), direct, "{receiver:?}");
+            assert_callback_transfers(&module, plan.case_function(index), direct);
         }
     }
 
@@ -2029,19 +2069,17 @@ mod tests {
 
     #[test]
     fn callback_constructor_return_uses_two_stack_words() {
-        let (program, label, result) = callback_program(Receiver::Literal);
+        let (program, label) = callback_program(Receiver::Literal);
         for &strategy in RepresentationStrategy::ALL {
             let plan = ModulePlan::new(&program, strategy).unwrap();
             let module = plan.encode().unwrap();
             Validator::new().validate_all(module.as_bytes()).unwrap();
             let split =
                 matches!(strategy, RepresentationStrategy::Local | RepresentationStrategy::Shared);
-            assert_eq!(plan.layout.constructor_entry(result), split);
-            assert_callback_transfers(
-                &module,
-                plan.case_function(plan.label(label).unwrap()),
-                split,
-            );
+            let index = plan.label(label).unwrap();
+            let entry = plan.cases[index as usize].entry.unwrap();
+            assert_eq!(plan.layout.entry_abi(entry).is_split(), split);
+            assert_callback_transfers(&module, plan.case_function(index), split);
             for case in [1, 2] {
                 assert_eq!(
                     Fixture::calls(&module, case, HostSections::PUSH_FUNCTION),
@@ -2058,6 +2096,176 @@ mod tests {
                 Fixture::case_ops(&module, 3).any(|op| matches!(op, Operator::I64Load { .. })),
                 !split
             );
+        }
+    }
+
+    fn mixed_callback_program() -> (SpsLowProgram, [DefId; 2], DefId) {
+        use sps::*;
+        let mut fixture = Fixture::new();
+        let callbacks = fixture.callbacks();
+        let wrapper = fixture.arena.admin.fresh_def();
+        let fields: Vec<ValueId> = [9, 13].map(|n| fixture.int(n)).into();
+        let patterns: Vec<VPatId> = [(); 2].map(|_| Hole.build(&mut fixture.arena, None)).into();
+        let arena = &mut fixture.arena;
+        let captures: [(ValueId, VPatId); 2] = [
+            (Triv.build(arena, None), Triv.build(arena, None)),
+            (VCons::new(fields).build(arena, None), VCons::new(patterns).build(arena, None)),
+        ];
+        let receivers = captures.map(|(saved, environment)| {
+            let sentinel = fixture.int(37);
+            let arena = &mut fixture.arena;
+            let suffix = Cons(sentinel, StackVar.build(arena, None)).build(arena, None);
+            let residual = Cons(saved, suffix).build(arena, None);
+            fixture.callback_receiver(environment, residual)
+        });
+        let [a, b] = receivers
+            .map(|(_, stack)| JumpLabel { label: wrapper, stack }.build(&mut fixture.arena, None));
+        let tail = fixture.branch(a, b);
+        let [none, _] = Fixture::callback_ctors();
+        let arena = &mut fixture.arena;
+        let result = Ctor(none, Triv.build(arena, None)).build(arena, None);
+        let early = fixture.return_value(result);
+        let ambient = StackVar.build(&mut fixture.arena, None);
+        let call = fixture.callback_call(callbacks, ambient);
+        let body = fixture.branch(early, call);
+        let root =
+            LetLabel { label: wrapper, kind: LabelKind::Closed, recursive: false, body, tail }
+                .build(&mut fixture.arena, None);
+        let program =
+            SpsLowProgram::try_new(fixture.arena, root, SpsFragment::Duplicating).unwrap();
+        (program, receivers.map(|(label, _)| label), wrapper)
+    }
+
+    #[test]
+    fn callback_constructor_return_preserves_mixed_receiver_captures() {
+        let (program, receivers, wrapper) = mixed_callback_program();
+        for &strategy in RepresentationStrategy::ALL {
+            let plan = ModulePlan::new(&program, strategy).unwrap();
+            let module = plan.encode().unwrap();
+            Validator::new().validate_all(module.as_bytes()).unwrap();
+            let (split, pops) = match strategy {
+                | RepresentationStrategy::Boxed => (false, [2, 2]),
+                | RepresentationStrategy::Direct => (false, [1, 3]),
+                | RepresentationStrategy::Local | RepresentationStrategy::Shared => (true, [2, 4]),
+            };
+            let boxed = strategy == RepresentationStrategy::Boxed;
+            let [a, b] = receivers.map(|label| plan.label(label).unwrap());
+            // Each branch evaluates code, its saved environment and the caller sentinel.
+            // The tagged words for 9, 13 and 37 are 19, 27 and 75.
+            let constants: Vec<_> = Fixture::case_ops(&module, 0)
+                .skip_while(|op| !matches!(op, Operator::If { .. }))
+                .filter_map(|op| match op {
+                    | Operator::I64Const { value } => Some(value),
+                    | _ => None,
+                })
+                .collect();
+            let [a_code, b_code] = [a, b].map(|index| RuntimeWord::code(index) as i64);
+            assert_eq!(
+                constants,
+                if boxed {
+                    vec![a_code, 1, 75, b_code, 19, 27, 75]
+                } else {
+                    vec![a_code, 75, b_code, 19, 27, 75]
+                }
+            );
+
+            for (index, count) in [a, b].into_iter().zip(pops) {
+                let case = plan.cases[index as usize];
+                let locals = LocalPlan::for_case(&plan, case).unwrap();
+                let entry = case.entry.unwrap();
+                assert_eq!(plan.layout.entry_abi(entry).is_split(), split);
+                assert_eq!(locals.constructor_tag.is_some(), split);
+                assert_eq!(
+                    Fixture::calls(&module, index as usize, HostSections::POP_FUNCTION),
+                    count
+                );
+                let sps::EntryParameters::Continuation { result, environment } = entry else {
+                    unreachable!()
+                };
+                let ValuePattern::Var(def) = plan.arena.vpats[result] else { unreachable!() };
+                // A write to depth (local 0) precedes the bindings of each popped word.
+                let mut expected = Vec::new();
+                if let Some(tag) = locals.constructor_tag {
+                    expected.extend([0, tag]);
+                }
+                expected.extend([
+                    0,
+                    locals.pattern(result).unwrap(),
+                    locals.variable(def).unwrap(),
+                ]);
+                if boxed {
+                    expected.extend([0, locals.pattern(environment).unwrap()]);
+                }
+                if index == b {
+                    let ValuePattern::VCons(pair) = &plan.arena.vpats[environment] else {
+                        unreachable!()
+                    };
+                    for &field in &pair.items {
+                        if !boxed {
+                            expected.push(0);
+                        }
+                        expected.push(locals.pattern(field).unwrap());
+                    }
+                }
+                // The first value temporary starts the receiver body.
+                let writes: Vec<_> = Fixture::case_ops(&module, index as usize)
+                    .take_while(
+                        |op| !matches!(op, Operator::LocalTee { local_index } if *local_index != 0),
+                    )
+                    .filter_map(|op| match op {
+                        | Operator::LocalSet { local_index } => Some(local_index),
+                        | _ => None,
+                    })
+                    .collect();
+                assert_eq!(writes, expected, "{strategy:?}, receiver {index}");
+            }
+
+            // The early return and both callbacks must reach either receiver through the table.
+            for case in [1, 2, plan.label(wrapper).unwrap() as usize] {
+                let ops: Vec<_> = Fixture::case_ops(&module, case)
+                    .take_while(|op| !matches!(op, Operator::Else))
+                    .collect();
+                assert!(!ops.iter().any(|op| matches!(op, Operator::ReturnCall { .. })));
+                assert_eq!(
+                    ops.iter()
+                        .filter(|op| matches!(op, Operator::ReturnCallIndirect { .. }))
+                        .count(),
+                    1
+                );
+                let calls = |function: FuncRef| {
+                    ops.iter().enumerate().filter_map(move |(i, op)| match op {
+                        | Operator::Call { function_index } if *function_index == function.0 => {
+                            Some(i)
+                        }
+                        | _ => None,
+                    })
+                };
+                // Open the continuation once, after any closure environment and argument.
+                let openings = match case {
+                    | 1 => 2,
+                    | 2 => 3,
+                    | _ => 1,
+                };
+                assert_eq!(calls(HostSections::POP_FUNCTION).count(), openings);
+                let pushes: Vec<_> = calls(HostSections::PUSH_FUNCTION).collect();
+                assert_eq!(pushes.len(), 1 + usize::from(split));
+                if split {
+                    // Pushing the last Wasm operand first leaves the encoded tag on top.
+                    let first = pushes[0];
+                    assert_eq!(pushes[1], first + 1);
+                    assert!(matches!(ops[first - 1], Operator::LocalGet { local_index: 0 }));
+                    assert!(matches!(ops[first - 2], Operator::LocalTee { .. }));
+                    let payload = &ops[first - 3];
+                    let tag = &ops[first - 4];
+                    if case == 2 {
+                        assert!(matches!(tag, Operator::I64Const { value: 3 }));
+                        assert!(matches!(payload, Operator::LocalGet { .. }));
+                    } else {
+                        assert!(matches!(tag, Operator::I64Const { value: 1 }));
+                        assert!(matches!(payload, Operator::I64Const { value: 1 }));
+                    }
+                }
+            }
         }
     }
 

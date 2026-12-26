@@ -2,6 +2,7 @@ use super::*;
 
 struct Receiver {
     label: DefId,
+    entry: EntryParameters,
     result: VPatId,
     scrut: ValueId,
     failure: ValueId,
@@ -11,11 +12,26 @@ struct Receiver {
 }
 
 impl Receiver {
-    fn new(arena: &mut SpsLowArena, [none, some]: [CtorIdx; 2]) -> Self {
+    fn new(arena: &mut SpsLowArena, [none, some]: [CtorIdx; 2], saved: usize) -> Self {
         let label = arena.admin.fresh_def();
         let r = arena.admin.fresh_def();
         let result = r.build(arena, None);
-        let entry = EntryParameters::Continuation { result, environment: Hole.build(arena, None) };
+        let (capture, environment) = match saved {
+            | 0 => (Triv.build(arena, None), Triv.build(arena, None)),
+            | 1 => (
+                Literal::Integer(IntegerLiteral::Int(9)).build(arena, None),
+                Hole.build(arena, None),
+            ),
+            | 2 => {
+                let fields: Vec<ValueId> = [9, 13]
+                    .map(|n| Literal::Integer(IntegerLiteral::Int(n)).build(arena, None))
+                    .into();
+                let pats: Vec<VPatId> = fields.iter().map(|_| Hole.build(arena, None)).collect();
+                (VCons::new(fields).build(arena, None), VCons::new(pats).build(arena, None))
+            }
+            | _ => unreachable!(),
+        };
+        let entry = EntryParameters::Continuation { result, environment };
         let scrut = r.build(arena, None);
         let failure = r.build(arena, None);
         // Reverse the callback order. The empty rematch must still dispatch on the saved tag.
@@ -31,12 +47,11 @@ impl Receiver {
         ];
         let body = SCoprodMatch { scrut, arms }.build(arena, None);
         let code = Block { label, entry, body }.build(arena, None);
-        let [capture, sentinel]: [ValueId; 2] =
-            [9, 37].map(|n| Literal::Integer(IntegerLiteral::Int(n)).build(arena, None));
+        let sentinel: ValueId = Literal::Integer(IntegerLiteral::Int(37)).build(arena, None);
         let suffix = Cons(sentinel, StackVar.build(arena, None)).build(arena, None);
         let residual = Cons(capture, suffix).build(arena, None);
         let package = ContinuationPackage { code, residual }.build(arena, None);
-        Self { label, result, scrut, failure, package, capture, sentinel }
+        Self { label, entry, result, scrut, failure, package, capture, sentinel }
     }
 }
 
@@ -93,8 +108,9 @@ impl Callbacks {
                 ClosurePackage { code, environment: Triv.build(arena, None) }.build(arena, None);
             (result, package)
         });
+        let widths: &[usize] = if shared { &[0, 2] } else { &[1] };
         let receivers: Vec<_> =
-            (0..if shared { 2 } else { 1 }).map(|_| Receiver::new(arena, ctors.clone())).collect();
+            widths.iter().map(|&n| Receiver::new(arena, ctors.clone(), n)).collect();
         let mut stack = if shared { StackVar.build(arena, None) } else { receivers[0].package };
         let scalar = Literal::Integer(IntegerLiteral::Int(65)).build(arena, None);
         for arg in [callbacks[1].1, callbacks[0].1, scalar] {
@@ -139,7 +155,7 @@ impl Fixture {
         Self { program, mixed, ordinary }
     }
 
-    fn check(&self, policy: &dyn RepresentationPolicy, split: bool) {
+    fn check(&self, policy: &dyn RepresentationPolicy, split: bool, expand: bool) {
         let layout = CallLayout::new(&self.program, policy).unwrap();
         for (group, selected) in [(&self.mixed, split), (&self.ordinary, false)] {
             let direct =
@@ -150,12 +166,24 @@ impl Fixture {
                     unreachable!()
                 };
                 let argument = EntryArgument::Continuation { result };
-                let expected = if selected { (Some(tag.idx), *payload) } else { (None, result) };
-                assert_eq!(layout.jump_argument(argument), expected);
+                let jump = layout.jump_abi(argument);
+                assert_eq!(jump.value(), if selected { *payload } else { result });
+                let mut slots = jump.slots();
+                if selected {
+                    let Some(JumpSlot::EncodedCtorTag(index)) = slots.next() else {
+                        panic!("missing tag for {result:?}")
+                    };
+                    assert_eq!(index.index(), tag.idx);
+                    assert_eq!(index.encode().unwrap(), 2 * tag.idx as u64 + 1);
+                }
+                assert!(slots.eq([JumpSlot::Value(jump.value())]));
+                assert!(jump.slots().all(|slot| slot.kind() == SlotKind::GcWord));
                 assert_eq!(layout.direct_return(argument), direct);
             }
             for r in &group.receivers {
-                assert_eq!(layout.constructor_entry(r.result), selected);
+                let abi = layout.entry_abi(r.entry);
+                assert_eq!(abi.kind(), EntryKind::Continuation);
+                assert_eq!(abi.is_split(), selected);
                 assert_eq!(layout.constructor_match(r.scrut), selected);
                 assert_eq!(layout.constructor_match(r.failure), selected);
                 let Stack::Ext(StackExt::ContinuationPackage(package)) =
@@ -168,25 +196,166 @@ impl Fixture {
                 else {
                     unreachable!()
                 };
-                assert!(layout.entry(block.entry).eq([
-                    (EntryRole::Result, r.result),
-                    (EntryRole::Environment, block.entry.environment()),
-                ]));
-                assert!(
-                    layout
-                        .stack(package.residual)
-                        .eq([r.capture, r.sentinel].map(StackWord::Value))
-                );
+                let arena = &self.program.arena().inner;
+                let mut slots = if selected {
+                    vec![EntrySlot::EncodedCtorTag(r.result), EntrySlot::Payload(r.result)]
+                } else {
+                    vec![EntrySlot::Result(r.result)]
+                };
+                let mut bindings = vec![(EntryRole::Result, r.result)];
+                let mut saved = Vec::new();
+                let env = block.entry.environment();
+                assert_eq!(abi.environment(), env);
+                if expand && group.receivers.len() == 2 {
+                    if let Value::VCons(v) = &arena.values[r.capture] {
+                        let ValuePattern::VCons(p) = &arena.vpats[env] else { unreachable!() };
+                        saved.extend(v.items.iter().copied());
+                        slots.extend(p.items.iter().enumerate().map(|(index, &pattern)| {
+                            EntrySlot::Capture { environment: env, index, pattern }
+                        }));
+                        bindings.extend(p.items.iter().map(|&pat| (EntryRole::Environment, pat)));
+                    }
+                } else {
+                    slots.push(EntrySlot::Environment(env));
+                    bindings.push((EntryRole::Environment, env));
+                    saved.push(r.capture);
+                }
+                saved.push(r.sentinel);
+                assert_eq!(abi.slots().collect::<Vec<_>>(), slots);
+                assert!(abi.bindings().eq(bindings));
+                assert!(layout.stack(package.residual).eq(saved.into_iter().map(StackWord::Value)));
             }
         }
     }
 
     fn reject(&self, expected: LayoutError, forge: impl FnOnce(&mut ConstructorReturns)) {
-        self.check(&Local, true);
+        self.check(&Local, true, true);
         let mut selected = ConstructorReturns::select(&self.program, &Local);
         forge(&mut selected.indexes);
         assert_eq!(selected.verify().err(), Some(expected));
-        self.check(&Local, true);
+        self.check(&Local, true, true);
+    }
+}
+
+#[test]
+fn extra_capture_producer_cannot_expand_the_sentinel() {
+    let f = Fixture::new(true);
+    let b = &f.mixed.receivers[1];
+    let (mut plan, refs) = LocalUnboxing::select(&f.program, &Local);
+    let captures = &mut plan.captures;
+    let arena = &f.program.arena().inner;
+    captures.check(arena, &refs).unwrap();
+    for row in [captures.producers[&b.capture], captures.rows.len()] {
+        assert_eq!(captures.producers.insert(b.sentinel, row), None);
+        assert_eq!(
+            captures.check(arena, &refs),
+            Err(LayoutError::CaptureProducer { value: b.sentinel, row })
+        );
+        captures.producers.remove(&b.sentinel);
+    }
+    captures.check(arena, &refs).unwrap();
+    f.check(&Local, true, true);
+}
+
+#[test]
+fn extra_capture_consumer_cannot_expand_a_result() {
+    let f = Fixture::new(true);
+    let a = &f.mixed.receivers[0];
+    let b = &f.mixed.receivers[1];
+    let (mut plan, refs) = LocalUnboxing::select(&f.program, &Local);
+    let captures = &mut plan.captures;
+    let arena = &f.program.arena().inner;
+    captures.check(arena, &refs).unwrap();
+    for row in [captures.producers[&b.capture], captures.rows.len()] {
+        assert_eq!(captures.consumers.insert(a.result, row), None);
+        assert_eq!(
+            captures.check(arena, &refs),
+            Err(LayoutError::CaptureConsumer { pattern: a.result, row })
+        );
+        captures.consumers.remove(&a.result);
+    }
+    captures.check(arena, &refs).unwrap();
+    f.check(&Local, true, true);
+}
+
+#[test]
+fn mixed_receivers_share_the_result_but_own_their_environments() {
+    let f = Fixture::new(true);
+    for &strategy in RepresentationStrategy::ALL {
+        let layout = CallLayout::new(&f.program, &strategy).unwrap();
+        let expected = match strategy {
+            | RepresentationStrategy::Boxed => [2, 2],
+            | RepresentationStrategy::Direct => [1, 3],
+            | RepresentationStrategy::Local | RepresentationStrategy::Shared => [2, 4],
+        };
+        for (r, count) in f.mixed.receivers.iter().zip(expected) {
+            assert_eq!(layout.entry_abi(r.entry).slots().count(), count);
+        }
+    }
+}
+
+#[test]
+fn mixed_receiver_rejects_foreign_and_reordered_capture_fields() {
+    let f = Fixture::new(true);
+    let [a, b] = f.mixed.receivers.as_slice() else { unreachable!() };
+    let (mut plan, refs) = LocalUnboxing::select(&f.program, &Local);
+    let captures = &mut plan.captures;
+    let arena = &f.program.arena().inner;
+    let index = captures.producers[&b.capture];
+    let pattern = b.entry.environment();
+    let error = LayoutError::Capture { package: b.package, pattern };
+    captures.check(arena, &refs).unwrap();
+    captures.rows[index].fields.swap(0, 1);
+    assert_eq!(captures.check(arena, &refs), Err(error.clone()));
+    captures.rows[index].fields.swap(0, 1);
+    let field = captures.rows[index].fields[0].1;
+    captures.rows[index].fields[0].1 = a.entry.environment();
+    assert_eq!(captures.check(arena, &refs), Err(error));
+    captures.rows[index].fields[0].1 = field;
+    captures.check(arena, &refs).unwrap();
+    f.check(&Local, true, true);
+}
+
+#[test]
+fn raw_int64_is_not_an_encoded_word_even_at_the_same_machine_width() {
+    use zydeco_syntax::scalar::ScalarType;
+
+    let f = Fixture::new(true);
+    let raw = SlotKind::RawScalar(ScalarType::Integer(IntegerType::Int64));
+    for &strategy in RepresentationStrategy::ALL {
+        let layout = CallLayout::new(&f.program, &strategy).unwrap();
+        for r in &f.mixed.receivers {
+            for slot in layout.entry_abi(r.entry).slots() {
+                assert_eq!(slot.check_kind(SlotKind::GcWord), Ok(()));
+                assert_eq!(
+                    slot.check_kind(raw),
+                    Err(LayoutError::SlotKind { slot, expected: SlotKind::GcWord, actual: raw })
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn closure_unit_environment_always_uses_one_word() {
+    let f = Fixture::new(true);
+    let arena = &f.program.arena().inner;
+    let package = arena
+        .values
+        .iter()
+        .find_map(|(_, value)| match value {
+            | Value::Ext(ValueExt::ClosurePackage(package)) => Some(package),
+            | _ => None,
+        })
+        .unwrap();
+    let Value::Ext(ValueExt::Block(block)) = &arena.values[package.code] else { unreachable!() };
+    for &strategy in RepresentationStrategy::ALL {
+        let layout = CallLayout::new(&f.program, &strategy).unwrap();
+        let abi = layout.entry_abi(block.entry);
+        assert_eq!(abi.kind(), EntryKind::Closure);
+        assert!(abi.slots().eq([EntrySlot::Environment(block.entry.environment())]));
+        let argument = EntryArgument::Closure { environment: package.environment };
+        assert!(layout.jump_abi(argument).slots().eq([JumpSlot::Value(package.environment)]));
     }
 }
 
@@ -303,11 +472,12 @@ fn one_policy_query_per_eligible_group_and_exact_payload_occurrences() {
             f.check(
                 &policy,
                 matches!(policy, RepresentationStrategy::Local | RepresentationStrategy::Shared),
+                policy != RepresentationStrategy::Boxed,
             );
         }
         for accept in [true, false] {
             let policy = Count { calls: std::cell::Cell::new(0), accept };
-            f.check(&policy, accept);
+            f.check(&policy, accept, false);
             assert_eq!(policy.calls.get(), 1);
         }
     }

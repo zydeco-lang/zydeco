@@ -116,7 +116,11 @@ mod normalization {
 
     #[test]
     fn shared_callback_returns_require_every_caller_to_match() {
-        use zydeco_stackir::low::{RepresentationStrategy, layout::CallLayout, syntax::*};
+        use zydeco_stackir::low::{
+            RepresentationStrategy,
+            layout::{CallLayout, JumpSlot},
+            syntax::*,
+        };
 
         for (second, selected) in [
             ("+Good(y) => ! process/exit y", true),
@@ -146,10 +150,7 @@ mod normalization {
                 .iter()
                 .filter(|(_, value)| {
                     let Value::Ext(ValueExt::Block(block)) = value else { return false };
-                    let EntryParameters::Continuation { result, .. } = block.entry else {
-                        return false;
-                    };
-                    layout.constructor_entry(result)
+                    layout.entry_abi(block.entry).is_split()
                 })
                 .count();
             assert_eq!(count, if selected { 2 } else { 0 }, "{second}");
@@ -158,7 +159,10 @@ mod normalization {
             for (_, compu) in arena.compus.iter() {
                 if let Computation::Ext(CompuExt::Jump(jump)) = compu {
                     assert_eq!(layout.direct_return(jump.argument), None, "{second}");
-                    split_returns += usize::from(layout.jump_argument(jump.argument).0.is_some());
+                    split_returns += usize::from(matches!(
+                        layout.jump_abi(jump.argument).slots().next(),
+                        Some(JumpSlot::EncodedCtorTag(_))
+                    ));
                 }
             }
             assert_eq!(split_returns, if selected { 2 } else { 0 }, "{second}");

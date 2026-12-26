@@ -101,6 +101,9 @@ Nested products remain ordinary field words.
 For each eligible pair the collector queries `DirectProduct` once.
 The outer value and pattern index the same ordered row of field pairs.
 Before emission, `CallLayout::new` checks both indexes, the package, code and field order against the original syntax.
+Every row must have its exact producer and consumer.
+Extra keys could redirect an unrelated caller word or result pattern,
+so the verifier rejects them even when they name an existing row.
 It also checks each literal block label against the [use analysis](../../../../lang/stackir/src/low/unbox.rs)
 without consulting the policy again.
 A self-jump can supply a fresh environment word even when the package and entry agree to omit it.
@@ -113,7 +116,8 @@ as incompatible entry kinds, missing environments and crossed openings.
 | Query | Contract |
 | --- | --- |
 | `stack(id)` | Iterate values and destructor tags in pop order up to the opaque ambient suffix. Starting at a residual omits the already saved code. |
-| `entry(parameters)` | Iterate physical role and pattern pairs, with the result before the saved fields. |
+| `entry_abi(parameters).slots()` | Pop every incoming data word in order, including any constructor tag. |
+| `jump_abi(argument).slots()` | Evaluate the outgoing tag, if present, then the one value supplied by the jump. |
 | `peel_args(id, limit)` | Return consecutive ordinary arguments and the remaining stack ID. Stop before a selected residual, tag, package or ambient stack. |
 
 The stack cursor walks the arena and one field slice iteratively in linear time and constant cursor space.
@@ -126,6 +130,37 @@ and three-field layouts with intact indexes, then check rejection against the or
 The [focused tests](../../../../CONTRIBUTING.md#verify-continuation-layouts) also cover both emitters.
 The [space measurements](../../../evaluations/2026-12-18-sps-compiler-audit/README.md#wasm-stack-and-heap)
 separate eliminated tuple allocations from peak live stack depth.
+
+### Physical Block Entries
+
+A jump supplies one closure environment or a continuation result prefix.
+Opening a continuation has already consumed its code and exposed its saved environment.
+The [physical entry view](../../../../lang/stackir/src/low/layout/entry.rs) combines the result prefix
+with that receiver’s own saved words.
+It borrows the checked field order and keeps the original environment pattern even when the environment takes no space.
+
+Both emitters pop one word per `EntryAbi` slot.
+A split constructor tag names the result but binds no pattern.
+The payload binds that result exactly once, including for a unit payload.
+Each expanded capture identifies its environment, field position and binding pattern.
+Analyses that need only bindings use `bindings()` and skip the tag.
+
+For example, two receivers in one [callback group](#constructor-results-from-callbacks) can save `()`
+and `(9, 13)` above the same caller suffix.
+The group determines the result prefix.
+Each receiver determines how many more words to consume.
+
+| Policy | Jump supplies | Receiver with unit pops | Receiver with pair pops |
+| --- | --- | --- | --- |
+| `Boxed` | Result | Result, unit | Result, pair |
+| `Direct` | Result | Result | Result, 9, 13 |
+| `Local` or `Shared` | Encoded tag, payload | Tag, payload | Tag, payload, 9, 13 |
+
+Every slot in this data prefix has kind `SlotKind::GcWord`, an ordinary word admissible in scanned storage.
+This includes tagged immediates. `EntrySlot::check_kind` rejects a raw scalar even at the same machine width.
+The [native closed-label convention](#closed-label-arguments) also uses `RawScalar(t)` for direct parameters.
+Code references, the opaque suffix and liveness across collection lie outside the block data prefix.
+The [acceptance checks](../../../../CONTRIBUTING.md#verify-physical-block-entries) exercise both emitters.
 
 ### Closed-Label Arguments
 
@@ -146,6 +181,10 @@ Incompatible or oversized tuples keep one word.
 At most eight parameters follow the fixed `vmctx` and stack pointer inputs.
 The caller emits the exact suffix returned by `peel_args`.
 Live tagged words, including flattened fields, remain GC roots across allocation.
+The native planner projects each word and each tuple field to one `GcWord`
+and preserves the exact type of each `RawScalar`.
+The same sequence determines the register budget, signature and which direct parameters need temporary roots
+while binding constructor patterns.
 
 Before declaring functions,
 the [native verifier](../../../../lang/cranelift/src/plan/verify.rs) checks each selected row
@@ -187,9 +226,9 @@ A mismatch returns a `LayoutError` before either backend emits code.
 The [regression tests](../../../../lang/stackir/src/low/layout/tests/returns.rs) change one index at a time
 while preserving the original groups.
 
-`jump_argument` supplies the constructor index and payload occurrence.
-Each emitter encodes the index once with `RuntimeWord::index` and transports the ordinary payload word.
-The receiver saves the extra tag locally before `entry` binds the payload in the original result slot.
+`jump_abi` supplies the constructor index and payload occurrence.
+Both emitters use `ConstructorIndex::encode` to obtain the tagged immediate with `RuntimeWord::index`.
+The receiver saves this tag locally before binding the payload in the original result slot.
 The payload remains a normal GC root.
 The match dispatches on the saved tag and binds the payload directly.
 Opening and installing continuations still follow the same protocol.

@@ -73,7 +73,7 @@ fn runtimes() -> &'static RuntimeArchives {
     })
 }
 
-fn compile_process_program(source: &str, strategy: RepresentationStrategy) -> Vec<u8> {
+fn lower_process_program(source: &str) -> SpsLowProgram {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("main.zy");
     std::fs::write(&file, source).unwrap();
@@ -86,8 +86,16 @@ fn compile_process_program(source: &str, strategy: RepresentationStrategy) -> Ve
         .run_with_builtin(&exec.core, Some(&exec.builtin));
     let low = SpsLowPipeline.run_infallible(frag);
     low.validate().unwrap();
+    low
+}
+
+fn compile_process_program(source: &str, strategy: RepresentationStrategy) -> Vec<u8> {
+    emit_process_program(&lower_process_program(source), strategy)
+}
+
+fn emit_process_program(low: &SpsLowProgram, strategy: RepresentationStrategy) -> Vec<u8> {
     let target = NativeTarget::host().unwrap();
-    Emitter::new(&low, target)
+    Emitter::new(low, target)
         .with_entry(NativeEntry::Process)
         .with_representation(strategy)
         .run()
@@ -147,7 +155,7 @@ fn compile_library_exports(source: &str, guard_symbol: &str) -> Vec<(String, Vec
     objects
 }
 
-fn link_and_run_process(objects: &[&[u8]], args: &[&str]) -> Output {
+fn link_process(objects: &[&[u8]]) -> (TempDir, PathBuf) {
     let rt = runtimes();
     let dir = tempfile::tempdir().unwrap();
     let mut cmd = Command::new("cc");
@@ -167,6 +175,11 @@ fn link_and_run_process(objects: &[&[u8]], args: &[&str]) -> Output {
         String::from_utf8_lossy(&link.stdout),
         String::from_utf8_lossy(&link.stderr)
     );
+    (dir, exe)
+}
+
+fn link_and_run_process(objects: &[&[u8]], args: &[&str]) -> Output {
+    let (_dir, exe) = link_process(objects);
     Command::new(&exe).args(args).output().unwrap()
 }
 
@@ -736,6 +749,99 @@ end
         assert_run_ok(&out);
         // Base case: 1 + 2 + 3 = 6; 4000 levels add (1 + 2) = 12000 => 12006.
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "12006\n", "{strategy:?}");
+    }
+}
+
+#[test]
+fn callback_constructor_return_keeps_heap_payload_and_captures_across_gc() {
+    use zydeco_stackir::low::{
+        layout::{CallLayout, EntrySlot},
+        syntax::*,
+    };
+
+    let builtin = builtin_path();
+    let primitive = primitive_path();
+    // Command-line strings are static. Allocate the payload and both captures on the
+    // managed heap, then force collection before reading them in the receiver.
+    // Recursion keeps the sentinel in the caller below the callback environment.
+    let source = format!(
+        r#"
+let (/numeric) = @(import({primitive:?})) in
+param (/args; /stdio; /process; builtin) : @(import({builtin:?})) in
+let Input = data | +Missing : Unit | +Present : String end in
+let fix churn (n : Int) (last : String) : Ret String =
+  ! numeric/int/eq (Ret String) n 0 {{ ret last }} {{
+    do allocated <- ! numeric/int/to_string n;
+    do next <- ! numeric/int/sub n 1;
+    ! churn next allocated
+  }}
+in
+let Result = String * String * String * String in
+let fix probe (i : Int) : Ret Result =
+  ! numeric/int/eq (Ret Result) i 0 {{
+    do left <- ! numeric/int/to_string 9;
+    do right <- ! numeric/int/to_string 13;
+    do payload <- ! numeric/int/to_string 23;
+    @[partial]
+    do +Present(text) <- ! args/at (Ret Input) i {{ ret +Missing() }} {{ fn _ => ret +Present(payload) }};
+    do last <- ! churn 20000 "";
+    ret (left, text, right, last)
+  }} {{ ! probe 0 }}
+in
+do sentinel <- ! numeric/int/to_string 37;
+do (left, text, right, last) <- ! probe 1;
+! stdio/write_line left {{ ! stdio/write_line text {{ ! stdio/write_line right {{
+  ! stdio/write_line last {{ ! stdio/write_line sentinel {{ ! process/exit 0 }} }}
+}} }} }}
+"#
+    );
+    let program = lower_process_program(&source);
+    let arena = &program.arena().inner;
+    let mut receivers = arena.values.iter().filter_map(|(_, value)| {
+        let Value::Ext(ValueExt::Block(block)) = value else { return None };
+        let EntryParameters::Continuation { .. } = block.entry else { return None };
+        let mut body = block.body;
+        while let Computation::LetStack(ref binding) = arena.compus[body] {
+            body = binding.tail;
+        }
+        matches!(arena.compus[body], Computation::CoprodMatch(_)).then_some(block.entry)
+    });
+    let entry = receivers.next().expect("callback result match");
+    assert!(receivers.next().is_none());
+    for &strategy in RepresentationStrategy::ALL {
+        let layout = CallLayout::new(&program, &strategy).unwrap();
+        let abi = layout.entry_abi(entry);
+        let split =
+            matches!(strategy, RepresentationStrategy::Local | RepresentationStrategy::Shared);
+        assert_eq!(abi.is_split(), split, "{strategy}");
+        let captures = abi.slots().filter(|slot| matches!(slot, EntrySlot::Capture { .. })).count();
+        assert_eq!(
+            captures,
+            if strategy == RepresentationStrategy::Boxed { 0 } else { 2 },
+            "{strategy}"
+        );
+
+        let object = emit_process_program(&program, strategy);
+        let (dir, exe) = link_process(&[&object]);
+        let path = dir.path().join("metrics.json");
+        let out = Command::new(exe)
+            .arg("λ🙂")
+            .env(zydeco_abi::BENCH_METRICS_ENV, &path)
+            .output()
+            .unwrap();
+        assert_run_ok(&out);
+        assert_eq!(out.stdout, b"9\n23\n13\n1\n37\n", "{strategy}");
+        let metrics = std::fs::read_to_string(path).unwrap();
+        for key in ["collections", "copied_bytes"] {
+            let value = metrics.split(['{', ',', '}']).find_map(|field| {
+                let (name, value) = field.split_once(':')?;
+                (name.trim().trim_matches('"') == key).then(|| value.trim().parse::<u64>().unwrap())
+            });
+            assert!(
+                value.is_some_and(|n| n > 0),
+                "{strategy} expected positive {key} in {metrics}"
+            );
+        }
     }
 }
 

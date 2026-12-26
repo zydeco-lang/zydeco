@@ -427,8 +427,8 @@ do answer <- ! combine r x y 1;
                 let case = format!("{fragment}/{}/{policy}", selection.plan);
                 backend = backend.with_representation(policy);
                 let layout = CallLayout::new(&backend.sps_low, &policy).unwrap();
-                let captures =
-                    layout.entry(entry).filter(|(role, _)| *role == EntryRole::Environment);
+                let abi = layout.entry_abi(entry);
+                let captures = abi.bindings().filter(|(role, _)| *role == EntryRole::Environment);
                 let expected = if policy == RepresentationStrategy::Boxed { 1 } else { 2 };
                 assert_eq!(captures.count(), expected, "{case}");
                 check_outputs(&backend, &case);
