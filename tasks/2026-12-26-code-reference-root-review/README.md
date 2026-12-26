@@ -1,0 +1,159 @@
+# M6.8 code references and GC root maps
+
+- Status: in-progress
+- Reviewed: 2026-12-26 on `boost` at `bc54de0c624401cb7d1d17f5818eaaa202e547b8`
+- Scope: review complete. Regression tests and repairs remain open.
+
+## Findings
+
+**Prioritize identity checks before changing GC policy.** A value and label can share a `DefId`
+in a publicly validated `SpsLowProgram`.
+This can suppress a live native root or redirect a call in either backend.
+The probes construct `Duplicating` IR by hand.
+Reachability from well-typed source is unproven. No malformed artifact was executed.
+This review changes no compiler, runtime, ABI or approved design.
+
+### Missing native root
+
+`root-ok` binds a pair `x = (7:Int, 7:Int)` around a local label `j`.
+The true branch of `7 == 7` allocates an `Int64(88)` box before constructing `(x, ())`.
+The other branch jumps to `j`. `root-collision` changes only the label ID to `x`.
+`root-dead` keeps distinct IDs and replaces the use with unit.
+
+At the intervening allocation (`CompuId(3)`), all four policies give the same result.
+
+| Fixture | Live bindings + temporary words | Native slow path |
+| --- | --- | --- |
+| `root-ok` | 1 + 0 | Spills the pair, publishes length 1 and reloads it into the merge block. |
+| `root-collision` | 0 + 0 | Passes a null pointer and zero length, then uses the original pair pointer. |
+| `root-dead` | 0 + 0 | No subsequent use of the pair requires a root. |
+
+The [validator](../../lang/stackir/src/low/check.rs) tracks label uniqueness separately from value bindings.
+In [liveness](../../lang/cranelift/src/liveness.rs) `intern_def` skips local labels
+before consulting existing value indices.
+Once the local label is seen, the later use of `x` disappears.
+The [slow path](../../lang/cranelift/src/lower.rs) spills and reloads only the selected roots.
+In the collision trace, `v9` still supplies the next pair after the slow call.
+A collection there could leave a stale pointer.
+The probe shows an omitted root in pre-codegen IR, without demonstrating a runtime failure.
+
+### Dispatch changes in both backends
+
+- `alias` binds a closure block to a fresh variable and calls it.
+  `collision` gives the variable the ID of a separate continuation block.
+  The entry check follows the binding. Native and Wasm resolve a case label first.
+  Under `Local`, the target changes from closure case 1 to continuation case 2 (`u0:1`
+  to `u0:2`, Wasm code word 3 to 5).
+  Only the closure environment is supplied.
+- `detached-ok` adds an unreachable closed label to the arena.
+  `detached-dup` gives it the reachable closure block’s ID.
+  Validation walks the root, while the [native planner](../../lang/cranelift/src/plan.rs)
+  and [Wasm planner](../../lang/wasm-sps/src/emit.rs) collect cases from the whole arena.
+  The duplicate changes the same target numbers, this time selecting the closed label.
+  Native sorts equal IDs unstably, so a particular winner cannot be relied on.
+- `dup-var` and `distinct-var` both pass.
+  The duplicate binder on a sibling branch alone showed no native target change in this fixture.
+  Keep it separate from the demonstrated label collisions.
+
+### Code and data at typed uses
+
+The [entry checks](../../lang/stackir/src/low/contracts.rs) track code provenance.
+The [protocol checker](../../lang/stackir/src/low/protocols.rs) gives a bare block code evidence
+but an unknown value protocol.
+It also starts undeclared label bodies with an unknown stack.
+The following probes distinguish concrete contradictions from genuinely opaque inputs.
+
+| Control | Also accepted | Observation |
+| --- | --- | --- |
+| `sub-value` | `sub-block`, `sub-alias` | `Int64` subtraction decodes a code word as a box. Native loads through `func_addr` and Wasm loads through the wrapped code word. |
+| `open-good`, `open-alias-ok` | `open-bare`, `open-alias` | Opening a bare block reads closure fields at offsets 0 and 8. |
+| `env-product` | `env-int` | A one-field product pattern receives tagged `Int(7)` (word 15). A separate dev trace of the callee shows a field load through that word. |
+| `forward-good` | `forward-int`, `forward-bare`, `forward-pair-cont` | A local jump and `LetArg` hide the input to `OpenClosure`, including an ordinary pair containing continuation code. |
+| `join-cont` | `join-arg`, `join-tag`, `join-pair` | `OpenContinuation` after a local jump consumes an integer, tag or closure block as return code. `join-pair` supplies a bare block despite its name. |
+| `ext-ok` | `ext-unit`, `ext-tag`, `ext-block` | After the character argument, `CharCodepoint` uses the next word as return code. |
+
+`join-unknown` and `ext-opaque` supply an ambient suffix.
+Their acceptance alone shows no contradiction.
+The [word-entry reference](../../docs/references/compiler/src/closure-conversion/word-contracts-and-protocols.md)
+explicitly leaves dynamic shapes and external signatures to upstream checks.
+Strengthening these boundaries is a proposal.
+Wasm validation establishes instruction typing but cannot distinguish the roles of `i64` words.
+
+### Conservative roots
+
+`alias-live` spills one code binding. `open-live` keeps the environment and code across allocation.
+`stored-open` retains one package under `Boxed`, `Direct` and `Local`, and two bindings under `Shared`.
+`tag` and `cont-temp` each spill one temporary. The [collector](../../lang/host/src/gc.rs) ignores odd immediates
+and addresses outside managed space, including native code.
+These extra words alone show no invalid tracing.
+`raw-live` retains the box under `Boxed` and excludes the raw scalar under the three optimized policies.
+Keep the [root publication and reload rules](../../docs/references/compiler/src/native-runtime.md#managed-allocation).
+
+## Verification
+
+Rust 1.100.0, `aarch64-apple-darwin`, locked offline builds.
+The saved harness calls the public native and Wasm emitters and validates every Wasm module.
+Its ten copied native modules matched the reviewed revision after excluding the fixture driver and two print statements.
+The harness prints native case 0 under all four policies and selected Wasm instructions under `Local`.
+A separate temporary run printed all native cases to confirm the callee identities and `env-int` load.
+Original scratch files were preserved.
+
+Each profile ran 46 fixtures. Seven failed at construction as expected.
+`direct-cont` and `open-cont` failed entry kind, `direct-data` failed code provenance,
+`env-unit` failed environment arity, and `sub-unit`, `open-int` and `open-pair-cont` failed value protocols.
+The other 39 passed explicit validation and both emitters under `Boxed`, `Direct`,
+`Local` and `Shared` (156 fixture-policy pairs per profile).
+Both fresh logs matched both saved logs byte for byte.
+SHA-256 was `eaf1b9cf28141a28d8e24cba9edb2c6ae36e6c09d982ba1f0ffd7e3ca801a4cd`.
+
+Replay from the repository root with the original untracked scratch directory.
+The fixtures and driver occupy lines 220–281 of `scratch/main.rs`.
+The two trace points are in `scratch/lower.rs` (`live_root_variables`) and `scratch/module.rs`
+(before `define_function`).
+Use a copy to preserve the logs.
+For a different revision, refresh the instrumented modules before interpreting native traces.
+
+```sh
+set -e
+src=tasks/2026-12-26-code-reference-root-review/scratch
+out=$(mktemp -d)
+cp -R "$src"/*.rs "$src/plan" "$src/build.py" "$out/"
+python3 "$out/build.py" dev release
+for profile in dev release; do cmp "$src/$profile.log" "$out/$profile.log"; done
+```
+
+Focused tests passed in both profiles (155 per profile, 310 executions), including forced relocation,
+wide captures, closure and string collection, and interpreter/native/Wasm policy comparisons.
+The full workspace suite was outside scope.
+
+```sh
+set -e
+for profile in dev release; do
+  review_test() { cargo test --locked --offline --profile "$profile" "$@"; }
+  review_test -p zydeco-stackir --lib -- low::check::tests low::contracts::tests low::protocols::tests low::layout::tests
+  review_test -p zydeco-cranelift --lib
+  review_test -p zydeco-cranelift --test interprocedural_exec --test native_exec
+  review_test -p zydeco-wasm-sps --lib
+  review_test -p zydeco-host --lib -- gc::tests
+  review_test -p zydeco-tests --test suite -- native_gc:: representation_policies::
+done
+```
+
+## Remaining work
+
+1. Add the three identity pairs as regressions.
+   Reject ambiguous label/value IDs before liveness and dispatch.
+   Make both emitters plan the same validated case set or check every emitted case for collisions.
+   Preserve recursive self references and distinct aliases.
+   Check the precise error and offending ID.
+2. Keep real code references distinct from unknown data at scalar decodes, package openings and environment binding.
+   Follow known inputs through aliases and explicit label edges.
+   Preserve opening identity, unknown suffixes and existing rejection diagnostics.
+   Review returning host calls separately by signature.
+3. Independently check live managed bindings and temporaries at allocation and reification, including slow-path reloads.
+   Pair a forced moving collection on valid IR with a deliberately incomplete root set in a verifier test.
+   Preserve opaque payload exclusion, stack relocation and the existing ABI.
+   Keep malformed cases emission-only.
+4. Check whether compiler passes can produce these shapes using valid sources and `--verify-passes` in both profiles.
+   Public `try_new` and `validate` run in both profiles.
+   Internal release `from_pass` trusts its producer.
