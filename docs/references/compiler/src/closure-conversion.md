@@ -143,6 +143,12 @@ The [scalar planner](../../../../lang/stackir/src/low/scalar.rs) counts each var
 including each capture in the saved environment and each read of its fresh binding in the resumed body.
 `Together` sends the same events to independent observers.
 
+The emitters collect block and closed-label cases from the entire arena, including entries outside the root tree.
+Native liveness also excludes local labels from its GC roots.
+Before walking the root, the verifier checks that each block or `LetLabel` has a distinct `DefId`
+and that no value pattern binds any of those IDs.
+A `Value::Var` referring to its own block reads the label and remains valid.
+
 The [SPSLow variable rules](../../../../lang/stackir/src/low/variables.rs) extend the shared summaries,
 which compute bound patterns and free terms at exit.
 Block labels and entry words bind only their body; record openings and local bindings likewise remove definitions

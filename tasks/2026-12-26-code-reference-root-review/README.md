@@ -2,16 +2,34 @@
 
 - Status: in-progress
 - Reviewed: 2026-12-26 on `boost` at `bc54de0c624401cb7d1d17f5818eaaa202e547b8`
-- Scope: review complete. Regression tests and repairs remain open.
+- Scope: review and identity regressions complete.
+  Other code and data checks and root verification remain open.
 
-## Findings
+## Identity repair after `5d213e77`
 
-**Prioritize identity checks before changing GC policy.** A value and label can share a `DefId`
-in a publicly validated `SpsLowProgram`.
-This can suppress a live native root or redirect a call in either backend.
-The probes construct `Duplicating` IR by hand.
-Reachability from well-typed source is unproven. No malformed artifact was executed.
-This review changes no compiler, runtime, ABI or approved design.
+The [three regression pairs](../../lang/stackir/src/low/check/identity.rs) reproduced the failures in dev and release.
+Public construction and explicit validation now check label declarations across the entire arena,
+matching the scope of case collection.
+`root-collision` and `collision` return `LabelValueConflict` with the label and binding pattern.
+`detached-dup` returns `DuplicateLabel` with the conflicting ID.
+Recursive reads of the block label and distinct aliases remain valid.
+The release compiler still trusts internal `from_pass` output unless verification is requested.
+
+The 46 saved fixtures now yield ten rejections and 36 successes per profile.
+Only the three collision outcomes changed.
+The other 43 traces matched the original logs byte for byte.
+All 353 focused tests per profile passed, covering the StackIR, Cranelift and Wasm libraries, native execution,
+host GC, source GC, stack protocols, representation policies and callback returns.
+With `--verify-passes`, 32 native and Wasm runs of the closed-label
+and representation-policy fixtures matched the interpreter across both profiles and all four policies.
+No malformed program was executed.
+
+## Original findings at `bc54de0c`
+
+A value and label could share a `DefId` in a publicly validated `SpsLowProgram`.
+This could suppress a live native root or redirect a call in either backend.
+The probes construct `Duplicating` IR by hand. Reachability from well-typed source is unproven.
+No malformed artifact was executed.
 
 ### Missing native root
 
@@ -89,7 +107,7 @@ These extra words alone show no invalid tracing.
 `raw-live` retains the box under `Boxed` and excludes the raw scalar under the three optimized policies.
 Keep the [root publication and reload rules](../../docs/references/compiler/src/native-runtime.md#managed-allocation).
 
-## Verification
+## Original verification at `bc54de0c`
 
 Rust 1.100.0, `aarch64-apple-darwin`, locked offline builds.
 The saved harness calls the public native and Wasm emitters and validates every Wasm module.
@@ -106,7 +124,8 @@ The other 39 passed explicit validation and both emitters under `Boxed`, `Direct
 Both fresh logs matched both saved logs byte for byte.
 SHA-256 was `eaf1b9cf28141a28d8e24cba9edb2c6ae36e6c09d982ba1f0ffd7e3ca801a4cd`.
 
-Replay from the repository root with the original untracked scratch directory.
+Replay at `bc54de0c` from the repository root with the original untracked scratch directory.
+On the repaired revision, compare the two new logs to each other and expect the three new rejections above.
 The fixtures and driver occupy lines 220–281 of `scratch/main.rs`.
 The two trace points are in `scratch/lower.rs` (`live_root_variables`) and `scratch/module.rs`
 (before `define_function`).
@@ -141,19 +160,14 @@ done
 
 ## Remaining work
 
-1. Add the three identity pairs as regressions.
-   Reject ambiguous label/value IDs before liveness and dispatch.
-   Make both emitters plan the same validated case set or check every emitted case for collisions.
-   Preserve recursive self references and distinct aliases.
-   Check the precise error and offending ID.
-2. Keep real code references distinct from unknown data at scalar decodes, package openings and environment binding.
+1. Keep real code references distinct from unknown data at scalar decodes, package openings and environment binding.
    Follow known inputs through aliases and explicit label edges.
    Preserve opening identity, unknown suffixes and existing rejection diagnostics.
    Review returning host calls separately by signature.
-3. Independently check live managed bindings and temporaries at allocation and reification, including slow-path reloads.
+2. Independently check live managed bindings and temporaries at allocation and reification, including slow-path reloads.
    Pair a forced moving collection on valid IR with a deliberately incomplete root set in a verifier test.
    Preserve opaque payload exclusion, stack relocation and the existing ABI.
    Keep malformed cases emission-only.
-4. Check whether compiler passes can produce these shapes using valid sources and `--verify-passes` in both profiles.
+3. Check whether compiler passes can produce these shapes using valid sources and `--verify-passes` in both profiles.
    Public `try_new` and `validate` run in both profiles.
    Internal release `from_pass` trusts its producer.

@@ -31,6 +31,8 @@ pub enum SpsLowValidationError {
     ImplicitBlockCapture { label: DefId, captures: Vec<DefId> },
     #[error("SPSLow label {label:?} is bound more than once")]
     DuplicateLabel { label: DefId },
+    #[error("SPSLow label {label:?} is also bound as a value by pattern {pattern:?}")]
+    LabelValueConflict { label: DefId, pattern: VPatId },
     #[error("computation {compu:?} jumps to label {label:?} outside the tail that binds it")]
     UnboundLabel { compu: CompuId, label: DefId },
     #[error(
@@ -121,7 +123,6 @@ struct SpsLowValidator<'a> {
     fragment: SpsFragment,
     arena: &'a SpsLowInnerArena,
     error: Option<SpsLowValidationError>,
-    labels: IdBitSet<DefId>,
     blocks: Vec<ValueId>,
     /// Closed labels and their bodies, which must read no variable.
     closed_labels: Vec<(DefId, CompuId)>,
@@ -139,14 +140,43 @@ enum LabelScope {
 }
 
 impl<'a> SpsLowValidator<'a> {
+    /// Both backends collect cases from the entire arena, including detached blocks and
+    /// closed labels. Liveness also excludes local labels. Only binders compete with those
+    /// identities: a `Value::Var` can legitimately refer to its own block.
+    fn check_label_identities(arena: &SpsLowInnerArena) -> Result<(), SpsLowValidationError> {
+        let mut labels = IdBitSet::new();
+        for (_, value) in arena.values.iter() {
+            if let Value::Ext(ValueExt::Block(block)) = value
+                && !labels.insert(block.label)
+            {
+                return Err(SpsLowValidationError::DuplicateBlockLabel { label: block.label });
+            }
+        }
+        for (_, compu) in arena.compus.iter() {
+            if let Computation::Ext(CompuExt::LetLabel(binding)) = compu
+                && !labels.insert(binding.label)
+            {
+                return Err(SpsLowValidationError::DuplicateLabel { label: binding.label });
+            }
+        }
+        for (pattern, binder) in arena.vpats.iter() {
+            if let ValuePattern::Var(label) = binder
+                && labels.contains(*label)
+            {
+                return Err(SpsLowValidationError::LabelValueConflict { label: *label, pattern });
+            }
+        }
+        Ok(())
+    }
+
     fn validate(
         arena: &'a SpsLowInnerArena, root: CompuId, fragment: SpsFragment,
     ) -> Result<Variables, SpsLowValidationError> {
+        Self::check_label_identities(arena)?;
         let validator = Self {
             fragment,
             arena,
             error: None,
-            labels: IdBitSet::new(),
             blocks: Vec::new(),
             closed_labels: Vec::new(),
             scopes: Scopes::default(),
@@ -198,10 +228,7 @@ impl<'a> SpsLowValidator<'a> {
         }
         self.scopes.enter(node.id());
         match node {
-            | Node::Value(id, Value::Ext(ValueExt::Block(Block { label, .. }))) => {
-                if !self.labels.insert(*label) {
-                    return Err(SpsLowValidationError::DuplicateBlockLabel { label: *label });
-                }
+            | Node::Value(id, Value::Ext(ValueExt::Block(_))) => {
                 self.blocks.push(id);
                 self.scopes.push(node.id(), LabelScope::Block);
             }
@@ -215,9 +242,6 @@ impl<'a> SpsLowValidator<'a> {
                         body,
                         tail,
                     })) => {
-                        if !self.labels.insert(*label) {
-                            return Err(SpsLowValidationError::DuplicateLabel { label: *label });
-                        }
                         if *kind == LabelKind::Closed {
                             self.closed_labels.push((*label, *body));
                         }
@@ -298,6 +322,9 @@ impl Visitor<SpsLow> for SpsLowValidator<'_> {
         self.scopes.exit(node.id());
     }
 }
+
+#[cfg(test)]
+mod identity;
 
 #[cfg(test)]
 mod tests {
