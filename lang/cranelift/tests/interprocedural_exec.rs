@@ -570,6 +570,92 @@ fn check_int64_pair(
 }
 
 #[test]
+fn raw_int64_escapes_survive_collection_in_closed_label_captures() {
+    const BASE: i64 = 0x0000_7fff_0000_0000;
+    const DEPTH: i64 = 12_000;
+    const START: i64 = BASE + 8 * DEPTH;
+    let mut arena = SpsLowArena::default();
+    let [label, x, next, result, a, b, c, final_result] =
+        std::array::from_fn(|_| arena.admin.fresh_def());
+    let int = |n| Literal::Integer(IntegerLiteral::Int64(n));
+    let eq = ComparisonOp::Integer(IntegerType::Int64, ComparisonPredicate::Eq);
+
+    // On unwind, both copies of x must agree and next must equal the returned counter.
+    let restored = a.build(&mut arena, None);
+    let mut check = resume_continuation(&mut arena, restored);
+    for pair in [[a, c], [b, result]] {
+        check = CompareBranch {
+            operation: eq,
+            operands: pair.map(|def| def.build(&mut arena, None)),
+            when_true: check,
+            when_false: exit_with(&mut arena, 42),
+        }
+        .build(&mut arena, None);
+        check = guard_branch(&mut arena, check);
+    }
+
+    // The pinned parameter escapes twice. Its local successor escapes once and also
+    // travels raw on the backedge. Three boxes per frame force GC between captures.
+    let fields = [x, next, x].map(|def| def.build(&mut arena, None));
+    let pats = [a, b, c].map(|def| def.build(&mut arena, None));
+    let env = VCons::new(fields.into()).build(&mut arena, None);
+    let env_pat = VCons::new(pats.into()).build(&mut arena, None);
+    let result_pat = result.build(&mut arena, None);
+    let stack = StackVar.build(&mut arena, None);
+    let stack = push_continuation(&mut arena, result_pat, env_pat, env, check, stack);
+    let arg: ValueId = next.build(&mut arena, None);
+    let stack = Cons(arg, stack).build(&mut arena, None);
+    let recur = JumpLabel { label, stack }.build(&mut arena, None);
+    let step = Primitive {
+        operation: PrimitiveOp::Integer(IntegerType::Int64, IntegerArithmetic::Sub),
+        operands: [x.build(&mut arena, None), int(8).build(&mut arena, None)],
+    }
+    .build(&mut arena, None);
+    let base = x.build(&mut arena, None);
+    let body = CompareBranch {
+        operation: eq,
+        operands: [x.build(&mut arena, None), int(BASE).build(&mut arena, None)],
+        when_true: resume_continuation(&mut arena, base),
+        when_false: recur,
+    }
+    .build(&mut arena, None);
+    let body = guard_branch(&mut arena, body);
+    // Compute next even in the base case, where eagerly boxing it would waste one box.
+    let body = LetValue { binder: next.build(&mut arena, None), bindee: step, tail: body }
+        .build(&mut arena, None);
+    let pat = typed_var_pat(&mut arena, x, PrimitiveType::Integer(IntegerType::Int64));
+    let body = build_let_args(&mut arena, &[pat], body);
+
+    let done = CompareBranch {
+        operation: eq,
+        operands: [final_result.build(&mut arena, None), int(START).build(&mut arena, None)],
+        when_true: exit_with(&mut arena, 0),
+        when_false: exit_with(&mut arena, 43),
+    }
+    .build(&mut arena, None);
+    let done = guard_branch(&mut arena, done);
+    let result_pat = final_result.build(&mut arena, None);
+    let env_pat = Hole.build(&mut arena, None);
+    let env = Triv.build(&mut arena, None);
+    let stack = StackVar.build(&mut arena, None);
+    let stack = push_continuation(&mut arena, result_pat, env_pat, env, done, stack);
+    let stack = Cons(int(START).build(&mut arena, None), stack).build(&mut arena, None);
+    let tail = JumpLabel { label, stack }.build(&mut arena, None);
+    let root = LetLabel { label, kind: LabelKind::Closed, recursive: true, body, tail }
+        .build(&mut arena, None);
+    let program = SpsLowProgram::try_new(arena, root, SpsFragment::BranchJoin).unwrap();
+    for &strategy in RepresentationStrategy::ALL {
+        let (out, metrics) = compile_and_run(&program, strategy);
+        assert_run_ok(&out);
+        assert!(metrics.collections > 0, "{strategy}: {metrics:?}");
+        if strategy != RepresentationStrategy::Boxed {
+            // Only the three escapes per frame and the base result need opaque boxes.
+            assert_eq!(metrics.allocated_bytes, (3 * DEPTH as u64 + 1) * 16, "{strategy}");
+        }
+    }
+}
+
+#[test]
 fn closed_label_forced_gc_mid_recursion_relocates_stack_and_word_params() {
     // Enough recursive frames holding fresh heap tuples (plus one word-param tuple and one
     // raw Int64 accumulator) to trigger multiple Cheney nursery collections mid-recursion.

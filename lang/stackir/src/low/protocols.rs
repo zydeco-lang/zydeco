@@ -3,6 +3,10 @@
 use super::syntax::*;
 use crate::protocol::{ProtocolGraphError, StackProtocol, ValueProtocol};
 use std::collections::HashMap;
+use zydeco_syntax::scalar::ScalarType;
+
+mod flow;
+pub use flow::{ScalarFlow, ScalarSource};
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ProtocolError {
@@ -14,6 +18,19 @@ pub enum ProtocolError {
     Stack { compu: CompuId, expected: StackProtocol, found: StackProtocol },
     #[error("value {value:?} requires protocol {expected}, found {found}")]
     Value { value: ValueId, expected: ValueProtocol, found: ValueProtocol },
+    #[error(
+        "jump {jump:?} to {label:?} arm {arm:?} supplies {value:?} ({found}) at slot {slot}, but {use_site:?} requires {expected:?}"
+    )]
+    ScalarArgument {
+        label: DefId,
+        arm: Option<usize>,
+        slot: usize,
+        jump: CompuId,
+        value: ValueId,
+        expected: ScalarType,
+        found: ValueProtocol,
+        use_site: ValueId,
+    },
     #[error("parameter {pattern:?} requires protocol {expected}, found {found}")]
     Parameter { pattern: VPatId, expected: ValueProtocol, found: ValueProtocol },
     #[error("computation {compu:?} requires a codata protocol, found {found}")]
@@ -67,9 +84,14 @@ struct Context {
 
 pub(super) struct ProtocolValidator<'a> {
     arena: &'a SpsLowInnerArena,
+    checks: flow::ScalarChecks,
 }
 
 impl<'a> ProtocolValidator<'a> {
+    fn new(arena: &'a SpsLowInnerArena) -> Self {
+        Self { arena, checks: Default::default() }
+    }
+
     pub(super) fn validate(
         arena: &'a SpsLowInnerArena, root: CompuId,
     ) -> Result<(), ProtocolError> {
@@ -92,7 +114,9 @@ impl<'a> ProtocolValidator<'a> {
         for stack in cases.chain(arena.label_protocols.iter().map(|(_, stack)| stack)) {
             arena.protocols.validate_stack(stack)?;
         }
-        Self { arena }.compu(root, Context::default())
+        let mut validator = Self::new(arena);
+        validator.compu(root, Context::default())?;
+        validator.checks.check(arena)
     }
 
     fn check_stack(
@@ -106,9 +130,10 @@ impl<'a> ProtocolValidator<'a> {
     }
 
     fn check_value(
-        &self, value: ValueId, expected: &ValueProtocol, found: &ValueProtocol,
+        &mut self, value: ValueId, expected: &ValueProtocol, found: &ValueProtocol,
     ) -> Result<(), ProtocolError> {
         if self.arena.protocols.values_agree(expected, found) {
+            self.checks.require(self.arena, value, expected);
             Ok(())
         } else {
             Err(ProtocolError::Value { value, expected: expected.clone(), found: found.clone() })
@@ -182,7 +207,7 @@ impl<'a> ProtocolValidator<'a> {
         })
     }
 
-    fn value(&self, id: ValueId, context: &Context) -> Result<ValueFact, ProtocolError> {
+    fn value(&mut self, id: ValueId, context: &Context) -> Result<ValueFact, ProtocolError> {
         zydeco_foundation::stack::maybe_grow(|| {
             let mut fact = match &self.arena.values[&id] {
                 | Value::Var(def) => context.values.get(def).cloned().unwrap_or_default(),
@@ -276,7 +301,7 @@ impl<'a> ProtocolValidator<'a> {
         })
     }
 
-    fn stack(&self, id: StackId, context: &Context) -> Result<StackProtocol, ProtocolError> {
+    fn stack(&mut self, id: StackId, context: &Context) -> Result<StackProtocol, ProtocolError> {
         zydeco_foundation::stack::maybe_grow(|| {
             Ok(match &self.arena.stacks[&id] {
                 | Stack::Var(_) => context.stack.runtime_head().clone(),
@@ -303,7 +328,9 @@ impl<'a> ProtocolValidator<'a> {
         })
     }
 
-    fn case(&self, id: CompuId, case: &SCoMatch, context: Context) -> Result<(), ProtocolError> {
+    fn case(
+        &mut self, id: CompuId, case: &SCoMatch, context: Context,
+    ) -> Result<(), ProtocolError> {
         zydeco_foundation::stack::maybe_grow(|| {
             let SCoMatch { scrut, arms } = case;
             let supplied = self.stack(*scrut, &context)?;
@@ -367,9 +394,10 @@ impl<'a> ProtocolValidator<'a> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn compu(&self, mut id: CompuId, mut context: Context) -> Result<(), ProtocolError> {
+    fn compu(&mut self, mut id: CompuId, mut context: Context) -> Result<(), ProtocolError> {
         zydeco_foundation::stack::maybe_grow(|| {
             loop {
+                self.checks.flow.record(self.arena, id);
                 match &self.arena.compus[&id] {
                     | Computation::Memory(MemoryStep::Load { scalar, address, result, next }) => {
                         let address_fact = self.value(*address, &context)?;
@@ -429,11 +457,12 @@ impl<'a> ProtocolValidator<'a> {
                         self.compu(*body, Context { stack, ..context.clone() })?;
                         id = *tail;
                     }
-                    | Computation::Ext(CompuExt::JumpLabel(JumpLabel { label, stack })) => {
+                    | Computation::Ext(CompuExt::JumpLabel(jump @ JumpLabel { label, stack })) => {
                         let found = self.stack(*stack, &context)?;
                         if let Some(expected) = self.arena.label_protocols.get(label) {
                             self.check_stack(id, expected, &found)?;
                         }
+                        self.checks.jump(self.arena, jump, &found);
                         return Ok(());
                     }
                     | Computation::ProductMatch(SProductMatch { scrut, binder, body })
@@ -588,6 +617,8 @@ mod tests {
             );
         }
     }
+
+    mod arguments;
 
     #[test]
     fn arithmetic_checks_tagged_and_boxed_operands_on_both_sides() {
@@ -745,7 +776,7 @@ mod tests {
                 ),
                 ..Context::default()
             };
-            let checked = ProtocolValidator { arena: &arena.inner }.compu(root, context);
+            let checked = ProtocolValidator::new(&arena.inner).compu(root, context);
             match rejected {
                 | None => checked.unwrap(),
                 | Some(index @ (0 | 1)) => assert!(
@@ -789,7 +820,7 @@ mod tests {
                 values: HashMap::from([(base, ValueFact::with_protocol(ValueProtocol::Address))]),
                 ..Context::default()
             };
-            let checked = ProtocolValidator { arena: &arena.inner }.compu(root, context);
+            let checked = ProtocolValidator::new(&arena.inner).compu(root, context);
             if store_type == IntegerType::Int64 {
                 checked.unwrap();
             } else {
@@ -820,7 +851,7 @@ mod tests {
                 values: HashMap::from([(definition, ValueFact::with_protocol(base_protocol))]),
                 ..Context::default()
             };
-            let result = ProtocolValidator { arena: &arena.inner }.value(value, &context);
+            let result = ProtocolValidator::new(&arena.inner).value(value, &context);
             if valid {
                 assert_eq!(result.unwrap().protocol, ValueProtocol::Address);
             } else {

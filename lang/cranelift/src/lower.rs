@@ -91,6 +91,7 @@ pub(crate) fn emit_case(
     plan: &ModulePlan<'_>, symbols: &mut DeclaredSymbols, module: &mut ObjectModule,
     func: &mut Function, fb_ctx: &mut FunctionBuilderContext, case: Case,
 ) -> Result<(), EmitError> {
+    let raw_scalars = RawScalarPlan::analyze(plan, case)?;
     let mut builder = FunctionBuilder::new(func, fb_ctx);
     let entry_block = builder.create_block();
     builder.append_block_params_for_function_params(entry_block);
@@ -108,7 +109,7 @@ pub(crate) fn emit_case(
         module,
         builder,
         liveness: CaseLiveness::analyze(plan, case),
-        raw_scalars: RawScalarPlan::analyze(plan, case),
+        raw_scalars,
         vmctx,
         sps_sp,
         constructor_tag: None,

@@ -162,6 +162,26 @@ The [native closed-label convention](#closed-label-arguments) also uses `RawScal
 Code references, the opaque suffix and liveness across collection lie outside the block data prefix.
 The [acceptance checks](../../../../CONTRIBUTING.md#verify-physical-block-entries) exercise both emitters.
 
+### Scalar Agreement Through Labels
+
+A typed subtraction needs the same input encoding whether its argument travels in a register or on the stack.
+For example, a jump supplying `7:Int` cannot feed `sub<Int64>` through a label parameter.
+Decoding the tagged word as a box would read through the address `15`.
+
+The [protocol walk](../../../../lang/stackir/src/low/protocols.rs) records scalar requirements from arithmetic,
+comparisons, memory stores, address displacements and declared contracts.
+It follows [argument sources](../../../../lang/stackir/src/low/protocols/flow.rs) backward
+through variable copies and the explicit stack prefix at each jump.
+Each leading ambient `LetArg` consumes one logical slot, including ignored binders.
+An explicit destructor tag selects its own `CoCase` arm.
+An unknown suffix or continuation package ends the correspondence.
+These rules apply before fusion and independently of either target’s register budgets.
+
+The worklist visits each definition and required type once, including recursive copies.
+A contradictory edge identifies the jump, label, arm, slot, supplied value, expected type and original use.
+Unknown inputs leave other known predecessors subject to the same check.
+An unused parameter can still accept heterogeneous words when the label declares no scalar requirement.
+
 ### Closed-Label Arguments
 
 A closed label has one signature for all incoming jumps.
@@ -198,6 +218,13 @@ A destructor tag, continuation package, expanded capture or opaque ambient stack
 Native `Boxed`, unselected native labels and [WebAssembly](webassembly.md) use `StackOnly`.
 They keep the original body and the entire incoming stack.
 Both targets resolve the label before applying its transport, so a missing label remains an error.
+
+A raw scalar parameter needs a concrete producer of its exact type on every incoming edge.
+A pattern suggests a type for selection.
+The planner follows each variable to its definition and uses the literal, verified primitive result,
+load or entry evidence even when an occurrence carries a stale annotation.
+A recursive copy needs a concrete seed. Conflicting, missing or unproved inputs leave ordinary transport available,
+including a `Word` slot for an unused parameter.
 
 Before declaring functions,
 the [native verifier](../../../../lang/cranelift/src/plan/verify.rs) checks the ordered patterns,

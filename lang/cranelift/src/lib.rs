@@ -22,6 +22,7 @@ use zydeco_syntax::{ForeignImport, ForeignLibraryName, ForeignSymbolName, UnitIm
 
 pub use module::emit_guard_object;
 pub use plan::ClosedLabelError;
+pub use raw_scalars::RawScalarError;
 pub use zydeco_stackir::low::layout::ValueRep as ClosedParamAbi;
 
 /// Target CPU architecture supported by `zydeco-cranelift`.
@@ -154,6 +155,8 @@ pub enum EmitError {
     Layout(#[from] LayoutError),
     #[error(transparent)]
     ClosedLabel(#[from] ClosedLabelError),
+    #[error(transparent)]
+    RawScalar(#[from] RawScalarError),
     #[error(transparent)]
     Word(#[from] WordError),
     #[error("Cranelift target setup failed: {0}")]

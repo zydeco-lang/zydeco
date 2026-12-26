@@ -272,7 +272,10 @@ implementation proceeds in four self-contained milestones:
   these words from native direct scalars (M6.4). Shared `ValueRep` groups now preserve logical arguments across the
   native direct prefix and stack-only closed-label transports (M6.5). SPSLow now checks arithmetic operand protocols,
   and both emitters derive [scalar conversions](../references/compiler/src/native-runtime.md#scalar-value-boundaries)
-  from verified regions (M6.6).
+  from verified regions (M6.6). SPSLow follows
+  [scalar requirements through labels](../references/compiler/src/representation-and-scalar-regions.md#scalar-agreement-through-labels),
+  and Cranelift checks [raw definitions](../references/compiler/src/native-emission.md#activation-lifetime) before SSA
+  binding and root filtering (M6.7).
 - **M7 — `PinnedTail` unboxed continuation returns.** Allow known `Continuation` blocks and their callers
   to agree on `RawScalar`, `Tuple`, and `SplitCtor` result representations in `SPSLow`.
   Verify `tree_sum_i64(20)` drops from `50.3 MB` (`191` collections) to `0 B` allocation (`0` collections),

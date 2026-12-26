@@ -9,6 +9,7 @@ use zydeco_stackir::SpsLowProgram;
 use zydeco_stackir::low::layout::{
     CallLayout, ClosedLabelTransport, ClosedParameter, StackWord, ValueRep,
 };
+use zydeco_stackir::low::protocols::{ScalarFlow, ScalarSource};
 use zydeco_stackir::low::representation::{RepresentationPolicy, RepresentationStrategy};
 use zydeco_stackir::low::scalar::ScalarPlans;
 use zydeco_stackir::low::syntax::{
@@ -18,7 +19,7 @@ use zydeco_stackir::low::syntax::{
 use zydeco_stackir::protocol::ValueProtocol;
 use zydeco_syntax::scalar::ScalarType;
 use zydeco_syntax::{
-    ForeignImport, ForeignLibraryName, HostOp, Literal, PrimitiveOp, PrimitiveType, UnitImport,
+    ForeignImport, ForeignLibraryName, HostOp, Literal, PrimitiveType, UnitImport,
 };
 
 pub(crate) const MAX_CLOSED_LABEL_REGS: usize = 8;
@@ -57,6 +58,7 @@ pub(crate) struct ModulePlan<'p> {
     pub(crate) cases: Vec<Case>,
     pub(crate) case_labels: HashMap<DefId, usize>,
     closed_labels: HashMap<DefId, ClosedLabelAbi>,
+    def_scalars: HashMap<DefId, ScalarState>,
     pub(crate) static_strings: Vec<StaticStringLiteral>,
     pub(crate) string_indices: HashMap<ValueId, usize>,
     pub(crate) host_roles: BTreeSet<HostOp>,
@@ -85,6 +87,7 @@ impl<'p> ModulePlan<'p> {
         Ok(Self {
             arena,
             cases,
+            def_scalars: facts.def_scalars,
             case_labels,
             closed_labels,
             static_strings,
@@ -97,6 +100,13 @@ impl<'p> ModulePlan<'p> {
             layout,
             scalars,
         })
+    }
+
+    pub(crate) fn scalar_type(&self, def: DefId) -> Option<ScalarType> {
+        match self.def_scalars.get(&def) {
+            | Some(ScalarState::Scalar(ty)) => Some(*ty),
+            | _ => None,
+        }
     }
 
     pub(crate) fn is_code_label(&self, def: DefId) -> bool {
@@ -121,14 +131,14 @@ impl<'p> ModulePlan<'p> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ScalarState {
+pub(crate) enum ScalarState {
     Top,
     Scalar(ScalarType),
     Boxed,
 }
 
 impl ScalarState {
-    fn meet(self, other: Self) -> Self {
+    pub(crate) fn meet(self, other: Self) -> Self {
         match (self, other) {
             | (Self::Top, x) | (x, Self::Top) => x,
             | (Self::Scalar(a), Self::Scalar(b)) if a == b => Self::Scalar(a),
@@ -152,13 +162,6 @@ fn scalar_of_protocol(protocol: &ValueProtocol) -> Option<ScalarType> {
     }
 }
 
-fn scalar_of_op(op: PrimitiveOp) -> ScalarType {
-    match op {
-        | PrimitiveOp::Integer(ty, _) => ScalarType::Integer(ty),
-        | PrimitiveOp::Float(ty, _) => ScalarType::Float(ty),
-    }
-}
-
 struct ClosedLabelCollector<'a> {
     arena: &'a SpsLowArena,
     case_labels: &'a HashMap<DefId, usize>,
@@ -172,7 +175,6 @@ struct ClosedLabelCollector<'a> {
     value_ref_labels: HashSet<DefId>,
     unboxed_tuple_vars: HashMap<DefId, usize>,
     def_scalars: HashMap<DefId, ScalarState>,
-    def_aliases: Vec<(DefId, DefId)>,
 }
 
 impl<'a> ClosedLabelCollector<'a> {
@@ -197,15 +199,16 @@ impl<'a> ClosedLabelCollector<'a> {
             value_ref_labels: HashSet::new(),
             unboxed_tuple_vars: HashMap::new(),
             def_scalars: HashMap::new(),
-            def_aliases: Vec::new(),
         };
-        if strategy == RepresentationStrategy::Boxed || facts.closed_defs.is_empty() {
+        if strategy == RepresentationStrategy::Boxed {
             return facts;
         }
 
         // Emission compiles even uncalled cases. Their jumps constrain a reachable target's
         // signature, but must not make a dead target eligible for specialization.
-        for (_, compu) in arena.inner.compus.iter() {
+        let mut flow = ScalarFlow::default();
+        for (id, compu) in arena.inner.compus.iter() {
+            flow.record(&arena.inner, id);
             if let Computation::Ext(sps::CompuExt::JumpLabel(jump)) = compu
                 && facts.closed_defs.contains(&jump.label)
             {
@@ -230,7 +233,7 @@ impl<'a> ClosedLabelCollector<'a> {
             }
             facts.visit_compu(case.body);
         }
-        facts.propagate_aliases();
+        facts.propagate_scalars(flow);
         facts
     }
 
@@ -273,21 +276,6 @@ impl<'a> ClosedLabelCollector<'a> {
             && self.reachable_cases.insert(idx)
         {
             self.worklist.push(idx);
-        }
-    }
-
-    fn value_scalar_hint(&self, val: ValueId) -> Option<ScalarState> {
-        if let Some(proto) = self.arena.inner.value_protocols.get(val)
-            && !matches!(proto, ValueProtocol::Unknown)
-        {
-            return Some(scalar_of_protocol(proto).map_or(ScalarState::Boxed, ScalarState::Scalar));
-        }
-        match &self.arena.inner.values[&val] {
-            | Value::Literal(lit) => {
-                Some(ScalarType::of_literal(lit).map_or(ScalarState::Boxed, ScalarState::Scalar))
-            }
-            | Value::Primitive(prim) => Some(ScalarState::Scalar(scalar_of_op(prim.operation))),
-            | _ => None,
         }
     }
 
@@ -483,50 +471,89 @@ impl<'a> ClosedLabelCollector<'a> {
             self.unboxed_tuple_vars.insert(def, items.len());
             return;
         }
-        if let Some(hint) = self.value_scalar_hint(bindee) {
-            self.record_def_state(def, hint);
-        } else if let Value::Var(src) = self.arena.inner.values[&bindee]
-            && !self.case_labels.contains_key(&src)
-        {
-            self.def_aliases.push((def, src));
-        } else {
-            self.record_def_state(def, ScalarState::Boxed);
+        // Aliases take their evidence from the source in propagate_scalars.
+        if !matches!(self.arena.inner.values[&bindee], Value::Var(_)) {
+            self.def_scalars.insert(def, self.producer(bindee));
         }
     }
 
-    fn propagate_aliases(&mut self) {
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &(dst, src) in &self.def_aliases {
-                let src_state = self.def_scalars.get(&src).copied().unwrap_or(ScalarState::Boxed);
-                let prev = self.def_scalars.get(&dst).copied().unwrap_or(ScalarState::Top);
-                let next = prev.meet(src_state);
-                if next != prev {
-                    self.def_scalars.insert(dst, next);
-                    changed = true;
+    fn producer(&self, value: ValueId) -> ScalarState {
+        match &self.arena.inner.values[&value] {
+            | Value::Literal(lit) => {
+                ScalarType::of_literal(lit).map_or(ScalarState::Boxed, ScalarState::Scalar)
+            }
+            | Value::Primitive(_) => {
+                ScalarState::Scalar(self.scalars.call(value).program.region().output)
+            }
+            | Value::Var(def)
+                if !self.case_labels.contains_key(def)
+                    && !self.layout.unboxing().unboxed_vars.contains_key(def) =>
+            {
+                self.def_scalars.get(def).copied().unwrap_or(ScalarState::Boxed)
+            }
+            | _ => ScalarState::Boxed,
+        }
+    }
+
+    fn propagate_scalars(&mut self, flow: ScalarFlow) {
+        // A pattern can suggest a representation, but never seed a forwarding cycle.
+        let sources = flow.finish(&self.arena.inner);
+        for &def in sources.keys() {
+            self.def_scalars.insert(def, ScalarState::Top);
+        }
+        let mut users = HashMap::<DefId, Vec<DefId>>::new();
+        for (def, source) in sources {
+            let state = match source {
+                | ScalarSource::Alias(src) => {
+                    users.entry(src).or_default().push(def);
+                    continue;
+                }
+                | ScalarSource::Parameter { incoming, complete: true, .. } => {
+                    incoming.into_iter().fold(ScalarState::Top, |state, (_, value)| {
+                        if let Value::Var(src) = self.arena.inner.values[&value] {
+                            users.entry(src).or_default().push(def);
+                            state
+                        } else {
+                            state.meet(self.producer(value))
+                        }
+                    })
+                }
+                | ScalarSource::Parameter { .. } => ScalarState::Boxed,
+            };
+            self.def_scalars.insert(def, state);
+        }
+
+        let mut work: Vec<_> = users.keys().copied().collect();
+        self.propagate(&users, &mut work);
+        // Any remaining Top is a copy cycle without a concrete producer. Its users
+        // must fall back even if a separate edge supplies a known scalar.
+        for (&def, state) in &mut self.def_scalars {
+            if *state == ScalarState::Top {
+                *state = ScalarState::Boxed;
+                work.push(def);
+            }
+        }
+        self.propagate(&users, &mut work);
+    }
+
+    fn propagate(&mut self, users: &HashMap<DefId, Vec<DefId>>, work: &mut Vec<DefId>) {
+        while let Some(src) = work.pop() {
+            let state = self.def_scalars.get(&src).copied().unwrap_or(ScalarState::Boxed);
+            if let Some(dests) = users.get(&src) {
+                for &dst in dests {
+                    let prev = self.def_scalars[&dst];
+                    let next = prev.meet(state);
+                    if next != prev {
+                        self.def_scalars.insert(dst, next);
+                        work.push(dst);
+                    }
                 }
             }
         }
     }
 
     fn arg_matches_scalar(&self, val: ValueId, expected: ScalarType) -> bool {
-        if let Some(proto) = self.arena.inner.value_protocols.get(val)
-            && !matches!(proto, ValueProtocol::Unknown)
-            && scalar_of_protocol(proto) != Some(expected)
-        {
-            return false;
-        }
-        match &self.arena.inner.values[&val] {
-            | Value::Literal(lit) => ScalarType::of_literal(lit) == Some(expected),
-            | Value::Primitive(prim) => scalar_of_op(prim.operation) == expected,
-            | Value::Var(def) => {
-                !self.case_labels.contains_key(def)
-                    && !self.layout.unboxing().unboxed_vars.contains_key(def)
-                    && self.def_scalars.get(def) == Some(&ScalarState::Scalar(expected))
-            }
-            | _ => false,
-        }
+        self.producer(val) == ScalarState::Scalar(expected)
     }
 
     fn arg_matches_tuple(&self, val: ValueId, arity: usize) -> bool {
@@ -837,7 +864,7 @@ mod tests {
             let live = CaseLiveness::analyze(&plan, case);
             assert!(live.live_defs(when_true).eq([x, y]), "{strategy}");
             assert!(live.live_defs(when_false).next().is_none(), "{strategy}");
-            let raw = RawScalarPlan::analyze(&plan, case);
+            let raw = RawScalarPlan::analyze(&plan, case).unwrap();
             assert_eq!(raw.contains(a), strategy != RepresentationStrategy::Boxed);
             assert!(!raw.contains(b), "{strategy} must pop the shortfall as a word");
             assert!(!raw.contains(x) && !raw.contains(y), "{strategy} must root both captures");

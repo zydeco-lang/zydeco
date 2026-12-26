@@ -47,6 +47,8 @@ of each arithmetic primitive against its exact scalar type before region plannin
 For example, `7:Int` is a tagged word, while `7:Int64` points to an opaque box.
 Even `UInt64` and `Int64`, which share a box layout, require distinct arithmetic types.
 A known mismatch identifies the operand and its expected and inferred protocols.
+[Argument agreement](representation-and-scalar-regions.md#scalar-agreement-through-labels) follows these requirements
+through aliases and explicit jumps to local and closed labels.
 An unknown protocol remains compatible with ordinary word transport and provides no evidence for raw specialization.
 [Public construction and explicit validation](../../../../lang/stackir/src/low/check.rs) run these checks
 in both profiles.

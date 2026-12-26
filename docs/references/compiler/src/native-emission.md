@@ -67,10 +67,18 @@ over both `OpaqueBox` (`Int64`, `UInt64`, `Float64`) and `Immediate` (`Int`, `UI
 `Int8..32`, `UInt8..32`, `Float32`) scalars.
 Phase 1 proves single-type scalar definitions across `LetValue`, `MemoryStep::Load`,
 and peeled local label or `CoCase` arm parameters.
-It reads integer and floating-point types directly from `pattern_protocols` so a case-entry `Int` bound,
-for example, can be decoded once at loop entry while the loop parameter stays raw.
-Phase 2 retains definitions whose escapes are profitable (at most one same-or-outer-depth escape for `OpaqueBox`,
-or `escape_count <= 1 + raw_uses` at same-or-outer depth for zero-allocation `Immediate` scalars).
+For definitions outside the case,
+it uses the [module’s producer evidence](representation-and-scalar-regions.md#closed-label-arguments).
+A short argument prefix or dynamic arm fallback keeps the affected parameters as ordinary words.
+Phase 2 retains definitions with no escapes. A definition with ordinary escapes must also have a raw use,
+and all escapes must occur at the same or an outer loop depth.
+`OpaqueBox` allows one escape and `Immediate` allows at most `1 + raw_uses`.
+
+Before SSA binding or root filtering, the planner checks every selected type
+against the retained proof and every typed use.
+A closed raw parameter must match its verified slot and remain selected even if it escapes repeatedly.
+An optional local definition may stay ordinary.
+An invalid selection yields `EmitError::RawScalar` in both profiles.
 Promoted definitions stay in raw `I64`, `F32`, or `F64` Cranelift `Variable`s across arithmetic,
 comparisons, `MemoryStep::{Load, Store}`, `MemoryCall`, `AddrOffset` byte displacements, and peeled jumps,
 boxing or tagging only at escaping uses and excluding all promoted `DefId`s from GC root spilling.

@@ -146,8 +146,8 @@ done
 
 Run the [scalar boundary checks](docs/references/compiler/src/native-runtime.md#scalar-value-boundaries)
 in both profiles.
-These cover operand diagnostics, conversion order, native allocations, Wasm instructions,
-collection and arithmetic failures.
+These cover operand and jump diagnostics, conversion order, forged raw definitions, ordinary word fallbacks,
+native allocations, Wasm instructions, collection and arithmetic failures.
 The pass inspection test also enables `--verify-passes`.
 
 ```sh
@@ -158,6 +158,7 @@ for profile in dev release; do
     cargo test --locked --offline --profile "$profile" -p zydeco-syntax --lib -- scalar::tests word::tests
     cargo test --locked --offline --profile "$profile" -p zydeco-stackir --lib -- \
         low::scalar::tests low::protocols::tests
+    cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --lib
     cargo test --locked --offline --profile "$profile" -p zydeco-cranelift --test interprocedural_exec
     cargo test --locked --offline --profile "$profile" -p zydeco-wasm-sps --lib -- scalar_conversions
     cargo test --locked --offline --profile "$profile" -p zydeco-cli --test passes -- \

@@ -6,7 +6,7 @@
 //! `AddrOffset`, and peeled local `LetLabel` / `CoCase` arm parameters. Every promoted `DefId`
 //! is excluded from GC root spilling (`live_root_variables`).
 
-use crate::plan::{Case, ModulePlan};
+use crate::plan::{Case, ModulePlan, ScalarState};
 use cranelift_codegen::ir::{Type, types};
 use std::collections::{HashMap, HashSet};
 use zydeco_machine::word::ScalarRepresentation;
@@ -16,10 +16,12 @@ use zydeco_stackir::low::syntax::{
     self as sps, CompuId, Computation, DefId, LabelKind, SpsLowArena, Stack, StackId, VPatId,
     Value, ValueExt, ValueId, ValuePattern,
 };
-use zydeco_stackir::protocol::ValueProtocol;
 use zydeco_syntax::primitive::ComparisonOp;
 use zydeco_syntax::scalar::ScalarType;
-use zydeco_syntax::{FloatType, IntegerType, PrimitiveType};
+use zydeco_syntax::{FloatType, IntegerType};
+
+#[cfg(test)]
+mod tests;
 
 pub(crate) const MAX_PEELED_LABEL_ARGS: usize = 16;
 
@@ -85,54 +87,27 @@ pub(crate) fn raw_clif_type(ty: ScalarType) -> Type {
     }
 }
 
-/// Per-case set of `DefId`s held as raw unboxed 64-bit scalars (`I64` or `F64`).
-#[derive(Default)]
+/// An inconsistency between raw SSA bindings and the scalar types proved for one case.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RawScalarError {
+    #[error("raw definition {def:?} expected {expected:?}, found {actual:?}")]
+    Definition { def: DefId, expected: Option<ScalarType>, actual: Option<ScalarType> },
+    #[error("raw use of {def:?} expects {expected:?}, found {actual:?}")]
+    Use { def: DefId, expected: ScalarType, actual: ScalarType },
+}
+
+/// Per-case definitions held as raw unboxed scalars (`I64`, `F32` or `F64`).
+#[derive(Debug, Default)]
 pub(crate) struct RawScalarPlan {
     raw_defs: HashMap<DefId, ScalarType>,
 }
 
 impl RawScalarPlan {
-    pub(crate) fn analyze(plan: &ModulePlan<'_>, case: Case) -> Self {
+    pub(crate) fn analyze(plan: &ModulePlan<'_>, case: Case) -> Result<Self, RawScalarError> {
         if !plan.raw_scalars_enabled() {
-            return Self::default();
+            return Ok(Self::default());
         }
-        let mut collector = Collector {
-            arena: plan.arena,
-            plan,
-            def_origins: HashMap::new(),
-            def_loop_depth: HashMap::new(),
-            pinned_raw: HashSet::new(),
-            known_boxed_scalars: HashMap::new(),
-            local_labels: HashMap::new(),
-            uses: HashMap::new(),
-            visited: HashSet::new(),
-        };
-        let mut start_body = case.body;
-        if let Some(entry) = case.entry {
-            for (_, pat) in plan.layout.entry_abi(entry).bindings() {
-                collector.record_pattern_protocols(pat);
-            }
-        } else if let Some(label) = case.label
-            && let Some(closed) = plan.closed_label(label)
-        {
-            for &ClosedParameter { rep, pattern: pat } in closed.parameters() {
-                match rep {
-                    | ValueRep::RawScalar(ty) => {
-                        if let ValuePattern::Var(def) = plan.arena.inner.vpats[&pat] {
-                            collector.def_origins.insert(def, DefOrigin::Fixed(ty));
-                            collector.def_loop_depth.insert(def, 0);
-                            collector.pinned_raw.insert(def);
-                        }
-                    }
-                    | ValueRep::Word | ValueRep::FlattenedTuple { .. } => {
-                        collector.record_pattern_protocols(pat);
-                    }
-                }
-            }
-            start_body = closed.body(case.body);
-        }
-        collector.visit_compu(start_body, 0);
-        collector.solve()
+        Collector::collect(plan, case).solve()
     }
 
     pub(crate) fn get(&self, def: DefId) -> Option<ScalarType> {
@@ -145,6 +120,7 @@ impl RawScalarPlan {
 }
 
 enum DefOrigin {
+    Pinned(ScalarType),
     Fixed(ScalarType),
     Alias(DefId),
     LabelParam { label: DefId, arm: Option<usize>, slot: usize },
@@ -182,63 +158,42 @@ enum LocalLabelShape {
     CoCase { fallback_reached: bool, arms: HashMap<usize, SlotTable> },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TypeState {
-    Top,
-    Scalar(ScalarType),
-    Boxed,
-}
-
-impl TypeState {
-    fn meet(self, other: Self) -> Self {
-        match (self, other) {
-            | (Self::Top, x) | (x, Self::Top) => x,
-            | (Self::Scalar(a), Self::Scalar(b)) if a == b => Self::Scalar(a),
-            | _ => Self::Boxed,
-        }
-    }
-}
-
 struct Collector<'a> {
     arena: &'a SpsLowArena,
     plan: &'a ModulePlan<'a>,
     def_origins: HashMap<DefId, DefOrigin>,
     def_loop_depth: HashMap<DefId, usize>,
-    pinned_raw: HashSet<DefId>,
-    known_boxed_scalars: HashMap<DefId, ScalarType>,
     local_labels: HashMap<DefId, LocalLabelShape>,
     uses: HashMap<DefId, Vec<DefUse>>,
     visited: HashSet<CompuId>,
 }
 
-impl Collector<'_> {
-    fn record_pattern_protocols(&mut self, root: VPatId) {
-        let mut stack = vec![root];
-        while let Some(pat_id) = stack.pop() {
-            match &self.arena.inner.vpats[&pat_id] {
-                | ValuePattern::Hole(_) | ValuePattern::Triv(_) => {}
-                | ValuePattern::Var(def) => {
-                    let Some(ValueProtocol::Primitive(primitive)) =
-                        self.arena.inner.pattern_protocols.get(pat_id)
-                    else {
-                        continue;
-                    };
-                    let ty = match *primitive {
-                        | PrimitiveType::Integer(ty) => ScalarType::Integer(ty),
-                        | PrimitiveType::Float(ty) => ScalarType::Float(ty),
-                        | PrimitiveType::Char
-                        | PrimitiveType::String
-                        | PrimitiveType::ByteArray => continue,
-                    };
-                    self.known_boxed_scalars.insert(*def, ty);
-                }
-                | ValuePattern::Ctor(sps::Ctor(_, body)) => stack.push(*body),
-                | ValuePattern::Alias(sps::Alias(pats)) => stack.extend(pats.iter().copied()),
-                | ValuePattern::VCons(sps::VCons { items, .. }) => {
-                    stack.extend(items.iter().copied());
+impl<'a> Collector<'a> {
+    fn collect(plan: &'a ModulePlan<'a>, case: Case) -> Self {
+        let mut collector = Self {
+            arena: plan.arena,
+            plan,
+            def_origins: HashMap::new(),
+            def_loop_depth: HashMap::new(),
+            local_labels: HashMap::new(),
+            uses: HashMap::new(),
+            visited: HashSet::new(),
+        };
+        let mut start_body = case.body;
+        if let Some(label) = case.label
+            && let Some(closed) = plan.closed_label(label)
+        {
+            for &ClosedParameter { rep, pattern } in closed.parameters() {
+                if let ValueRep::RawScalar(ty) = rep
+                    && let ValuePattern::Var(def) = plan.arena.inner.vpats[&pattern]
+                {
+                    collector.def_origins.insert(def, DefOrigin::Pinned(ty));
                 }
             }
+            start_body = closed.body(case.body);
         }
+        collector.visit_compu(start_body, 0);
+        collector
     }
 
     fn record_use(&mut self, def: DefId, usage: DefUse) {
@@ -284,15 +239,13 @@ impl Collector<'_> {
                     self.visit_escaping_stack(*stack, loop_depth);
                     return;
                 }
-                | Computation::ProductMatch(sps::SProductMatch { scrut, binder, body }) => {
+                | Computation::ProductMatch(sps::SProductMatch { scrut, body, .. }) => {
                     self.visit_escaping_value(*scrut, loop_depth);
-                    self.record_pattern_protocols(*binder);
                     id = *body;
                 }
                 | Computation::CoprodMatch(sps::SCoprodMatch { scrut, arms }) => {
                     self.visit_escaping_value(*scrut, loop_depth);
                     for arm in arms {
-                        self.record_pattern_protocols(arm.binder);
                         self.visit_compu(arm.tail, loop_depth);
                     }
                     return;
@@ -328,9 +281,8 @@ impl Collector<'_> {
                     self.visit_escaping_stack(*bindee, loop_depth);
                     id = *tail;
                 }
-                | Computation::LetArg(sps::LetArg { binder: sps::Cons(pat, _), bindee, tail }) => {
+                | Computation::LetArg(sps::LetArg { bindee, tail, .. }) => {
                     self.visit_escaping_stack(*bindee, loop_depth);
-                    self.record_pattern_protocols(*pat);
                     id = *tail;
                 }
                 | Computation::CoCase(sps::SCoMatch { scrut, arms }) => {
@@ -351,8 +303,6 @@ impl Collector<'_> {
                     {
                         self.def_origins.insert(def, DefOrigin::Fixed(ty));
                         self.def_loop_depth.insert(def, loop_depth);
-                    } else {
-                        self.record_pattern_protocols(*result);
                     }
                     id = *next;
                 }
@@ -384,12 +334,10 @@ impl Collector<'_> {
                 }
                 | Computation::Ext(sps::CompuExt::OpenClosure(sps::OpenClosure {
                     package,
-                    environment,
                     body,
                     ..
                 })) => {
                     self.visit_escaping_value(*package, loop_depth);
-                    self.record_pattern_protocols(*environment);
                     id = *body;
                 }
                 | Computation::Ext(sps::CompuExt::OpenContinuation(sps::OpenContinuation {
@@ -407,7 +355,6 @@ impl Collector<'_> {
     fn visit_let_value(&mut self, binder: VPatId, bindee: ValueId, loop_depth: usize) {
         let ValuePattern::Var(def) = self.arena.inner.vpats[&binder] else {
             self.visit_escaping_value(bindee, loop_depth);
-            self.record_pattern_protocols(binder);
             return;
         };
         if self.plan.layout.unboxing().unboxed_vars.contains_key(def) {
@@ -434,7 +381,6 @@ impl Collector<'_> {
             }
             | _ => {
                 self.visit_escaping_value(bindee, loop_depth);
-                self.record_pattern_protocols(binder);
             }
         }
     }
@@ -608,48 +554,71 @@ impl Collector<'_> {
         }
     }
 
-    fn value_type(&self, val: ValueId, types: &HashMap<DefId, TypeState>) -> TypeState {
+    fn def_type(&self, def: DefId, types: &HashMap<DefId, ScalarState>) -> ScalarState {
+        // Only definitions outside the local solver can use module evidence. In particular,
+        // a local shortfall or dynamic dispatch must still force word transport.
+        types.get(&def).copied().unwrap_or_else(|| {
+            self.plan.scalar_type(def).map_or(ScalarState::Boxed, ScalarState::Scalar)
+        })
+    }
+
+    fn value_type(&self, val: ValueId, types: &HashMap<DefId, ScalarState>) -> ScalarState {
         match &self.arena.inner.values[&val] {
             | Value::Literal(lit) => {
-                ScalarType::of_literal(lit).map_or(TypeState::Boxed, TypeState::Scalar)
+                ScalarType::of_literal(lit).map_or(ScalarState::Boxed, ScalarState::Scalar)
             }
             | Value::Primitive(_) => {
-                TypeState::Scalar(self.plan.scalars.call(val).program.region().output)
+                ScalarState::Scalar(self.plan.scalars.call(val).program.region().output)
             }
-            | Value::Var(src) => types
-                .get(src)
-                .copied()
-                .or_else(|| self.known_boxed_scalars.get(src).copied().map(TypeState::Scalar))
-                .unwrap_or(TypeState::Boxed),
-            | _ => TypeState::Boxed,
+            | Value::Var(src) => self.def_type(*src, types),
+            | _ => ScalarState::Boxed,
         }
     }
 
-    fn solve(self) -> RawScalarPlan {
-        // Phase 1: greatest fixed point proving which DefIds always carry a single ScalarType.
-        let mut types: HashMap<DefId, TypeState> = self
+    fn infer(&self) -> HashMap<DefId, ScalarType> {
+        let mut types: HashMap<DefId, ScalarState> = self
             .def_origins
             .iter()
             .map(|(&def, origin)| {
                 let init = match *origin {
-                    | DefOrigin::Fixed(ty) => TypeState::Scalar(ty),
-                    | DefOrigin::Alias(_) | DefOrigin::LabelParam { .. } => TypeState::Top,
+                    | DefOrigin::Fixed(ty) | DefOrigin::Pinned(ty) => ScalarState::Scalar(ty),
+                    | DefOrigin::Alias(_) | DefOrigin::LabelParam { .. } => ScalarState::Top,
                 };
                 (def, init)
             })
             .collect();
+        self.propagate(&mut types);
+        // Top is neutral while seeds propagate around recursive edges. A cycle still at Top
+        // has no seed and must disqualify even a join with another, concrete predecessor.
+        if types.values().any(|&state| state == ScalarState::Top) {
+            for state in types.values_mut() {
+                if *state == ScalarState::Top {
+                    *state = ScalarState::Boxed;
+                }
+            }
+            self.propagate(&mut types);
+        }
+        types
+            .into_iter()
+            .filter_map(|(def, state)| match state {
+                | ScalarState::Scalar(ty) => Some((def, ty)),
+                | ScalarState::Top | ScalarState::Boxed => None,
+            })
+            .collect()
+    }
 
+    fn propagate(&self, types: &mut HashMap<DefId, ScalarState>) {
         let mut changed = true;
         while changed {
             changed = false;
             for (&def, origin) in &self.def_origins {
                 let current = types[&def];
-                if current == TypeState::Boxed {
+                if current == ScalarState::Boxed {
                     continue;
                 }
                 let inferred = match *origin {
-                    | DefOrigin::Fixed(ty) => TypeState::Scalar(ty),
-                    | DefOrigin::Alias(src) => types.get(&src).copied().unwrap_or(TypeState::Boxed),
+                    | DefOrigin::Fixed(_) | DefOrigin::Pinned(_) => continue,
+                    | DefOrigin::Alias(src) => self.def_type(src, types),
                     | DefOrigin::LabelParam { label, arm, slot } => {
                         let (table, blocked) = match (&self.local_labels[&label], arm) {
                             | (LocalLabelShape::Plain(t), None) => (t, false),
@@ -659,10 +628,10 @@ impl Collector<'_> {
                             | _ => unreachable!(),
                         };
                         if blocked || table.shortfall[slot] || table.incoming[slot].is_empty() {
-                            TypeState::Boxed
+                            ScalarState::Boxed
                         } else {
-                            table.incoming[slot].iter().fold(TypeState::Top, |acc, &val| {
-                                acc.meet(self.value_type(val, &types))
+                            table.incoming[slot].iter().fold(ScalarState::Top, |acc, &val| {
+                                acc.meet(self.value_type(val, types))
                             })
                         }
                     }
@@ -674,16 +643,11 @@ impl Collector<'_> {
                 }
             }
         }
+    }
 
-        let mut raw_defs: HashMap<DefId, ScalarType> = types
-            .into_iter()
-            .filter_map(|(def, state)| match state {
-                | TypeState::Scalar(ty) => Some((def, ty)),
-                | TypeState::Top | TypeState::Boxed => None,
-            })
-            .collect();
-
-        // Phase 2: profitability / escape demotion fixed point.
+    fn solve(self) -> Result<RawScalarPlan, RawScalarError> {
+        let proven = self.infer();
+        let mut raw_defs = proven.clone();
         // Keep raw if never escaped, or escaped at most once at <= def loop depth with >=1 raw use.
         let mut demoted = true;
         while demoted {
@@ -691,7 +655,7 @@ impl Collector<'_> {
             let candidates: Vec<(DefId, ScalarType)> =
                 raw_defs.iter().map(|(&d, &t)| (d, t)).collect();
             for (def, ty) in candidates {
-                if self.pinned_raw.contains(&def) {
+                if matches!(self.def_origins[&def], DefOrigin::Pinned(_)) {
                     continue;
                 }
                 let def_depth = self.def_loop_depth[&def];
@@ -701,8 +665,8 @@ impl Collector<'_> {
                 if let Some(def_uses) = self.uses.get(&def) {
                     for usage in def_uses {
                         match *usage {
-                            | DefUse::RawOp(use_ty) if use_ty == ty => raw_uses += 1,
-                            | DefUse::RawOp(_) => escape_count += 1,
+                            // A typed operand is never an ordinary escape. Verify its type below.
+                            | DefUse::RawOp(_) => raw_uses += 1,
                             | DefUse::AliasTo { dst, loop_depth } => {
                                 if raw_defs.get(&dst) == Some(&ty) {
                                     raw_uses += 1;
@@ -742,6 +706,38 @@ impl Collector<'_> {
             }
         }
 
-        RawScalarPlan { raw_defs }
+        self.verify(&proven, raw_defs)
+    }
+
+    /// Check a candidate against producer evidence retained across profitability demotions.
+    /// A local definition may be demoted even if a raw alias or successor still needs its type.
+    fn verify(
+        &self, proven: &HashMap<DefId, ScalarType>, raw_defs: HashMap<DefId, ScalarType>,
+    ) -> Result<RawScalarPlan, RawScalarError> {
+        for (&def, origin) in &self.def_origins {
+            if let DefOrigin::Pinned(ty) = *origin
+                && raw_defs.get(&def) != Some(&ty)
+            {
+                return Err(RawScalarError::Definition {
+                    def,
+                    expected: Some(ty),
+                    actual: raw_defs.get(&def).copied(),
+                });
+            }
+        }
+        for (&def, &actual) in &raw_defs {
+            let expected = proven.get(&def).copied();
+            if expected != Some(actual) {
+                return Err(RawScalarError::Definition { def, expected, actual: Some(actual) });
+            }
+            for usage in self.uses.get(&def).into_iter().flatten() {
+                if let DefUse::RawOp(expected) = *usage
+                    && expected != actual
+                {
+                    return Err(RawScalarError::Use { def, expected, actual });
+                }
+            }
+        }
+        Ok(RawScalarPlan { raw_defs })
     }
 }

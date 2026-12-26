@@ -142,6 +142,75 @@ fn emit(caller: Caller) {
 }
 
 #[test]
+fn scalar_argument_preserves_unused_word_fallback() {
+    use zydeco_syntax::scalar::ScalarType;
+    let ty = IntegerType::Int64;
+    for (actual, alias) in
+        [(ty, false), (IntegerType::Int, false), (ty, true), (IntegerType::Int, true)]
+    {
+        let mut a = SpsLowArena::default();
+        let [j, k, x, z, y] = std::array::from_fn(|_| a.admin.fresh_def());
+        let [px, pz] = [x, z].map(|def| {
+            let pat = def.build(&mut a, None);
+            a.inner
+                .pattern_protocols
+                .insert_new(pat, ValueProtocol::Primitive(PrimitiveType::Integer(ty)));
+            pat
+        });
+        let end = SHole(StackVar.build(&mut a, None)).build(&mut a, None);
+        let closed = build_let_args(&mut a, &[pz], end);
+        let arg = if alias { y } else { x }.build(&mut a, None);
+        let ambient = StackVar.build(&mut a, None);
+        let stack = push_args(&mut a, &[arg], ambient);
+        let call = JumpLabel { label: k, stack }.build(&mut a, None);
+        let value = Literal::Integer(IntegerLiteral::from_value(7, actual)).build(&mut a, None);
+        let tail = if alias {
+            let bindee = x.build(&mut a, None);
+            for id in [value, bindee, arg] {
+                a.inner
+                    .value_protocols
+                    .insert_new(id, ValueProtocol::Primitive(PrimitiveType::Integer(ty)));
+            }
+            let tail =
+                LetValue { binder: y.build(&mut a, None), bindee, tail: call }.build(&mut a, None);
+            LetValue { binder: px, bindee: value, tail }.build(&mut a, None)
+        } else {
+            let body = build_let_args(&mut a, &[px], call);
+            let ambient = StackVar.build(&mut a, None);
+            let stack = push_args(&mut a, &[value], ambient);
+            let tail = JumpLabel { label: j, stack }.build(&mut a, None);
+            LetLabel { label: j, kind: LabelKind::Local, recursive: false, body, tail }
+                .build(&mut a, None)
+        };
+        let root =
+            LetLabel { label: k, kind: LabelKind::Closed, recursive: false, body: closed, tail }
+                .build(&mut a, None);
+        let program = SpsLowProgram::try_new(a, root, SpsFragment::Duplicating).unwrap();
+        for &policy in RepresentationStrategy::ALL {
+            let plan = ModulePlan::new(&program, policy).unwrap();
+            if policy == RepresentationStrategy::Boxed {
+                assert!(plan.closed_labels.is_empty());
+                continue;
+            }
+            let raw = ValueRep::RawScalar(ScalarType::Integer(ty));
+            assert_eq!(
+                reps(&plan.closed_labels[&k]),
+                [if actual == ty { raw } else { Word }],
+                "{policy}"
+            );
+            if actual != ty {
+                reject(
+                    &plan,
+                    k,
+                    |row| row.params[0].rep = raw,
+                    Error::Argument { label: k, stack, slot: 0, expected: raw, value: arg },
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn uncalled_short_caller() {
     emit(Caller::Short);
 }
