@@ -262,8 +262,9 @@ implementation proceeds in four self-contained milestones:
   `EntryValidator` kind/root-purity checks, paired rejection tests, and `zir` pretty-printing.
   Keep `TailSps` behavior intact for `Boxed` and WebAssembly compatibility
   while sharing the single verified layout across both emitters.
-  The [M6.1 acceptance draft](continuation-environment-layout.md) starts with verifying saved continuation environments
-  in `CallLayout::new`, including self-jumps that supply their own environment.
+  M6.1 is complete.
+  The [shared call layout](../references/compiler/src/representation-and-scalar-regions.md#shared-call-layout)
+  verifies saved continuation environments in `CallLayout::new`, including self-jumps.
 - **M7 — `PinnedTail` unboxed continuation returns.** Allow known `Continuation` blocks and their callers
   to agree on `RawScalar`, `Tuple`, and `SplitCtor` result representations in `SPSLow`.
   Verify `tree_sum_i64(20)` drops from `50.3 MB` (`191` collections) to `0 B` allocation (`0` collections),

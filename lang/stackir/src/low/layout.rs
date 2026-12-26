@@ -124,13 +124,17 @@ impl CaptureLayouts {
     }
 
     /// Check both directions before either emitter observes a row. Duplicate keys leave the
-    /// original row without its inverse. Compare against syntax without asking the policy again.
-    fn check(&self, arena: &SpsLowInnerArena) -> Result<(), LayoutError> {
+    /// original row without its inverse. Recheck the literal block against the use facts
+    /// because a self-jump can supply a different environment even when both indexes agree.
+    fn check(
+        &self, arena: &SpsLowInnerArena, self_references: &IdBitSet<DefId>,
+    ) -> Result<(), LayoutError> {
         for (index, row) in self.rows.iter().enumerate() {
             if self.producers.get(&row.value) != Some(&index)
                 || self.consumers.get(&row.pattern) != Some(&index)
                 || !Candidate::at(arena, row.package).is_some_and(|site| {
-                    site.code == row.code
+                    !self_references.contains(site.label)
+                        && site.code == row.code
                         && site.value == row.value
                         && site.pattern == row.pattern
                         && site.fields().eq(row.fields.iter().copied())
@@ -155,8 +159,8 @@ impl<'p> CallLayout<'p> {
         program: &'p SpsLowProgram, policy: &(impl RepresentationPolicy + ?Sized),
     ) -> Result<Self, LayoutError> {
         let arena = &program.arena().inner;
-        let unboxing = LocalUnboxing::with_policy(program, policy);
-        unboxing.captures.check(arena)?;
+        let (unboxing, self_references) = LocalUnboxing::select(program, policy);
+        unboxing.captures.check(arena, &self_references)?;
         let returns = ConstructorReturns::select(program, policy);
         Ok(Self { arena, unboxing, returns })
     }

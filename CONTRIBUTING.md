@@ -70,6 +70,22 @@ After moving the copy away, it runs the quick start without a project, checks na
 and runs a standard library test with the installed CLI.
 It also runs the headless TUI suite and selected session and CLI regressions.
 
+### Verify Continuation Layouts
+
+For [shared call layout](docs/references/compiler/src/representation-and-scalar-regions.md#shared-call-layout) changes,
+check forged recursive layouts in both profiles.
+The backend tests cover native captures across collection, Wasm operand order and execution
+under each representation policy.
+
+```sh
+cargo test -p zydeco-stackir --lib -- low::layout::tests low::contracts::tests
+cargo test --release -p zydeco-stackir --lib -- low::layout::tests
+cargo test -p zydeco-cranelift --lib -- peeled_parameters_and_live_captures
+cargo test -p zydeco-cranelift --test native_exec -- capture_temporaries_survive_collection_between_fields
+cargo test -p zydeco-wasm-sps --lib -- capture_locals_and_emitted_operands
+cargo test -p zydeco-tests --test suite -- representation_policies:: instantiated_recursive
+```
+
 ### Iterate with Resumable Tests
 
 `cargo test-all` always runs every test.

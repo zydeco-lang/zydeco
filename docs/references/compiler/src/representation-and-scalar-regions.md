@@ -100,9 +100,13 @@ Nested products remain ordinary field words.
 
 For each eligible pair the collector queries `DirectProduct` once.
 The outer value and pattern index the same ordered row of field pairs.
-Before emission, including release builds, both indexes, the package,
-code and field order must match the original syntax.
-A broken pair produces a `LayoutError` with the package and entry pattern.
+Before emission, `CallLayout::new` checks both indexes, the package, code and field order against the original syntax.
+It also checks each literal block label against the [use analysis](../../../../lang/stackir/src/low/unbox.rs)
+without consulting the policy again.
+A self-jump can supply a fresh environment word even when the package and entry agree to omit it.
+Such a row would leave that word on the caller’s stack.
+In debug and release builds, a broken row produces a `LayoutError` with the package and environment pattern.
+Both emitters propagate the error before generating code.
 [Logical validation](closure-conversion/word-contracts-and-protocols.md#word-entry-contracts) still owns errors such
 as incompatible entry kinds, missing environments and crossed openings.
 
@@ -117,7 +121,9 @@ For `Jump`, evaluate the explicit entry argument, the prefix in order and then t
 Reverse only the physical pushes. For example, installing `k` with two captures evaluates `k, x, y` once,
 pushes `y, x, k`, and on resumption binds `r, x, y`.
 A `JumpLabel` supplies no administrative word.
-The [layout tests](../../../../lang/stackir/src/low/layout/tests.rs) check both views and deliberately corrupt a row.
+The [layout tests](../../../../lang/stackir/src/low/layout/tests.rs) forge recursive unit
+and three-field layouts with intact indexes, then check rejection against the original use facts.
+The [focused tests](../../../../CONTRIBUTING.md#verify-continuation-layouts) also cover both emitters.
 The [space measurements](../../../evaluations/2026-12-18-sps-compiler-audit/README.md#wasm-stack-and-heap)
 separate eliminated tuple allocations from peak live stack depth.
 

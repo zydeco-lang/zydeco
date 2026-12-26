@@ -39,11 +39,18 @@ impl LocalUnboxing {
     pub fn with_policy<P: RepresentationPolicy + ?Sized>(
         program: &SpsLowProgram, policy: &P,
     ) -> Self {
+        Self::select(program, policy).0
+    }
+
+    /// Keep the original use facts available for checking the selected capture rows.
+    pub(super) fn select<P: RepresentationPolicy + ?Sized>(
+        program: &SpsLowProgram, policy: &P,
+    ) -> (Self, IdBitSet<sk::DefId>) {
         let arena = program.arena();
         let var_uses = VarUses::collect(&arena.inner, program.root());
         let mut collector = Collector { arena, policy, var_uses, unboxing: Self::default() };
         Traversal { arena: &arena.inner }.run(program.root().into(), &mut collector);
-        collector.unboxing
+        (collector.unboxing, collector.var_uses.self_references)
     }
 
     /// Keep only the decisions used by an emitter that expands saved environments but
