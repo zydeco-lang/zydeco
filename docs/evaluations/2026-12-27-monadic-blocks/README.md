@@ -1,7 +1,25 @@
 # When should a monadic block choose its implementation?
 
-A block can have several clients. The useful distinction is whether those clients supply the same dictionary
-and whether the compiler can still see their callbacks.
+## Research question
+
+A monadic block embeds a Zydeco call-by-push-value (CBPV) program inside another Zydeco program.
+The two programs can interpret `ret` and `do` differently, giving the inner program its own effects.
+As soon as the checker has typed the block, algebra translation expresses those operations as ordinary Zydeco calls.
+
+**Could keeping the block’s original `do` structure visible to the compiler yield smaller binaries or faster programs?**
+
+- **Compile early.** Could we compile the block once and embed the resulting lower-level program
+  in other Zydeco programs?
+  Could each caller still supply its own effect implementation and callbacks?
+- **Compile late.** Could we keep the typed block intact until code generation and then,
+  as with selective monomorphization, choose between sharing one generic implementation
+  and specializing it for particular uses?
+
+## What the experiments establish
+
+Both experiments start from the translated program.
+They establish a baseline for measuring what the original block structure could add.
+
 In a shared State loop, specializing one common dictionary after algebra translation removed all eight `bind` sends.
 Further normalization inlined the callbacks and brought median native time from 25.6 to 4.3 ms.
 A separately compiled State worker also ran with callbacks defined by its client.
