@@ -1,0 +1,106 @@
+diff --git a/lang/stackir/src/high/specialize.rs b/lang/stackir/src/high/specialize.rs
+index 6eb5de04..ed97942c 100644
+--- a/lang/stackir/src/high/specialize.rs
++++ b/lang/stackir/src/high/specialize.rs
+@@ -37,2 +37,3 @@ impl CompilerPass<FragmentProgram> for Specializer {
+         root = stage_s1_unwrap_and_hoist(&mut arena, root);
++        SharedArgument::propagate(&mut arena.inner, root);
+         for _ in 0..MAX_SPECIALIZATIONS {
+@@ -47,2 +48,97 @@ impl CompilerPass<FragmentProgram> for Specializer {
+
++// Experiment for the shared State worker. Move a common argument to the procedure body.
++// Only optimize the first procedure under a prefix of value bindings.
++struct SharedArgument {
++    procedure: DefId,
++    bindings: HashMap<DefId, usize>,
++    calls: Vec<(CompuId, StackId)>,
++}
++
++impl super::traverse::Visitor<Sps> for SharedArgument {
++    fn exit(&mut self, node: super::traverse::Node<'_>) {
++        use super::traverse::Node;
++        let def = match node {
++            | Node::Pattern(_, ValuePattern::Var(def)) => def,
++            | Node::Computation(_, Computation::Ext(CompuExt::Fix(fix))) => &fix.param,
++            | Node::Computation(_, Computation::Ext(CompuExt::LetProc(binding))) => {
++                &binding.procedure
++            }
++            | Node::Computation(id, Computation::Ext(CompuExt::CallProc(call)))
++                if call.procedure == self.procedure =>
++            {
++                self.calls.push((id, call.stack));
++                return;
++            }
++            | _ => return,
++        };
++        *self.bindings.entry(*def).or_default() += 1;
++    }
++}
++
++impl SharedArgument {
++    fn propagate(arena: &mut SpsInnerArena, root: CompuId) {
++        let mut next = root;
++        let mut dictionaries = HashSet::new();
++        while let Computation::LetValue(Let { binder, bindee, tail }) = arena.compus[&next] {
++            if let ValuePattern::Var(def) = arena.vpats[&binder]
++                && let Value::Ext(ValueExt::Closure(closure)) = &arena.values[&bindee]
++                && matches!(arena.compus[&closure.body], Computation::CoCase(_))
++            {
++                dictionaries.insert(def);
++            }
++            next = tail;
++        }
++        let Computation::Ext(CompuExt::LetProc(LetProc {
++            procedure, recursive: false, body, ..
++        })) = arena.compus[&next]
++        else {
++            return;
++        };
++        let Computation::LetArg(Let { binder: Cons(pat, _), bindee, tail }) = arena.compus[&body]
++        else {
++            return;
++        };
++        let ValuePattern::Var(parameter) = arena.vpats[&pat] else { return };
++        if dictionaries.is_empty() || !matches!(arena.stacks[&bindee], Stack::Var(_)) {
++            return;
++        }
++        let mut uses = Self { procedure, bindings: HashMap::new(), calls: Vec::new() };
++        super::traverse::Traversal { arena }.run(root.into(), &mut uses);
++        let first = |&(_, stack): &(CompuId, StackId)| match arena.stacks[&stack] {
++            | Stack::Arg(Cons(value, _)) => match arena.values[&value] {
++                | Value::Var(def) => Some(def),
++                | _ => None,
++            },
++            | _ => None,
++        };
++        let Some(actual) = uses.calls.first().and_then(first) else { return };
++        if uses.calls.len() < 2
++            || !dictionaries.contains(&actual)
++            || !uses.calls.iter().all(|stack| first(stack) == Some(actual))
++            || ![procedure, parameter, actual].iter().all(|def| uses.bindings.get(def) == Some(&1))
++        {
++            return;
++        }
++        // Erased quantifiers have no runtime slot. Drop only the first argument.
++        use crate::protocol::StackProtocol;
++        if let Some(mut entry) = arena.compu_protocols.get_mut(next) {
++            while let StackProtocol::Forall(_, inner) = entry {
++                entry = inner;
++            }
++            let StackProtocol::Argument(_, rest) = entry else { return };
++            *entry = std::mem::take(rest.as_mut());
++        }
++        // Reuse a single variable occurrence from a removed frame, preserving its protocol.
++        let Stack::Arg(Cons(value, _)) = arena.stacks[&uses.calls[0].1] else { unreachable!() };
++        arena.compus.replace_existing(
++            body,
++            Computation::LetValue(Let { binder: pat, bindee: value, tail }),
++        );
++        for (id, stack) in uses.calls {
++            let Stack::Arg(Cons(_, rest)) = arena.stacks[&stack] else { unreachable!() };
++            arena.compus.replace_existing(id, CallProc { procedure, stack: rest }.into());
++        }
++    }
++}
++
+ // ============================================================================

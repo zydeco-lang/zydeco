@@ -190,6 +190,49 @@ show that each rewrite preserves [grouped and curried evaluation order](../../li
 and the first failure.
 For nested splits, derive bounds on code growth and on the calls and values passed along one execution path.
 
+### Specializing monadic blocks
+
+Which decisions need the checked block, and which only need to know the arguments at a call?
+The [State experiment](../evaluations/2026-12-27-monadic-blocks/README.md) recovered a common dictionary
+after [algebra translation](../references/compiler/src/elaboration-and-validation.md#monadic-and-copattern-elaboration).
+It also found a cost to compiling a worker before the client supplied its callbacks.
+Two different experiments can isolate the value of the original `do` structure.
+
+- **Early compilation.** For a closed payload, build a reusable fragment with an explicit entry stack,
+  parameters for operations and algebra evidence, and a result protocol.
+  Keep `return` and sequencing abstract until their interpretations are supplied.
+  An ambient `Ret` reduction can otherwise erase an observable call.
+  Instantiate the fragment into lexical SPS with fresh binders and rebased protocols
+  and source sites, then normalize it together with the caller.
+  Compare this with a concrete [native unit](../references/language/src/foreign-interfaces.md#native-zydeco-units)
+  for reuse across executables.
+  To embed the fragment inside another monadic translation, its abstract operations must still admit that translation.
+- **Late choice of implementation.** Keep the
+  [outer classifier](../references/language/src/translations/monadic-blocks.md#outer-interface-and-basis),
+  nominal identities, structure parameters and rejection checks available to the checker.
+  For computation bodies, relate each residual use to its checked payload,
+  lexical basis, substitution and result algebra.
+  Compare a shared generic body with a bounded number of specializations before closure conversion,
+  where callbacks are still visible.
+  Use the actual dictionary and its environment, since two dictionaries for the same carrier can disagree.
+  Keep a generic path for unknown or escaping arguments and share code without memoizing effectful results.
+
+For example, when the implementation of `bind` is known to thread State,
+a returning `do` can pass the new state directly to the continuation.
+With Exception, the same `do` can return the first failure without calling it.
+An abstract result type may require a separately supplied algebra even when the monad is known.
+Choosing these implementations in lexical SPS would let both backends share the decision.
+Waiting until machine code emission would require carrying the evidence through closure conversion
+and physical layout selection.
+
+Start with [the evaluator](../../lib/tests/monadic/nominal-expression-evaluator.zy) run under State and Exception.
+Compare a specialization of the translated calls with one generated
+from the checked `do` sites using the same code-size budget.
+Preserve short-circuiting, repeated resumptions, first failure and effect order against the interpreter.
+Measure translation work and peak compiler memory separately from emitted bytes and execution.
+Retaining the original structure earns its cost if it avoids building unused algebras
+or enables a better specialization than the translated program under the same budget.
+
 ### Residual code sharing
 
 Measure code growth from repeated static value-function applications before adding residual-code factoring.
