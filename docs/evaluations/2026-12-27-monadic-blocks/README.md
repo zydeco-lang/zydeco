@@ -68,6 +68,67 @@ Zydeco checks the [operation types](../../references/library/src/effects/relativ
 without enforcing the unit, associativity or linearity laws.
 A dictionary may skip or repeat a continuation.
 
+## One `do`, three compilation paths
+
+Take the [benchmark worker](measure.py) with just one step.
+When can the compiler replace the body of this block with a single call to `step`?
+
+```zydeco
+let (/Monad; /Algebra) = @(import("../../../lib/std/effect/monad.zy")) in
+@[monadic] fn (step : Thk (Int -> Ret Int)) (x : Int) =>
+  do y <- ! step x;
+  ret y
+```
+
+The checker assigns `! step x` the type `Ret Int`, so `y : Int`.
+The whole `do` also has type `Ret Int`.
+Substituting both types in the rule above gives `Str(Ret Int) Int = ! mo .bind Int Int`.
+
+After simplifying the structure applications, the current translation is equivalent to the following function.
+The first thunk passed to `.bind` suspends the call to `step`.
+The second holds the continuation that binds `y`.
+
+```zydeco
+let (/Monad; /Algebra) = @(import("../../../lib/std/effect/monad.zy")) in
+fn (M : VType -> CType) (mo : Thk (Monad M)) (step : Thk (Int -> M Int)) (x : Int) =>
+  ! mo .bind Int Int { ! step x } { fn y => ! mo .return Int y }
+```
+
+All three paths need this function’s type to check the surrounding program.
+In particular, the caller must supply a callback returning `M Int`, even if the compiler defers generating the body.
+
+Let `worker` be a thunk containing the original block.
+Choose `State A = Int -> Ret (A * Int)` and `swap = { fn x s => ret (s, x) }`.
+The callback returns the old state and installs `x` as the new state.
+Keep the callback, input and initial state fixed and change just the dictionary.
+
+```text
+! worker State plain   swap 7 3    → (3, 7)
+! worker State counted swap 7 3    → (3, 8)
+```
+
+With `plain`, `bind` passes the new state directly to the continuation and `return` pairs it with `y`.
+The body becomes `do (y, next) <- ! step x s; ret (y, next)`, which has the same effect as `! step x s`.
+With `counted`, `bind` increments `next` before resuming.
+The carrier type alone cannot justify the simplification.
+
+| Stage | Current algebra translation | Compile early and embed a native unit | Defer instantiation (proposed) |
+| --- | --- | --- | --- |
+| After checking | The executable path follows the generic wrapper above. | The producer applies that wrapper to `State` and `plain`. | Retain the checked `do` with `! step x`, binder `y`, tail `ret y` and the result algebra. |
+| Before seeing `swap` | Core erases type arguments. Calls on `mo` and the two thunks can remain, with no explicit `do` boundary. | The client sees the type of `run` with parameters `step`, `x` and `s`. The unit hides the body and fixes the dictionary. | Each use still points to the typed block. The compiler can wait for the actual dictionary before generating calls. |
+| At the call with `plain` | Normalization can expose both methods and inline `swap`. | `! api/run swap 7 3` calls `swap` indirectly. | Specialize the `do` to `! step x s`, then inline `swap` if visible. |
+| Switching to `counted` | The caller passes a different `mo`. | The producer must export a worker compiled with `counted`. | Keep the increment in this specialization. |
+
+The interpreter and native compiler gave both answers above for the block and its hand translation.
+The separately compiled unit returned `(3, 7)`.
+Its final SPS still calls `step` and rebuilds the result pair.
+
+The two [proposed designs](../../ideas/README.md#specializing-monadic-blocks) leave different decisions open.
+An early SPS fragment could take `bind` and `return` as parameters so the embedding program could choose the dictionary.
+Deferred instantiation could choose at code generation which uses to specialize and which
+to share through the generic wrapper, including calls with an unknown `mo`.
+The late SPS experiment below specializes already translated calls without consulting the checked `do`.
+
 ## Where is there room to optimize?
 
 The default [SPS normalizer](../../references/compiler/src/sps/normalization-and-demand.md#sharing-and-discardability)
