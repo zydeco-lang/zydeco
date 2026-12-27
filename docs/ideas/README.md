@@ -200,8 +200,9 @@ Two different experiments can isolate the value of the original `do` structure.
 
 - **Early compilation.** For a closed payload, build a reusable fragment with an explicit entry stack,
   parameters for operations and algebra evidence, and a result protocol.
-  Keep `return` and sequencing abstract until their interpretations are supplied.
-  An ambient `Ret` reduction can otherwise erase an observable call.
+  The [relative monad laws](../references/library/src/effects/relative-monads.md#relative-monad-laws)
+  justify simplifying `do x <- p; ret x` for every lawful interpretation.
+  Keep the remaining operations abstract until the caller supplies their implementations.
   Instantiate the fragment into lexical SPS with fresh binders and rebased protocols
   and source sites, then normalize it together with the caller.
   Compare this with a concrete [native unit](../references/language/src/foreign-interfaces.md#native-zydeco-units)

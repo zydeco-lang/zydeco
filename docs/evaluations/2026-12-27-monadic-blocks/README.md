@@ -62,11 +62,11 @@ The [algebra](../../../lang/statics/src/elaborate/monadic/structure.rs) depends 
 An arrow passes its argument through the continuation.
 A codata result distributes sequencing over observations.
 An abstract `B` can receive its algebra as an argument.
-Compiling the payload as ordinary ambient CBPV first would let an optimizer reduce `do x <- ret v; q`
-before it knows what `return` and sequencing do.
-Zydeco checks the [operation types](../../references/library/src/effects/relative-monads.md#relative-monad-laws)
-without enforcing the unit, associativity or linearity laws.
-A dictionary may skip or repeat a continuation.
+
+Some simplifications hold across implementations. The left unit law
+for the [result algebra](../../references/library/src/effects/relative-monads.md#algebra-laws) allows `do x <- ret v; q`
+to run `q` with `x` bound to `v`.
+For a general first computation, failure may skip the continuation and search may invoke it several times.
 
 ## One `do`, three compilation paths
 
@@ -97,10 +97,14 @@ fn (M : VType -> CType) (mo : Thk (Monad M)) (step : Thk (Int -> M Int)) (x : In
 All three paths need this function’s type to check the surrounding program.
 In particular, the caller must supply a callback returning `M Int`, even if the compiler defers generating the body.
 
+By the [right unit law](../../references/library/src/effects/relative-monads.md#right-unit),
+the whole body is equivalent to `! step x` for every lawful `mo`, even before a caller chooses a carrier.
+The experiment tests what the compiler can recover from the method bodies alone.
+
 Let `worker` be a thunk containing the original block.
 Choose `State A = Int -> Ret (A * Int)` and `swap = { fn x s => ret (s, x) }`.
 The callback returns the old state and installs `x` as the new state.
-Keep the callback, input and initial state fixed and change just the dictionary.
+Compare the ordinary State dictionary `plain` with a deliberately unlawful control, `counted`.
 
 ```text
 ! worker State plain   swap 7 3    → (3, 7)
@@ -110,14 +114,15 @@ Keep the callback, input and initial state fixed and change just the dictionary.
 With `plain`, `bind` passes the new state directly to the continuation and `return` pairs it with `y`.
 The body becomes `do (y, next) <- ! step x s; ret (y, next)`, which has the same effect as `! step x s`.
 With `counted`, `bind` increments `next` before resuming.
-The carrier type alone cannot justify the simplification.
+The extra increment violates right unit since `! swap 7 3` returns `(3, 7)`.
+The checker accepts the method types, but `counted` fails the `Monad` contract.
 
 | Stage | Current algebra translation | Compile early and embed a native unit | Defer instantiation (proposed) |
 | --- | --- | --- | --- |
 | After checking | The executable path follows the generic wrapper above. | The producer applies that wrapper to `State` and `plain`. | Retain the checked `do` with `! step x`, binder `y`, tail `ret y` and the result algebra. |
 | Before seeing `swap` | Core erases type arguments. Calls on `mo` and the two thunks can remain, with no explicit `do` boundary. | The client sees the type of `run` with parameters `step`, `x` and `s`. The unit hides the body and fixes the dictionary. | Each use still points to the typed block. The compiler can wait for the actual dictionary before generating calls. |
 | At the call with `plain` | Normalization can expose both methods and inline `swap`. | `! api/run swap 7 3` calls `swap` indirectly. | Specialize the `do` to `! step x s`, then inline `swap` if visible. |
-| Switching to `counted` | The caller passes a different `mo`. | The producer must export a worker compiled with `counted`. | Keep the increment in this specialization. |
+| Negative control with `counted` | The translated calls execute the increment. | Testing this control requires a separate export. | Specializing the actual methods preserves the increment. Right unit does not apply. |
 
 The interpreter and native compiler gave both answers above for the block and its hand translation.
 The separately compiled unit returned `(3, 7)`.
@@ -218,9 +223,9 @@ The late placement leaves its object size and zero allocation intact.
 Small timing differences near process startup are noisy.
 
 In the `mixed` control the second dictionary increments the state once more per `bind`.
-This is well typed and deliberately violates a unit law.
+As in the [single-step example](#one-do-three-compilation-paths), it violates the `Monad` contract.
 Both compilers kept all eight `bind` sites and printed `1920001200000`, an extra 800,000.
-Specializing solely by the carrier type would conflate the two behaviors.
+This control checks that the probe distinguishes actual dictionary arguments even when their carrier types agree.
 
 ## How early can the block be compiled?
 

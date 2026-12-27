@@ -442,7 +442,13 @@ Algebra M R = forall (A : VType) . Thk (M A) -> Thk (A -> R) -> R
 
 An algebra continues at the chosen computation protocol `R`.
 `bind` takes thunks because computations passed as arguments must be suspended.
-These are library interfaces; their types do not enforce the monad laws.
+
+When you implement `Monad`, you must satisfy the
+[four relative monad laws](../references/library/src/effects/relative-monads.md#relative-monad-laws).
+For example, binding a computation to `.return` must preserve both the answer and any final state.
+Zydeco checks the method signatures.
+You are responsible for the laws.
+
 The `Ret` instance implements the operations with ordinary `ret` and `do`:
 
 ```zydeco

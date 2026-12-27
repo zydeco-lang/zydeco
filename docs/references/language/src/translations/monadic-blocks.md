@@ -29,7 +29,12 @@ translation preserves them as values rather than inserting a `ret` or forcing su
 Kinds have no operand translation and are rejected with `tyck.sort-mismatch`.
 The operand receives no expected classifier from outside the annotation; an ascription inside it applies normally.
 
-Source `Ret`, `ret`, and `do` are reinterpreted through the supplied carrier and its operations.
+The translation reinterprets `Ret`, `ret`, and `do` through the supplied carrier and its operations. The dictionary
+`mo` must satisfy the [relative monad laws](../../../library/src/effects/relative-monads.md#relative-monad-laws).
+Any supplied `Algebra M R` must satisfy the [algebra laws](../../../library/src/effects/relative-monads.md#algebra-laws)
+for that same dictionary.
+Type checking verifies the argument types and leaves these obligations to the implementer.
+
 Parameters outside the annotation remain outside; translated parameters inside follow the generated interface.
 Polymorphic translation may require additional structure arguments describing how a type supports the translation.
 For example, `let MonadicMonad = @[monadic] (Monad Ret)` derives the dictionary classifier:
