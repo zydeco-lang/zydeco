@@ -1154,6 +1154,29 @@ value
     }
 
     #[test]
+    fn renaming_a_view_head_keeps_its_type_arguments() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.zy");
+        let source = concat!(
+            "let val keep (T : VType) (value : T) = value in\n",
+            "let keep[Int] ~> direct = 1 in\n",
+            "let ! through (keep[Int] ~> parameter : Int) : Ret Int = ret parameter in\n",
+            "! through direct\n",
+        );
+        std::fs::write(&path, source).unwrap();
+        let (project, _session) = ProjectState::load(&path, &HashMap::new()).unwrap();
+        assert!(project.diagnostics(&path).is_empty());
+
+        assert_symbol(&project, &path, &spelled_ranges(source, "keep"), "retain");
+        let arguments = source_position(source, "] ~> direct");
+        assert_eq!(
+            project.rename(&path, Position::new(arguments.line, arguments.character + 1), "retain"),
+            Err(RenameRejection::Unresolved),
+            "the type arguments are not part of the name"
+        );
+    }
+
+    #[test]
     fn symbol_queries_accept_both_identifier_edges_without_extending_ranges() {
         let directory = tempfile::tempdir().unwrap();
         let library = directory.path().join("library.zy");

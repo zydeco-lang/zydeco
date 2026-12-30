@@ -252,11 +252,11 @@ PatternAnn: ParsedNode<Pattern> = {
 #[inline]
 PatId: PatId = <PatternGen<Pattern>>;
 ViewPatternHead: TermId = {
-    <l:@L> <name:VarName> <r:@R> => parser.term(Span::new(l, r).make(Term::Var(name))),
-    <l:@L> <name:VarName> "[" <first:TermId> <rest:("," <TermId>)*>
+    <name:Sp<VarName>> => parser.term(name.mk(Term::Var(name.inner))),
+    <name:Sp<VarName>> "[" <first:TermId> <rest:("," <TermId>)*>
         <_trailing:","?> "]" <r:@R> => {
-        let span = Span::new(l, r);
-        let head = parser.term(span.make(Term::Var(name)));
+        let span = Span::new(name.info.lo(), r);
+        let head = parser.term(name.mk(Term::Var(name.inner)));
         let terms = std::iter::once(head)
             .chain(std::iter::once(first))
             .chain(rest)
