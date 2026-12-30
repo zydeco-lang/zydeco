@@ -554,13 +554,14 @@ fn source_graph_deduplicates_files_but_preserves_import_occurrences() {
     assert!(file.instances.contains(&first) && file.instances.contains(&second));
     let mut instance = graph.instances[first.0].clone();
     let other = &graph.instances[second.0];
-    assert_eq!(instance.contexts, other.contexts);
-    assert_eq!(file.contexts, other.contexts);
-    // Both public fields still support direct HashMap replacement and mutation.
-    file.contexts.remove(&file.root).unwrap();
-    instance.contexts.remove(&instance.root).unwrap();
-    file.contexts = std::collections::HashMap::new();
-    instance.contexts = std::collections::HashMap::new();
+    // Copying the map for every route would cost memory for each term of each import.
+    assert!(Arc::ptr_eq(&instance.contexts, &other.contexts));
+    assert!(Arc::ptr_eq(&file.contexts, &other.contexts));
+    // A caller that changes its own map still leaves the others alone.
+    Arc::make_mut(&mut file.contexts).remove(&file.root).unwrap();
+    Arc::make_mut(&mut instance.contexts).remove(&instance.root).unwrap();
+    file.contexts = Arc::default();
+    instance.contexts = Arc::default();
     assert!(other.contexts.contains_key(&other.root));
     assert!(graph.sources[&library].contexts.contains_key(&file.root));
 }

@@ -124,7 +124,9 @@ pub struct SourceFile {
     pub root: t::TermId,
     pub imports: Vec<SourceImportId>,
     pub context: super::PackageContext,
-    pub contexts: HashMap<t::TermId, super::PackageContext>,
+    /// The package context of each reachable term. Routes that enter the same term from the same
+    /// context share one map, so change it through `Arc::make_mut`.
+    pub contexts: Arc<HashMap<t::TermId, super::PackageContext>>,
     pub instances: Vec<super::PackageInstanceId>,
     /// The optional `.zyi` type annotation paired with this `.zy` implementation.
     pub signature: Option<SourceId>,

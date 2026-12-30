@@ -13,7 +13,8 @@ pub struct PackageInstance {
     pub template: Arc<SourceTemplate>,
     pub root: t::TermId,
     pub context: PackageContext,
-    pub contexts: HashMap<t::TermId, PackageContext>,
+    /// The package context of each reachable term, shared as in [`SourceFile::contexts`].
+    pub contexts: Arc<HashMap<t::TermId, PackageContext>>,
     pub imports: Vec<(t::TermId, PackageInstanceId)>,
     pub signature: Option<PackageInstanceId>,
     pub prelude: Option<PackageInstanceId>,
@@ -87,7 +88,7 @@ impl Definition {
 
 /// A lexical walk carries context down each child edge, so siblings keep their entry context.
 pub(crate) struct PackageScope {
-    pub contexts: HashMap<t::TermId, PackageContext>,
+    pub contexts: Arc<HashMap<t::TermId, PackageContext>>,
     pub definitions: Vec<Definition>,
     pub imports: Vec<ImportSite>,
 }
@@ -154,7 +155,7 @@ impl PackageScope {
             .filter(|site| contexts.contains_key(&site.term))
             .cloned()
             .collect();
-        Ok(Self { contexts, definitions, imports })
+        Ok(Self { contexts: Arc::new(contexts), definitions, imports })
     }
 }
 
@@ -295,8 +296,6 @@ impl SourceGraph {
         if let Some(errors) = crate::source::SourceLoadErrors::with_errors(errors) {
             return Err(errors);
         }
-        // Move each owned context map into its route. Only merged representatives need
-        // another copy to keep both public HashMap fields independently mutable.
         self.instances = self
             .sources
             .into_inner()
