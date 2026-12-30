@@ -39,8 +39,8 @@ use tower_lsp::{
         DocumentLinkParams, DocumentSymbolParams, DocumentSymbolResponse, GotoDefinitionParams,
         GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability, InitializeParams,
         InitializeResult, InitializedParams, Location, MessageType, OneOf, PositionEncodingKind,
-        PrepareRenameResponse, ReferenceParams, RenameOptions, RenameParams, SemanticTokens,
-        SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
+        PrepareRenameResponse, ReferenceParams, Registration, RenameOptions, RenameParams,
+        SemanticTokens, SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensParams,
         SemanticTokensResult, ServerCapabilities, ServerInfo, TextDocumentPositionParams,
         TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
         TextDocumentSyncSaveOptions, TextEdit, Url, WorkDoneProgressOptions, WorkspaceEdit,
@@ -155,6 +155,7 @@ pub struct Cajun {
     uri_paths: RwLock<HashMap<Url, PathBuf>>,
     work_done_progress: AtomicBool,
     semantic_tokens_refresh: AtomicBool,
+    watched_files: AtomicBool,
     completion_snippets: AtomicBool,
     completion_label_details: AtomicBool,
     configuration: Configuration,
@@ -170,6 +171,7 @@ impl Cajun {
             uri_paths: RwLock::new(HashMap::new()),
             work_done_progress: AtomicBool::new(false),
             semantic_tokens_refresh: AtomicBool::new(false),
+            watched_files: AtomicBool::new(false),
             completion_snippets: AtomicBool::new(false),
             completion_label_details: AtomicBool::new(false),
             configuration: Configuration::default(),
@@ -331,6 +333,30 @@ impl Cajun {
         }
     }
 
+    /// Ask the client to report source files that change outside the editor.
+    ///
+    /// The session reads an unopened import once and keeps its text until it hears of a change.
+    async fn watch_source_files(&self) {
+        if !self.watched_files.load(Ordering::Relaxed) {
+            return;
+        }
+        let registration = Registration {
+            id: "cajun-source-files".to_owned(),
+            method: "workspace/didChangeWatchedFiles".to_owned(),
+            register_options: Some(serde_json::json!({
+                "watchers": [{ "globPattern": "**/*.{zy,zyi,zydeco}" }]
+            })),
+        };
+        if let Err(error) = self.client.register_capability(vec![registration]).await {
+            self.client
+                .log_message(
+                    MessageType::WARNING,
+                    format!("Could not watch Zydeco source files for changes: {error}"),
+                )
+                .await;
+        }
+    }
+
     async fn progress_session(&self, uri: &Url) -> Option<AnalysisProgressSession> {
         if !self.work_done_progress.load(Ordering::Relaxed) {
             return None;
@@ -381,6 +407,13 @@ impl LanguageServer for Cajun {
             .and_then(|workspace| workspace.semantic_tokens.as_ref())
             .and_then(|semantic_tokens| semantic_tokens.refresh_support)
             .unwrap_or(false);
+        let watched_files = params
+            .capabilities
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.did_change_watched_files.as_ref())
+            .and_then(|watched_files| watched_files.dynamic_registration)
+            .unwrap_or(false);
         let completion_item = params
             .capabilities
             .text_document
@@ -393,6 +426,7 @@ impl LanguageServer for Cajun {
             completion_item.and_then(|item| item.label_details_support).unwrap_or(false);
         self.work_done_progress.store(work_done_progress, Ordering::Relaxed);
         self.semantic_tokens_refresh.store(semantic_tokens_refresh, Ordering::Relaxed);
+        self.watched_files.store(watched_files, Ordering::Relaxed);
         self.completion_snippets.store(completion_snippets, Ordering::Relaxed);
         self.completion_label_details.store(completion_label_details, Ordering::Relaxed);
         Ok(InitializeResult {
@@ -448,6 +482,7 @@ impl LanguageServer for Cajun {
 
     async fn initialized(&self, _: InitializedParams) {
         self.configuration.initialized(&self.client).await;
+        self.watch_source_files().await;
         self.client.log_message(MessageType::INFO, "Cajun initialized").await;
     }
 

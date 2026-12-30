@@ -1372,6 +1372,56 @@ fn stdio_hover_updates_line_width_without_restarting() {
 }
 
 #[test]
+fn stdio_server_follows_an_unopened_import_changed_outside_the_editor() {
+    let directory = tempfile::tempdir().unwrap();
+    let library = directory.path().join("library.zy");
+    std::fs::write(&library, "1\n").unwrap();
+    let path = directory.path().join("main.zy");
+    let source = "let answer = @(import(\"library.zy\")) in\nanswer\n";
+    std::fs::write(&path, source).unwrap();
+    let uri = Url::from_file_path(&path).unwrap();
+    let answer = Position::new(1, 0);
+    let mut server = LspProcess::start();
+    server.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": Url::from_file_path(directory.path()).unwrap(),
+            "capabilities": {
+                "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": true } }
+            }
+        }),
+    );
+    server.notify("initialized", json!({}));
+    let registration = server.acknowledge_server_request("client/registerCapability");
+    assert_eq!(
+        registration["params"]["registrations"],
+        json!([{
+            "id": "cajun-source-files",
+            "method": "workspace/didChangeWatchedFiles",
+            "registerOptions": { "watchers": [{ "globPattern": "**/*.{zy,zyi,zydeco}" }] }
+        }])
+    );
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": { "uri": uri, "languageId": "zydeco", "version": 1, "text": source }
+        }),
+    );
+    let before = server.hover(&uri, answer);
+    assert_eq!(before["contents"]["value"], "```zydeco\nanswer : Int\n```");
+
+    std::fs::write(&library, "\"text\"\n").unwrap();
+    server.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": Url::from_file_path(&library).unwrap(), "type": 2 }] }),
+    );
+    let after = server.hover(&uri, answer);
+    assert_eq!(after["contents"]["value"], "```zydeco\nanswer : String\n```");
+    server.finish();
+}
+
+#[test]
 fn stdio_configuration_registers_and_pulls_live_settings() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("configuration.zy");

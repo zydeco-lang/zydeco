@@ -60,6 +60,13 @@ a colliding in-scope binding could capture a rewritten use.
 The resolver's per-use contexts are not retained in a queryable form,
 so that check needs occurrence-side scope information first.
 
+## Changes on Disk
+
+Cajun reads an unopened import once and keeps its text until it learns of a change.
+It therefore asks clients that support dynamic registration to report changed source files in the workspace;
+other clients must send `workspace/didChangeWatchedFiles` themselves.
+An import outside the workspace is read again when it is saved or closed in the editor.
+
 ## Runtime configuration
 
 Cajun reads the LSP `cajun` configuration section and applies changes to subsequent requests without restarting.
