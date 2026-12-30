@@ -251,7 +251,9 @@ pub struct CompilerSession {
     generated_def_spaces: Arc<KeySpaceRegistry<zydeco_statics::surface_syntax::TermId>>,
     unit_def_spaces: Arc<KeySpaceRegistry<usize>>,
     next_file_id: Arc<AtomicU32>,
-    files: DashMap<PathBuf, SourceInput>,
+    /// One input per canonical path, shared with every snapshot. A file that a snapshot reads
+    /// first therefore keeps the same input in later snapshots and when it is edited.
+    files: Arc<DashMap<PathBuf, SourceInput>>,
     #[cfg(test)]
     counters: Arc<super::unit::QueryCounters>,
 }
@@ -474,12 +476,10 @@ impl CompilerSession {
         &mut self, path: impl AsRef<Path>, text: String,
     ) -> Result<(), SourceLoadError> {
         let canonical = Self::path_identity(path.as_ref())?;
-        let input = self.files.get(&canonical).map(|entry| *entry).unwrap_or_else(|| {
+        // A snapshot may register the same file meanwhile, so look it up and insert it in one step.
+        let input = *self.files.entry(canonical.clone()).or_insert_with(|| {
             let disk_text = self.standard_library.read(&canonical).ok();
-            let input =
-                SourceInput::new(self, self.alloc_file_id(), canonical.clone(), disk_text, None);
-            self.files.insert(canonical, input);
-            input
+            SourceInput::new(self, self.alloc_file_id(), canonical, disk_text, None)
         });
         if input.overlay(self).as_ref() != Some(&text) {
             input.set_overlay(self).to(Some(text));
@@ -989,6 +989,24 @@ mod tests {
 
         assert!(Arc::ptr_eq(&first_provider, &second_provider));
         assert!(!Arc::ptr_eq(&first_root, &second_root));
+    }
+
+    #[test]
+    fn files_first_read_on_a_snapshot_belong_to_the_session() {
+        let fixture = Fixture::new();
+        let provider = fixture.write("provider.zy", "1");
+        let root = fixture.write("root.zy", r#"@(import("provider.zy"))"#);
+        let mut session = CompilerSession::default();
+        session.snapshot().analyze(&root).unwrap();
+
+        session.query_counters().reset();
+        session.set_overlay(&root, "\n@(import(\"provider.zy\"))".to_string()).unwrap();
+        session.snapshot().analyze(&root).unwrap();
+        assert_eq!(session.query_counters().snapshot().parse, 1, "only the root was edited");
+
+        session.set_overlay(&provider, "2".to_string()).unwrap();
+        let edited = session.snapshot().analyze(&root).unwrap();
+        assert_eq!(edited.source(&provider), Some("2"));
     }
 
     #[test]
