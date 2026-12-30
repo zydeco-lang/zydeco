@@ -37,6 +37,8 @@ extending occurrence coverage for those names would start from the statics arena
 
 A rename rewrites the same set as find-references with the declaration included:
 the resolved definition and every resolved use across the analyzed import closure.
+A `let fix` binder is one symbol, and so is an annotated parameter,
+although name resolution gives each a separate definition in every scope that sees it.
 Edits are grouped per file and applied only after a revision-gated refresh,
 so a stale buffer cannot contribute half-rewritten occurrences.
 `prepareRename` returns the identifier's range and the definition's stored name as the editable placeholder.

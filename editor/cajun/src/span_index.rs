@@ -115,7 +115,8 @@ impl<T: Copy> IntervalTree<T> {
 pub(crate) struct FileSpanIndex {
     symbols: IntervalTree<DefId>,
     terms: IntervalTree<TermId>,
-    document_symbols: Vec<(DefId, Range<usize>)>,
+    /// Sorted by range, so the scoped definitions lowered from one binder are adjacent.
+    definitions: Vec<(DefId, Range<usize>)>,
 }
 
 impl FileSpanIndex {
@@ -131,8 +132,19 @@ impl FileSpanIndex {
         self.terms.innermost_containing(offset, range_end)
     }
 
-    pub(crate) fn document_symbols(&self) -> &[(DefId, Range<usize>)] {
-        &self.document_symbols
+    /// One definition for each binder, in source order.
+    pub(crate) fn document_symbols(&self) -> impl Iterator<Item = &(DefId, Range<usize>)> {
+        self.definitions
+            .chunk_by(|(_, left), (_, right)| left == right)
+            .filter_map(|copies| copies.first())
+    }
+
+    /// Every scoped definition lowered from the binder that covers exactly `range`.
+    pub(crate) fn definitions_at(&self, range: &Range<usize>) -> &[(DefId, Range<usize>)] {
+        let key = |range: &Range<usize>| (range.start, range.end);
+        let start = self.definitions.partition_point(|(_, other)| key(other) < key(range));
+        let end = self.definitions.partition_point(|(_, other)| key(other) <= key(range));
+        &self.definitions[start..end]
     }
 }
 
@@ -140,7 +152,7 @@ impl FileSpanIndex {
 struct FileSpanBuilder {
     symbols: Vec<SpanEntry<DefId>>,
     terms: Vec<SpanEntry<TermId>>,
-    document_symbols: Vec<(DefId, Range<usize>)>,
+    definitions: Vec<(DefId, Range<usize>)>,
 }
 
 /// Partitioned per-[`FileId`] interval indexes covering all source defs, uses, and terms.
@@ -184,7 +196,7 @@ impl SpanIndex {
                 payload: *definition,
             });
             symbol_order += 1;
-            builder.document_symbols.push((*definition, range));
+            builder.definitions.push((*definition, range));
         }
 
         let mut term_order = 0u32;
@@ -224,10 +236,15 @@ impl SpanIndex {
 
         let files = builders
             .into_iter()
-            .map(|builder| FileSpanIndex {
-                symbols: IntervalTree::build(builder.symbols),
-                terms: IntervalTree::build(builder.terms),
-                document_symbols: builder.document_symbols,
+            .map(|mut builder| {
+                builder.definitions.sort_unstable_by_key(|(definition, range)| {
+                    (range.start, range.end, *definition)
+                });
+                FileSpanIndex {
+                    symbols: IntervalTree::build(builder.symbols),
+                    terms: IntervalTree::build(builder.terms),
+                    definitions: builder.definitions,
+                }
             })
             .collect();
         Self { files }

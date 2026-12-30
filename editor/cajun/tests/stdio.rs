@@ -870,6 +870,94 @@ fn stdio_server_renames_resolved_symbols() {
 }
 
 #[test]
+fn stdio_server_renames_every_occurrence_of_a_recursive_binder() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("main.zy");
+    // The `do` binder reuses the function's name for an unrelated variable.
+    let source = concat!(
+        "let fix loop (i : Int) : Ret Int = ! loop i in\n",
+        "do loop <- ! loop 0;\n",
+        "ret loop\n",
+    );
+    std::fs::write(&path, source).unwrap();
+    let uri = Url::from_file_path(&path).unwrap().to_string();
+    let mut server = LspProcess::start();
+
+    server.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": Url::from_file_path(directory.path()).unwrap(),
+            "capabilities": {},
+        }),
+    );
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": uri,
+                "languageId": "zydeco",
+                "version": 1,
+                "text": source,
+            },
+        }),
+    );
+    let diagnostics = server.notification("textDocument/publishDiagnostics");
+    assert!(diagnostics["params"]["diagnostics"].as_array().unwrap().is_empty());
+
+    let spelled = source
+        .lines()
+        .enumerate()
+        .flat_map(|(line, text)| {
+            text.match_indices("loop")
+                .map(move |(character, _)| json!({ "line": line, "character": character }))
+        })
+        .collect::<Vec<_>>();
+    let [binder, recursive_call, variable, outer_call, variable_use] = spelled.as_slice() else {
+        panic!("expected five spellings: {spelled:?}")
+    };
+    let function = vec![binder, recursive_call, outer_call];
+    let unrelated = vec![variable, variable_use];
+
+    let canonical = Url::from_file_path(path.canonicalize().unwrap()).unwrap().to_string();
+    for symbol in [function, unrelated] {
+        for position in &symbol {
+            let renamed = server.request(
+                "textDocument/rename",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                    "newName": "repeat",
+                }),
+            );
+            let edits = renamed["result"]["changes"][canonical.as_str()].as_array().unwrap();
+            assert_eq!(
+                edits.iter().map(|edit| &edit["range"]["start"]).collect::<Vec<_>>(),
+                symbol,
+                "rename from {position}"
+            );
+            let references = server.request(
+                "textDocument/references",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                    "context": { "includeDeclaration": true },
+                }),
+            );
+            let locations = references["result"].as_array().unwrap();
+            assert_eq!(
+                locations.iter().map(|location| &location["range"]["start"]).collect::<Vec<_>>(),
+                symbol,
+                "references from {position}"
+            );
+        }
+    }
+
+    server.finish();
+}
+
+#[test]
 fn stdio_server_formats_the_open_document() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("main.zy");

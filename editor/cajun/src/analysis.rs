@@ -269,13 +269,7 @@ impl ProjectState {
         let definition = self.symbol_at(file_path, position)?.definition;
         let declaration =
             include_declaration.then(|| self.definition_location(definition)).into_iter().flatten();
-        let uses = self
-            .scoped()
-            .users
-            .forth(&definition)
-            .iter()
-            .filter_map(|term| self.term_location(*term));
-        Some(Self::ordered_locations(declaration.chain(uses).collect()))
+        Some(Self::ordered_locations(declaration.chain(self.use_locations(definition)).collect()))
     }
 
     /// Offer the identifier under or immediately before the position for interactive renaming.
@@ -308,12 +302,7 @@ impl ProjectState {
         let renamer = Renamer::adopt(current.as_str(), new_name)?;
         let declaration =
             self.definition_location(occurrence.definition).ok_or(RenameRejection::Synthesized)?;
-        let uses = self
-            .scoped()
-            .users
-            .forth(&occurrence.definition)
-            .iter()
-            .filter_map(|term| self.term_location(*term));
+        let uses = self.use_locations(occurrence.definition);
         let locations = Self::ordered_locations(std::iter::once(declaration).chain(uses).collect());
         Ok(renamer.apply(locations))
     }
@@ -470,24 +459,14 @@ impl ProjectState {
             return Vec::new();
         };
         let defs = &self.scoped().defs;
-        let mut symbols = file_index
+        file_index
             .document_symbols()
-            .iter()
             .filter_map(|(definition, bytes)| {
                 let name = defs.get(definition)?;
                 let range = Self::byte_range_in_file(file_map, bytes.clone())?;
                 Some(Self::document_symbol(name.as_str().to_owned(), range))
             })
-            .collect::<Vec<_>>();
-        symbols.sort_by_key(|symbol| {
-            (
-                symbol.range.start.line,
-                symbol.range.start.character,
-                symbol.range.end.line,
-                symbol.range.end.character,
-            )
-        });
-        symbols
+            .collect()
     }
 
     pub(crate) fn semantic_tokens(&self, file_path: &Path) -> Option<Vec<SemanticToken>> {
@@ -602,6 +581,33 @@ impl ProjectState {
         self.entity_location(&entity)
     }
 
+    /// Every scoped definition of the binder that introduces `definition`.
+    ///
+    /// Lowering gives a binder one definition for each scope that sees it. `let fix` binds its name
+    /// inside the recursive body and again after it, and an annotated parameter is bound in the body
+    /// and again in the signature. The copies share the binder's source range, which also identifies
+    /// them across separately resolved units of one file.
+    fn binder_definitions(&self, definition: DefId) -> impl Iterator<Item = DefId> + '_ {
+        let copies = self
+            .scoped()
+            .origins
+            .source(&definition.into())
+            .and_then(|entity| self.entity_range(&entity))
+            .and_then(|(file, range)| Some(self.span_index.file(file.id())?.definitions_at(&range)))
+            .unwrap_or_default();
+        // Prelude overrides share one annotation range without sharing a binder, so they are not
+        // indexed and stand for themselves.
+        std::iter::once(definition)
+            .chain(copies.iter().map(|(copy, _)| *copy).filter(move |copy| *copy != definition))
+    }
+
+    /// Where the symbol is used, whichever scoped definition of its binder a use resolves to.
+    fn use_locations(&self, definition: DefId) -> impl Iterator<Item = Location> + '_ {
+        self.binder_definitions(definition)
+            .flat_map(|definition| self.scoped().users.forth(&definition))
+            .filter_map(|term| self.term_location(*term))
+    }
+
     fn type_definition_link(&self, definition: DefId) -> Option<TypeDefinitionLink> {
         let name = self.scoped().defs.get(&definition)?.as_str().to_owned();
         let location = self.definition_location(definition)?;
@@ -625,9 +631,12 @@ impl ProjectState {
         self.entity_location(&entity)
     }
 
+    fn entity_range(&self, entity: &EntityId) -> Option<(&FileMap, std::ops::Range<usize>)> {
+        self.source_map()?.range(self.analysis.spans()[entity])
+    }
+
     fn entity_location(&self, entity: &EntityId) -> Option<Location> {
-        let span = self.analysis.spans()[entity];
-        let (file, bytes) = self.source_map()?.range(span)?;
+        let (file, bytes) = self.entity_range(entity)?;
         let uri = self.file_uri(file.id())?.clone();
         Some(Location { uri, range: Self::byte_range_in_file(file, bytes)? })
     }
@@ -843,6 +852,35 @@ mod tests {
         let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
         let character = source[line_start..byte].encode_utf16().count() as u32;
         Position::new(line, character)
+    }
+
+    /// Every range that spells `name`, in source order.
+    fn spelled_ranges(source: &str, name: &str) -> Vec<Range> {
+        let file = FileMap::local(source, None);
+        let position = |byte| ProjectState::position(file.line_col_utf16(byte).unwrap());
+        source
+            .match_indices(name)
+            .map(|(byte, _)| Range::new(position(byte), position(byte + name.len())))
+            .collect()
+    }
+
+    /// Require each occurrence to select all of `symbol`, and nothing else, in both commands.
+    fn assert_symbol(project: &ProjectState, path: &Path, symbol: &[Range], replacement: &str) {
+        let uri = Url::from_file_path(path.canonicalize().unwrap()).unwrap();
+        for occurrence in symbol {
+            let references = project.references(path, occurrence.start, true).unwrap();
+            assert_eq!(
+                references.iter().map(|location| location.range).collect::<Vec<_>>(),
+                symbol,
+                "references from {occurrence:?}"
+            );
+            let changes = project.rename(path, occurrence.start, replacement).unwrap().changes;
+            assert_eq!(
+                changes.unwrap()[&uri].iter().map(|edit| edit.range).collect::<Vec<_>>(),
+                symbol,
+                "rename from {occurrence:?}"
+            );
+        }
     }
 
     fn definition_url(path: &Path, position: Position) -> Url {
@@ -1080,6 +1118,42 @@ value
     }
 
     #[test]
+    fn an_annotated_parameter_is_one_symbol_in_its_signature_and_body() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.zy");
+        // Both functions call their parameters `Item` and `value`, which are unrelated symbols.
+        let source = concat!(
+            "let ! first (Item : VType) (value : Item) : Ret Item =\n",
+            "  let copy : Item = value in ret copy\n",
+            "in\n",
+            "let ! second (Item : VType) (value : Item) : Ret Item = ret value in\n",
+            "do one <- ! first Int 1;\n",
+            "! second Int one\n",
+        );
+        std::fs::write(&path, source).unwrap();
+        let (project, _session) = ProjectState::load(&path, &HashMap::new()).unwrap();
+        assert!(project.diagnostics(&path).is_empty());
+
+        let types = spelled_ranges(source, "Item");
+        let (first, second) = types.split_at(4);
+        assert_eq!(second.len(), 3, "the binder, the annotation of `value`, and the result");
+        assert_symbol(&project, &path, first, "Element");
+        assert_symbol(&project, &path, second, "Element");
+        let values = spelled_ranges(source, "value");
+        let (first, second) = values.split_at(2);
+        assert_eq!(second.len(), 2, "the binder and its use");
+        assert_symbol(&project, &path, first, "element");
+        assert_symbol(&project, &path, second, "element");
+
+        let symbols = project.document_symbols(&path);
+        assert_eq!(
+            symbols.iter().map(|symbol| symbol.name.as_str()).collect::<Vec<_>>(),
+            ["first", "Item", "value", "copy", "second", "Item", "value", "one"],
+            "each binder is outlined once"
+        );
+    }
+
+    #[test]
     fn symbol_queries_accept_both_identifier_edges_without_extending_ranges() {
         let directory = tempfile::tempdir().unwrap();
         let library = directory.path().join("library.zy");
@@ -1092,16 +1166,7 @@ value
             std::fs::write(&library, &source).unwrap();
             let (project, _session) = ProjectState::load(&root, &HashMap::new()).unwrap();
             assert!(project.diagnostics(&library).is_empty());
-            let file = FileMap::local(source.as_str(), None);
-            let ranges = source
-                .match_indices(name)
-                .map(|(byte, _)| {
-                    Range::new(
-                        ProjectState::position(file.line_col_utf16(byte).unwrap()),
-                        ProjectState::position(file.line_col_utf16(byte + name.len()).unwrap()),
-                    )
-                })
-                .collect::<Vec<_>>();
+            let ranges = spelled_ranges(&source, name);
             assert_eq!(ranges.len(), 4, "the definition, two pair elements, and the EOF use");
             let uri = Url::from_file_path(library.canonicalize().unwrap()).unwrap();
             let locations = ranges
