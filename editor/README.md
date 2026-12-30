@@ -39,6 +39,8 @@ A rename rewrites the same set as find-references with the declaration included:
 the resolved definition and every resolved use across the analyzed import closure.
 A `let fix` binder is one symbol, and so is an annotated parameter,
 although name resolution gives each a separate definition in every scope that sees it.
+A `@[monadic]` block looks up `Monad` and `Algebra` without spelling them,
+so find-references lists the whole block and a rename of either name is refused.
 Edits are grouped per file and applied only after a revision-gated refresh,
 so a stale buffer cannot contribute half-rewritten occurrences.
 `prepareRename` returns the identifier's range and the definition's stored name as the editable placeholder.

@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 use zydeco_foundation::span::FileId;
 use zydeco_surface::{
     scoped::{
@@ -159,6 +159,8 @@ struct FileSpanBuilder {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SpanIndex {
     files: Vec<FileSpanIndex>,
+    /// Definitions with a use whose source range does not spell their name.
+    implicitly_used: HashSet<DefId>,
 }
 
 impl SpanIndex {
@@ -199,6 +201,7 @@ impl SpanIndex {
             builder.definitions.push((*definition, range));
         }
 
+        let mut implicitly_used = HashSet::new();
         let mut term_order = 0u32;
         for (term, body) in scoped.terms.iter() {
             let Some(entity) = scoped.origins.source(&term.into()) else {
@@ -220,9 +223,10 @@ impl SpanIndex {
             term_order += 1;
 
             if let Term::Var(definition) = body {
-                let is_implicit_alias = scoped.is_prelude_definition(*definition)
-                    && scoped.origins.source(&(*definition).into()) == Some(entity);
-                if !is_implicit_alias {
+                // A `@[monadic]` block looks up `Monad` and `Algebra` over its whole range, and a
+                // prelude override introduces its names over the annotation. The source at such a
+                // range belongs to other terms, so it is not an occurrence of the name.
+                if file.source().get(range) == Some(scoped.defs[definition].as_str()) {
                     builder.symbols.push(SpanEntry {
                         start,
                         end,
@@ -230,6 +234,8 @@ impl SpanIndex {
                         payload: *definition,
                     });
                     symbol_order += 1;
+                } else {
+                    implicitly_used.insert(*definition);
                 }
             }
         }
@@ -247,11 +253,16 @@ impl SpanIndex {
                 }
             })
             .collect();
-        Self { files }
+        Self { files, implicitly_used }
     }
 
     pub(crate) fn file(&self, id: FileId) -> Option<&FileSpanIndex> {
         self.files.get(id.0 as usize)
+    }
+
+    /// Whether some use of the definition looks it up without spelling its name.
+    pub(crate) fn is_implicitly_used(&self, definition: DefId) -> bool {
+        self.implicitly_used.contains(&definition)
     }
 }
 

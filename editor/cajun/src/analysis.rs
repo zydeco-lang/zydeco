@@ -281,10 +281,7 @@ impl ProjectState {
         &self, file_path: &Path, position: Position,
     ) -> Option<PrepareRenameResponse> {
         let occurrence = self.symbol_at(file_path, position)?;
-        if self.is_implicit_definition(occurrence.definition) {
-            return None;
-        }
-        self.definition_location(occurrence.definition)?;
+        self.renamable_definition(occurrence.definition).ok()?;
         let placeholder = self.scoped().defs[&occurrence.definition].as_str().to_owned();
         Some(PrepareRenameResponse::RangeWithPlaceholder { range: occurrence.range, placeholder })
     }
@@ -294,17 +291,26 @@ impl ProjectState {
     pub(crate) fn rename(
         &self, file_path: &Path, position: Position, new_name: &str,
     ) -> Result<WorkspaceEdit, RenameRejection> {
-        let occurrence = self.symbol_at(file_path, position).ok_or(RenameRejection::Unresolved)?;
-        if self.is_implicit_definition(occurrence.definition) {
-            return Err(RenameRejection::Synthesized);
-        }
-        let current = self.scoped().defs[&occurrence.definition];
-        let renamer = Renamer::adopt(current.as_str(), new_name)?;
-        let declaration =
-            self.definition_location(occurrence.definition).ok_or(RenameRejection::Synthesized)?;
-        let uses = self.use_locations(occurrence.definition);
+        let SymbolOccurrence { definition, .. } =
+            self.symbol_at(file_path, position).ok_or(RenameRejection::Unresolved)?;
+        let declaration = self.renamable_definition(definition)?;
+        let renamer = Renamer::adopt(self.scoped().defs[&definition].as_str(), new_name)?;
+        let uses = self.use_locations(definition);
         let locations = Self::ordered_locations(std::iter::once(declaration).chain(uses).collect());
         Ok(renamer.apply(locations))
+    }
+
+    /// The definition site of a symbol that a rename can rewrite at every occurrence.
+    fn renamable_definition(&self, definition: DefId) -> Result<Location, RenameRejection> {
+        if self.is_implicit_definition(definition) {
+            return Err(RenameRejection::Synthesized);
+        }
+        if self.binder_definitions(definition).any(|copy| self.span_index.is_implicitly_used(copy))
+        {
+            let name = self.scoped().defs[&definition].as_str().to_owned();
+            return Err(RenameRejection::ImplicitlyUsed { name });
+        }
+        self.definition_location(definition).ok_or(RenameRejection::Synthesized)
     }
 
     pub(crate) fn hover(
@@ -1174,6 +1180,49 @@ value
             Err(RenameRejection::Unresolved),
             "the type arguments are not part of the name"
         );
+    }
+
+    #[test]
+    fn a_name_that_a_monadic_block_looks_up_is_not_renamed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.zy");
+        let monads = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../lib/std/effect/monad.zy")
+            .canonicalize()
+            .unwrap();
+        let opening = format!(
+            "let (/Monad = Monad; /Algebra = Algebra) = @(import(\"{}\")) in\n",
+            monads.display()
+        );
+        let source = format!(
+            "{opening}let First = Monad in\n{opening}{}",
+            "@[monadic] begin\n  do value <- ret 1;\n  ret value\nend\n"
+        );
+        std::fs::write(&path, &source).unwrap();
+        let (project, session) = ProjectState::load(&path, &HashMap::new()).unwrap();
+        assert!(project.diagnostics(&path).is_empty());
+
+        // Each opening spells the field and then the binder, and only the alias uses the first one.
+        let [_, first, alias, _, second] = spelled_ranges(&source, "Monad")[..] else {
+            panic!("two openings and one alias should spell the name")
+        };
+        assert_symbol(&project, &path, &[first, alias], "Renamed");
+
+        assert_eq!(project.prepare_rename(&path, second.start), None);
+        assert_eq!(
+            project.rename(&path, second.start, "Renamed"),
+            Err(RenameRejection::ImplicitlyUsed { name: "Monad".to_owned() })
+        );
+        let block = source_position(&source, "@[monadic]");
+        let uses = project.references(&path, second.start, false).unwrap();
+        assert_eq!(uses.iter().map(|usage| usage.range.start).collect::<Vec<_>>(), [block]);
+
+        // The source inside the block belongs to its own terms.
+        assert_eq!(project.definition(&path, source_position(&source, "do value")), None);
+        let literal = source_position(&source, "1;");
+        let hover = project.hover(&session, &path, literal, HoverOptions::default()).unwrap();
+        let HoverContents::Markup(contents) = hover.contents else { panic!() };
+        assert_eq!(contents.value, "```zydeco\n1 : Int\n```");
     }
 
     #[test]

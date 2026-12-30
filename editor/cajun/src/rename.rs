@@ -50,6 +50,9 @@ pub(crate) enum RenameRejection {
     /// The symbol's definition has no textual site, so a rewrite could not
     /// stay consistent.
     Synthesized,
+    /// A `@[monadic]` block looks the symbol up by its current name without spelling it, so no
+    /// edit could make that use follow a replacement.
+    ImplicitlyUsed { name: String },
     /// The replacement is an empty string.
     Empty,
     /// The replacement would not lex as one identifier of the original class.
@@ -63,6 +66,11 @@ impl RenameRejection {
         match self {
             | Self::Unresolved => "no resolved symbol at the requested position".to_owned(),
             | Self::Synthesized => "the symbol has no textual definition site to rename".to_owned(),
+            | Self::ImplicitlyUsed { name } => {
+                format!(
+                    "a `@[monadic]` block looks `{name}` up by name, so renaming it would break the block"
+                )
+            }
             | Self::Empty => "the replacement name is empty".to_owned(),
             | Self::Lexical { proposed, class } => {
                 format!("`{proposed}` does not lex as {} identifier", class.article())
