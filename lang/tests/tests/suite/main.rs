@@ -23,6 +23,7 @@ mod existential;
 mod ffi;
 mod ffi_examples;
 mod general_memory;
+mod history;
 mod inference;
 mod memory_views;
 mod monadic;

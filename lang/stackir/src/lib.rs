@@ -28,6 +28,9 @@ pub use pipeline::SpsLowPipeline;
 /// Built-in SPS pass selection and typed inspection hooks.
 pub mod passes;
 
+/// Following nodes through a pass by numbering their sites.
+pub mod history;
+
 /// First-order stack-passing IR with blocks, jumps, and explicit packages.
 pub mod low;
 pub use low::{SpsLowConverter, SpsLowProgram, SpsLowValidationError};

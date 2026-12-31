@@ -52,6 +52,10 @@ Surface-to-typed mappings are many-to-many because transparent syntax and repeat
 or duplicate results; one typed node may produce several IR nodes.
 Parsed entities use the tagged `EntityId` category rather than casts between definition, pattern, and term IDs.
 Generated definitions and phase-local provenance belong to the phase that creates them.
+A site names the Core term or pattern that a stack node was made for. Passes hand sites on and decide nothing by them,
+so [`FragmentProgram::numbered`](../../../../lang/stackir/src/history.rs) can replace them
+with numbers of its own nodes to follow a single pass.
+`AdminArena::renamed` leads from a definition that a pass makes for an existing variable to that variable.
 
 [Span](../../../../lang/foundation/src/span.rs) stores two `BytePos(u32)` endpoints: eight bytes per span.
 Compact byte positions avoid retaining a path, line, and column at every syntax node.

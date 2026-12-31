@@ -30,6 +30,16 @@ pub enum TermId {
     Compu(CompuId),
 }
 
+impl TermId {
+    /// The position in the arena of its sort.
+    pub fn index(self) -> usize {
+        match self {
+            | Self::Value(id) => id.index(),
+            | Self::Compu(id) => id.index(),
+        }
+    }
+}
+
 impl From<ValueId> for TermId {
     fn from(id: ValueId) -> Self {
         Self::Value(id)

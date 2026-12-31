@@ -32,6 +32,8 @@ Both representations have one computation root rather than a top-level declarati
   the node builders, and the node-storage and definition-name lookup traits that both phases share.
 - `traverse`, `variables`, and `fmt` implement structural traversal, variable summaries,
   and printing once over the shared forms and reach a phase's own forms through its hooks.
+- `history` replaces the source sites of a `FragmentProgram` by numbers of its nodes,
+  so that the result of the next pass says which node each of its own was made for.
 - `fragment` defines `SpsFragment` and the stack placement rules shared by `high::check` and `low::check`.
 - `high::syntax` and `high::arena` define lexical SPS;
   `high::lower` (`RootLowerer`) constructs a validated `FragmentProgram` directly

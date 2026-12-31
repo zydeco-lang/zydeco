@@ -2338,4 +2338,31 @@ mod tests {
             "escaping stream parameter must not be specialized"
         );
     }
+
+    #[test]
+    fn a_copied_parameter_stems_from_the_let_of_the_original() {
+        /// The variable of every argument let, by the number of the let.
+        fn parameters(program: &FragmentProgram) -> Vec<(usize, DefId)> {
+            let arena = program.as_program().arena();
+            let parameter = |(id, compu): (CompuId, &Computation)| {
+                let Computation::LetArg(Let { binder: Cons(pattern, _), .. }) = compu else {
+                    return None;
+                };
+                let ValuePattern::Var(variable) = arena.inner.vpats[pattern] else { return None };
+                Some((arena.admin.number(id.into())?, variable))
+            };
+            arena.inner.compus.iter().filter_map(parameter).collect()
+        }
+        let program = build_stream_pipeline(false).numbered().program;
+        let before: HashMap<_, _> = parameters(&program).into_iter().collect();
+        let program = Specializer.run_infallible(program);
+        let after = parameters(&program);
+        assert!(after.len() > before.len());
+        let renamed = &program.as_program().arena().admin.renamed;
+        for (number, variable) in after {
+            let mut names =
+                std::iter::successors(Some(variable), |name| renamed.get(name).copied());
+            assert!(names.any(|name| name == before[&number]), "{variable:?} from {number}");
+        }
+    }
 }
