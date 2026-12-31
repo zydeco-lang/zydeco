@@ -21,6 +21,16 @@ pub struct EvalEnv<V: Clone> {
     root: Option<Rc<Node<V>>>,
 }
 
+/// Values reach further environments through the closures they hold, so releasing the last owner of
+/// one environment can release a chain of them as long as the program ran.
+impl<V: Clone> Drop for EvalEnv<V> {
+    fn drop(&mut self) {
+        if let Some(root) = self.root.take().and_then(Rc::into_inner) {
+            zydeco_foundation::stack::maybe_grow(|| drop(root));
+        }
+    }
+}
+
 impl<V: Clone> EvalEnv<V> {
     pub fn new() -> Self {
         Self { root: None }

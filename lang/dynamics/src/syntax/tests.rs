@@ -1,4 +1,7 @@
-use super::{Ctor, CtorName, IntegerLiteral, Literal, SemValue, Triv};
+use super::{Ctor, CtorName, IntegerLiteral, Literal, SemValue, ThunkBody, Triv};
+use crate::env::EvalEnv;
+use std::rc::Rc;
+use zydeco_ir::{DenseId, syntax as ir};
 
 struct ListFixture;
 
@@ -63,6 +66,25 @@ fn dropping_deep_constructor_chain_does_not_overflow_small_stack() {
         .spawn(|| {
             let list = ListFixture::list(50_000);
             drop(list);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn dropping_a_deep_closure_chain_does_not_overflow_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            let mut env = EvalEnv::new();
+            for _ in 0..50_000 {
+                let body = ir::CompuId::from_index(0);
+                let closure = SemValue::Thunk(Rc::new(ThunkBody::Core { body, env }));
+                env = EvalEnv::new();
+                env.insert(ir::VarId::from_index(0), closure);
+            }
+            drop(env);
         })
         .unwrap()
         .join()
