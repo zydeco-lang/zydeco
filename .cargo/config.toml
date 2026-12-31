@@ -21,7 +21,6 @@ doc-all = "doc --all --all-targets"
 
 [profile.dev.package.zydeco-statics]
 opt-level = 1
-incremental = false
 
 [profile.dev.package.zydeco-surface]
 opt-level = 1
@@ -30,9 +29,10 @@ opt-level = 1
 opt-level = 1
 incremental = false
 
-# Incremental sessions fork per unit fingerprint, so any upstream edit strands
-# fresh sessions for every downstream crate. Crates whose own edit rate is low
-# never earn that disk back through same-crate reuse.
+# Source edits reuse an incremental session, but each combination of dependency
+# features, profile, and toolchain starts its own. Crates that compile quickly
+# never earn that disk back. The type checker does: it dominates edit rebuilds,
+# so `zydeco-statics` above keeps incremental compilation.
 [profile.dev.package.zydeco-session]
 incremental = false
 
@@ -65,7 +65,6 @@ incremental = false
 # without changing the whole profile.
 [profile.test.package.zydeco-statics]
 opt-level = 1
-incremental = false
 
 [profile.test.package.zydeco-surface]
 opt-level = 1
