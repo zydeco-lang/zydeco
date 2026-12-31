@@ -6,7 +6,7 @@ use crate::{
         Diagnostic, Evaluation, Event, FORMAT, Language, Name, Node, Outcome, Pass, Program,
         Remark, Site,
     },
-    page::{Item, Outline, Page, Place},
+    page::{Item, Outline, Page, Spot},
     source::{Folder, Source, Symbols, Units},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -284,16 +284,16 @@ impl<E: FnMut(&Event) -> io::Result<()>> Follower<'_, E> {
         let (version, origins) = self.follow(&document, &input, &arena.admin, origin, host);
         let mut said = FxHashSet::default();
         let remarks = arena.admin.remarks.iter().flatten().filter_map(|remark| {
-            let node = match *input.page.places.get(&numbers[remark.site.index()].mark())? {
-                | Place::At(part) => part,
+            let node = match *input.page.spots.get(&numbers[remark.site.index()].mark())? {
+                | Spot::At(part) => part,
                 // The author compares two numbers by calling a host operation, and its code branches.
-                | Place::Behind(part)
+                | Spot::Behind(part)
                     if remark.decision == Rule::BranchSelected.into()
                         && input.hosts.contains(&part) =>
                 {
                     part
                 }
-                | Place::Behind(_) => return None,
+                | Spot::Behind(_) => return None,
             };
             let (decision, message) = (remark.decision.into(), remark.decision.to_string());
             // A pass can come to the same node more than once.
@@ -379,8 +379,8 @@ impl<E: FnMut(&Event) -> io::Result<()>> Follower<'_, E> {
         let nodes = outline.items.iter().map(|item| (item.mark, core(item.mark))).collect();
         let page = self.page(document, &outline, &nodes, &host);
         let origins = page.parts.iter().map(|part| {
-            let (Place::At(shown) | Place::Behind(shown)) =
-                *input.page.places.get(origins.get(&part.mark)?)?;
+            let (Spot::At(shown) | Spot::Behind(shown)) =
+                *input.page.spots.get(origins.get(&part.mark)?)?;
             Some(shown)
         });
         let origins = origins.collect();

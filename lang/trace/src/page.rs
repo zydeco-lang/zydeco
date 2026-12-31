@@ -1,4 +1,4 @@
-//! Printed programs as text in which every node has its place.
+//! Printed programs as text, and where each node is in it.
 //!
 //! Printers mark what each node prints, so one walk over the document of a program finds its nodes,
 //! whatever its language. Code of other files is left out before the text is laid out: a library can
@@ -94,8 +94,8 @@ impl Outline {
         };
         excerpt.select(0);
         let document = excerpt.of(document, &mut 0);
-        let (places, binders) = (excerpt.places(), excerpt.binders());
-        let mut page = Page { places, binders, ..Page::default() };
+        let (spots, binders) = (excerpt.spots(), excerpt.binders());
+        let mut page = Page { spots, binders, ..Page::default() };
         let Ok(()) = document.render_raw(WIDTH, &mut page);
         page
     }
@@ -229,28 +229,28 @@ impl<F: Fn(&Item) -> Option<String>> Excerpt<'_, F> {
     }
 
     /// Where to look for each node, once the document is copied.
-    fn places(&self) -> FxHashMap<Mark, Place> {
-        let mut places = FxHashMap::default();
+    fn spots(&self) -> FxHashMap<Mark, Spot> {
+        let mut spots = FxHashMap::default();
         let items = &self.outline.items;
         let only_named =
             |index: usize| self.outline.binding(&items[index]).is_none() && self.is_named(index);
         for (part, index) in self.shown.iter().enumerate().filter(|(_, index)| !only_named(**index))
         {
-            places.entry(items[*index].mark).or_insert(Place::At(part));
+            spots.entry(items[*index].mark).or_insert(Spot::At(part));
         }
         for (part, index) in self.shown.iter().enumerate().filter(|(_, index)| only_named(**index))
         {
             for hidden in &items[*index..items[*index].end] {
-                places.entry(hidden.mark).or_insert(Place::Behind(part));
+                spots.entry(hidden.mark).or_insert(Spot::Behind(part));
             }
         }
-        places
+        spots
     }
 }
 
 /// Where a page shows a node.
 #[derive(Clone, Copy, Debug)]
-pub enum Place {
+pub enum Spot {
     /// This part is the node. A node that is printed twice counts where it comes first.
     At(usize),
     /// This part only names the node, or the code that the node belongs to.
@@ -281,7 +281,7 @@ pub struct Page {
     pub parts: Vec<Part>,
     pub names: Vec<Mention>,
     /// The nodes that the text shows or names. It says nothing about the rest.
-    pub places: FxHashMap<Mark, Place>,
+    pub spots: FxHashMap<Mark, Spot>,
     binders: FxHashSet<Mark>,
     at: usize,
     open: Vec<usize>,
