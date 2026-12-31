@@ -163,6 +163,11 @@ fn every_node_leads_back_to_the_source() {
             "int/sub",
         ]
     );
+    // The program names a part of its parameter. The compiler takes it out in steps of its own.
+    let nodes = trace.programs[1]["nodes"].as_array().unwrap();
+    let part = |node: &usize| trace.node(1, *node).starts_with("let (_, __static_value__, _) =");
+    let part = &nodes[(0..nodes.len()).find(part).unwrap()];
+    assert!(part.get("origin").is_none() && part.get("place").is_none(), "{part}");
     // Nothing follows the loop, so this pass leaves the program alone.
     let contify = trace.passes.iter().find(|(_, pass)| pass["name"] == "contify").unwrap();
     assert_eq!(contify.1["result"], "unchanged");

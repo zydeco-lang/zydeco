@@ -585,20 +585,22 @@ fn peel_var_params(
     (params, lets, body)
 }
 
-/// Bind copied parameters around `core`, each the way its argument let binds the original.
-fn bind_params(arena: &mut SpsArena, params: Vec<(DefId, CompuId)>, core: CompuId) -> CompuId {
-    params.into_iter().rev().fold(core, |tail, (param, original)| {
-        let Computation::LetArg(Let { bindee, .. }) = arena.inner.compus[&original] else {
-            unreachable!("an argument let binds each parameter")
-        };
-        let binder: VPatId = param.build(arena, None);
-        let bindee = StackVar.build(arena, arena.admin.term_site(bindee));
-        Let { binder: Cons(binder, StackVar), bindee, tail }
-            .build(arena, arena.admin.term_site(original))
-    })
-}
-
 impl SpsArena {
+    /// Bind copied parameters around `core`, each the way its argument let binds the original.
+    fn bind_params(&mut self, params: Vec<(DefId, CompuId)>, core: CompuId) -> CompuId {
+        params.into_iter().rev().fold(core, |tail, (param, original)| {
+            let Computation::LetArg(Let { binder: Cons(pattern, StackVar), bindee, .. }) =
+                self.inner.compus[&original]
+            else {
+                unreachable!("an argument let binds each parameter")
+            };
+            let binder: VPatId = param.build(self, self.admin.pattern_site(pattern));
+            let bindee = StackVar.build(self, self.admin.term_site(bindee));
+            Let { binder: Cons(binder, StackVar), bindee, tail }
+                .build(self, self.admin.term_site(original))
+        })
+    }
+
     /// The sites of the first `count` argument frames of a stack.
     fn frame_sites(&self, stack: StackId, count: usize) -> Vec<Option<crate::ir::TermId>> {
         std::iter::successors(Some(stack), |frame| match self.inner.stacks[frame] {
@@ -1170,7 +1172,7 @@ fn apply_specialization(arena: &mut SpsArena, root: CompuId, opp: Opportunity) -
         &wrapper_vars,
     );
 
-    let spec_body = bind_params(arena, new_params, spec_core);
+    let spec_body = arena.bind_params(new_params, spec_core);
 
     // Rewrite the triggering CallProc in place to call `p_spec` with spliced wrapper args.
     let Computation::Ext(CompuExt::CallProc(CallProc { stack: call_stack, .. })) =
@@ -1304,7 +1306,7 @@ impl SpecRewriter<'_> {
                 &outer_subst,
                 &self.wrapper_vars,
             );
-            let pull_body = bind_params(self.arena, pull_params, fused_core);
+            let pull_body = self.arena.bind_params(pull_params, fused_core);
             let mut call_stack = StackVar.build(self.arena, site);
             for &arg in cur_args.iter().rev() {
                 let copied = self.arena.freshen_value(arg, &HashMap::new());

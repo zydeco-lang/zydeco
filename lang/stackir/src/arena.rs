@@ -96,6 +96,14 @@ impl<P: Phase> AdminArena<P> {
         }
     }
 
+    /// Note that a computation in the place of another one was made from something else.
+    pub(crate) fn set_site(&mut self, id: P::CompuId, site: Option<ir::TermId>) {
+        match site {
+            | Some(site) => self.compu_sites.upsert(id, site),
+            | None => self.compu_sites.remove(id),
+        };
+    }
+
     /// The core pattern that originated a generated pattern, if any.
     pub fn pattern_site(&self, id: P::VPatId) -> Option<ir::VPatId> {
         self.pat_sites.get(id).copied()

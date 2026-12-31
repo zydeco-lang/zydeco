@@ -501,8 +501,9 @@ impl BranchJoinFolder<'_> {
         }
 
         if let Some(non_direct) = non_direct {
+            let sites = JoinSites::new(self.arena, let_stack_id);
             self.install_non_direct_dispatch(
-                branch, non_direct, kont_pat, &kont_arms, &arm_procs, site,
+                branch, non_direct, kont_pat, &kont_arms, &arm_procs, sites,
             );
         }
 
@@ -527,22 +528,21 @@ impl BranchJoinFolder<'_> {
 
     fn install_non_direct_dispatch(
         &mut self, branch: CompuId, non_direct: NonDirectArm, kont_pat: VPatId,
-        kont_arms: &[KontCtorArm], arm_procs: &[Option<FactoredArm>],
-        site: Option<crate::ir::TermId>,
+        kont_arms: &[KontCtorArm], arm_procs: &[Option<FactoredArm>], sites: JoinSites,
     ) {
         let NonDirectArm { arm_index, arm_tail, placement } = non_direct;
         match placement {
             | NonDirectPlacement::SingleDirectReturn(ret_compu, scrut) => {
-                let site = self.arena.admin.term_site(ret_compu);
                 let dispatch = build_dispatch_match(
                     self.arena,
                     self.fragment,
                     scrut,
                     kont_arms,
                     arm_procs,
-                    site,
+                    sites,
                 );
                 self.arena.inner.compus.replace_existing(ret_compu, dispatch);
+                self.arena.admin.set_site(ret_compu, sites.body);
             }
             | NonDirectPlacement::SingleBareConsumer => {
                 let dispatch_kont = build_dispatch_kont(
@@ -551,7 +551,7 @@ impl BranchJoinFolder<'_> {
                     kont_pat,
                     kont_arms,
                     arm_procs,
-                    site,
+                    sites,
                 );
                 replace_single_bare_ambient(self.arena, arm_tail, dispatch_kont);
             }
@@ -562,7 +562,7 @@ impl BranchJoinFolder<'_> {
                     kont_pat,
                     kont_arms,
                     arm_procs,
-                    site,
+                    sites,
                 );
                 let Computation::LetStack(Let { tail: inner, .. }) =
                     self.arena.inner.compus[&arm_tail]
@@ -581,10 +581,10 @@ impl BranchJoinFolder<'_> {
                     kont_pat,
                     kont_arms,
                     arm_procs,
-                    site,
+                    sites,
                 );
                 let wrapped = Let { binder: StackVar, bindee: dispatch_kont, tail: arm_tail }
-                    .build(self.arena, site);
+                    .build(self.arena, sites.join);
                 set_branch_arm_tail(&mut self.arena.inner, branch, arm_index, wrapped);
             }
         }
@@ -659,29 +659,29 @@ impl BranchJoinFolder<'_> {
         }
 
         if let Some(non_direct) = non_direct {
-            self.install_force_non_direct(branch, non_direct, kont_pat, site);
+            let sites = JoinSites::new(self.arena, let_stack_id);
+            self.install_force_non_direct(branch, non_direct, kont_pat, sites);
         }
 
         Some(wrap_hoisted_stack(self.arena, final_hoisted, branch, site))
     }
 
     fn install_force_non_direct(
-        &mut self, branch: CompuId, non_direct: NonDirectArm, kont_pat: VPatId,
-        site: Option<crate::ir::TermId>,
+        &mut self, branch: CompuId, non_direct: NonDirectArm, kont_pat: VPatId, sites: JoinSites,
     ) {
         let NonDirectArm { arm_index, arm_tail, placement } = non_direct;
         match placement {
             | NonDirectPlacement::SingleDirectReturn(ret_compu, thunk) => {
-                let site = self.arena.admin.term_site(ret_compu);
-                let stack = StackVar.build(self.arena, site);
+                let stack = StackVar.build(self.arena, sites.stack);
                 self.arena.inner.compus.replace_existing(ret_compu, SForce { thunk, stack }.into());
+                self.arena.admin.set_site(ret_compu, sites.user);
             }
             | NonDirectPlacement::SingleBareConsumer => {
-                let force_kont = build_force_kont(self.arena, kont_pat, site);
+                let force_kont = build_force_kont(self.arena, kont_pat, sites);
                 replace_single_bare_ambient(self.arena, arm_tail, force_kont);
             }
             | NonDirectPlacement::LeadingAmbientGuard => {
-                let force_kont = build_force_kont(self.arena, kont_pat, site);
+                let force_kont = build_force_kont(self.arena, kont_pat, sites);
                 let Computation::LetStack(Let { tail: inner, .. }) =
                     self.arena.inner.compus[&arm_tail]
                 else {
@@ -693,9 +693,9 @@ impl BranchJoinFolder<'_> {
                 );
             }
             | NonDirectPlacement::FullWrap => {
-                let force_kont = build_force_kont(self.arena, kont_pat, site);
+                let force_kont = build_force_kont(self.arena, kont_pat, sites);
                 let wrapped = Let { binder: StackVar, bindee: force_kont, tail: arm_tail }
-                    .build(self.arena, site);
+                    .build(self.arena, sites.join);
                 set_branch_arm_tail(&mut self.arena.inner, branch, arm_index, wrapped);
             }
         }
@@ -825,6 +825,52 @@ impl KontCtorArm {
             leaf.payload.is_none_or(|payload| is_discardable(arena, payload))
         } else {
             leaf.payload.is_some()
+        }
+    }
+}
+
+/// The sites of `let • = (kont x -> …) in …` and of what the continuation does with its value,
+/// for a branch that gets a continuation of its own.
+#[derive(Clone, Copy)]
+struct JoinSites {
+    join: Option<crate::ir::TermId>,
+    kont: Option<crate::ir::TermId>,
+    /// What follows the procedures of the continuation: the `case` or call, or a stack let around it.
+    body: Option<crate::ir::TermId>,
+    /// The `case` or call, the value it takes, and its stack.
+    user: Option<crate::ir::TermId>,
+    value: Option<crate::ir::TermId>,
+    stack: Option<crate::ir::TermId>,
+}
+
+impl JoinSites {
+    fn new(arena: &SpsArena, join: CompuId) -> Self {
+        let SpsArena { admin, inner } = arena;
+        let Computation::LetStack(Let { bindee: kont, .. }) = inner.compus[&join] else {
+            unreachable!("a join starts at a stack let")
+        };
+        let Stack::Ext(StackExt::Kont(Kont { body: mut user, .. })) = inner.stacks[&kont] else {
+            unreachable!("the stack let of a join names a continuation")
+        };
+        while let Computation::Ext(CompuExt::LetProc(LetProc { tail, .. })) = inner.compus[&user] {
+            user = tail;
+        }
+        let (body, mut stack) = (user, None);
+        while let Computation::LetStack(Let { bindee, tail, .. }) = inner.compus[&user] {
+            (user, stack) = (tail, Some(bindee));
+        }
+        let (value, stack) = match &inner.compus[&user] {
+            | Computation::CoprodMatch(SCoprodMatch { scrut, .. }) => (*scrut, stack),
+            | Computation::Ext(CompuExt::Force(SForce { thunk, stack })) => (*thunk, Some(*stack)),
+            | _ => unreachable!("the continuation takes its value apart or calls it"),
+        };
+        Self {
+            join: admin.term_site(join),
+            kont: admin.term_site(kont),
+            body: admin.term_site(body),
+            user: admin.term_site(user),
+            value: admin.term_site(value),
+            stack: stack.and_then(|stack| admin.term_site(stack)),
         }
     }
 }
@@ -1320,14 +1366,17 @@ fn free_capture_count(arena: &SpsInnerArena, arm: &KontCtorArm) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// The body of the continuation for another value. Its outermost node gets [`JoinSites::body`].
 fn build_dispatch_match(
     arena: &mut SpsArena, fragment: SpsFragment, scrut: ValueId, kont_arms: &[KontCtorArm],
-    arm_procs: &[Option<FactoredArm>], site: Option<crate::ir::TermId>,
+    arm_procs: &[Option<FactoredArm>], sites: JoinSites,
 ) -> Computation {
     let mut arms = Vec::with_capacity(kont_arms.len());
     for (kont_arm, proc_entry) in kont_arms.iter().zip(arm_procs) {
         let arm_site = arena.admin.pattern_site(kont_arm.binder);
         let pay_site = arena.admin.pattern_site(kont_arm.pay_pat);
+        // The call takes the place of what the arm did.
+        let site = arena.admin.term_site(kont_arm.tail);
         let (arm_binder, arm_tail) = match proc_entry {
             | Some(factored) => {
                 if factored.zero_arg {
@@ -1362,8 +1411,8 @@ fn build_dispatch_match(
     }
     let matched = SCoprodMatch { scrut, arms };
     if fragment == SpsFragment::BranchJoin {
-        let matched = matched.build(arena, site);
-        let amb = StackVar.build(arena, site);
+        let matched = matched.build(arena, sites.user);
+        let amb = StackVar.build(arena, sites.stack);
         Let { binder: StackVar, bindee: amb, tail: matched }.into()
     } else {
         matched.into()
@@ -1372,14 +1421,14 @@ fn build_dispatch_match(
 
 fn build_dispatch_kont(
     arena: &mut SpsArena, fragment: SpsFragment, kont_pat: VPatId, kont_arms: &[KontCtorArm],
-    arm_procs: &[Option<FactoredArm>], site: Option<crate::ir::TermId>,
+    arm_procs: &[Option<FactoredArm>], sites: JoinSites,
 ) -> StackId {
     let scrut_def = arena.variable_like(kont_pat, "dispatch");
     let binder: VPatId = scrut_def.build(arena, None);
-    let scrut: ValueId = scrut_def.build(arena, site);
-    let body =
-        build_dispatch_match(arena, fragment, scrut, kont_arms, arm_procs, site).build(arena, site);
-    Kont { binder, body }.build(arena, site)
+    let scrut: ValueId = scrut_def.build(arena, sites.value);
+    let body = build_dispatch_match(arena, fragment, scrut, kont_arms, arm_procs, sites)
+        .build(arena, sites.body);
+    Kont { binder, body }.build(arena, sites.kont)
 }
 
 fn guard_branch(
@@ -1691,18 +1740,16 @@ fn wrap_hoisted_stack(
     }
 }
 
-fn build_force_kont(
-    arena: &mut SpsArena, kont_pat: VPatId, site: Option<crate::ir::TermId>,
-) -> StackId {
+fn build_force_kont(arena: &mut SpsArena, kont_pat: VPatId, sites: JoinSites) -> StackId {
     let z_fresh = arena.variable_like(kont_pat, "force_fn");
     let binder: VPatId = z_fresh.build(arena, None);
     if let Some(proto) = arena.inner.pattern_protocols.get(kont_pat).cloned() {
         arena.inner.pattern_protocols.insert_new(binder, proto);
     }
-    let thunk: ValueId = z_fresh.build(arena, site);
-    let stack = StackVar.build(arena, site);
-    let body = SForce { thunk, stack }.build(arena, site);
-    Kont { binder, body }.build(arena, site)
+    let thunk: ValueId = z_fresh.build(arena, sites.value);
+    let stack = StackVar.build(arena, sites.stack);
+    let body = SForce { thunk, stack }.build(arena, sites.user);
+    Kont { binder, body }.build(arena, sites.kont)
 }
 
 fn match_projection_of_join(
