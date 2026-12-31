@@ -12,6 +12,8 @@ fn library_programs_behave_the_same_in_stack_ir() {
         "tests/builtin/arg-fold.zy",
         // An alias pattern.
         "tests/demos/avl-hash.zy",
+        // A helper that a copied closure and the closure itself both run.
+        "tests/core/shared-helper.zy",
     ] {
         SourceProgram::setup(path).test_stack_ir();
     }

@@ -515,7 +515,7 @@ impl<'a> NormalizationFolder<'a> {
                 {
                     self.norm.entered.insert(*owner, site);
                     let stack = Some(self.norm.delay_stack(stack));
-                    let values = self.norm.inherit_inline_context(*env, scope.values);
+                    let values = self.norm.move_context((*body).into(), *env, scope.values);
                     Step::TailCall(Work::Computation(*body, Scope { values, stack }))
                 } else if let KnownValue::SmallClosure { body, env, .. } = known.as_ref()
                     && let Some((target, values, entry_stack)) = self.norm.enter_small_closure(
@@ -613,7 +613,7 @@ impl<'a> NormalizationFolder<'a> {
                 {
                     self.norm.entered.insert(procedure, site);
                     let stack = Some(self.norm.delay_stack(stack));
-                    let values = self.norm.inherit_inline_context(*env, caller);
+                    let values = self.norm.move_context((*body).into(), *env, caller);
                     Step::TailCall(Work::Computation(*body, Scope { values, stack }))
                 } else if let KnownValue::SmallClosure { body, env, .. } = known.as_ref()
                     && let Some((target, values, entry_stack)) =
@@ -803,8 +803,11 @@ impl<'a> NormalizationFolder<'a> {
                                     ));
                                 }
                                 if let Some(mut bindee) = *product_payload {
-                                    bindee.env =
-                                        self.norm.inherit_inline_context(bindee.env, scope.values);
+                                    bindee.env = self.norm.move_context(
+                                        bindee.node.into(),
+                                        bindee.env,
+                                        scope.values,
+                                    );
                                     let arm = Matcher { binder: payload_pat, tail: arm.tail };
                                     return self.enter_arm(branch, guard, scope, arm, bindee);
                                 }

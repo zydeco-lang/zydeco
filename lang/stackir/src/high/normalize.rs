@@ -10,7 +10,7 @@ use super::{
     check::FragmentProgram,
     demand::{Demand, Demands},
     syntax::*,
-    traverse::{Node, Traversal, Visitor},
+    traverse::{EntityId, Node, Traversal, Visitor},
     variables::Vars as _,
 };
 use crate::{
@@ -18,7 +18,11 @@ use crate::{
     remark::{Obstacle, Rule},
 };
 use derive_more::{AsMut, AsRef};
-use std::{collections::HashMap, convert::Infallible, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+    rc::Rc,
+};
 use zydeco_foundation::{fold::Explicit, pass::CompilerPass};
 
 mod fold;
@@ -175,8 +179,9 @@ impl Visitor<Sps> for InputCounts {
 }
 
 /// Consume a lexical program and rebuild its normalized tree with fresh nodes.
-/// Moving a single-use body preserves its definition IDs; multi-use inlined bodies freshen every
-/// binder in their scope so output definition IDs stay unique.
+/// Moving a single-use body preserves its definition IDs, unless a copy also refers to its binding,
+/// which then stays. Such a body and every multi-use inlined body freshen each binder in their
+/// scope, so output definition IDs stay unique.
 #[derive(AsRef, AsMut)]
 struct Normalization {
     source: SpsArena,
@@ -191,6 +196,10 @@ struct Normalization {
     /// The only use of each closure or procedure whose body stands there now, until it is known
     /// whether the binding goes.
     entered: HashMap<DefId, Option<crate::ir::TermId>>,
+    /// Single-use bodies and constructor payloads that a copied body also refers to through their
+    /// bindings. Copies of a binding are made in its tail, before the original is rebuilt, so this
+    /// is complete by the time one of these moves to the use in that original.
+    captured_by_copies: HashSet<EntityId>,
     /// Whether each delayed stack and every frame beneath it already freshens its binders.
     delayed_stacks_freshened: Vec<bool>,
     counts: InputCounts,
@@ -221,6 +230,7 @@ impl Normalization {
             delayed_stacks: Vec::new(),
             frame_names: HashMap::new(),
             entered: HashMap::new(),
+            captured_by_copies: HashSet::new(),
             delayed_stacks_freshened: Vec::new(),
             counts,
             inlined_nodes_remaining,
@@ -595,6 +605,15 @@ impl Normalization {
         let mut bindings = HashMap::with_capacity(summary.free.len());
         for def in summary.free {
             let (known, output) = self.lookup_binding(closure_env, def);
+            match known.as_ref() {
+                | KnownValue::Closure { body, .. } | KnownValue::Procedure { body, .. } => {
+                    self.captured_by_copies.insert((*body).into());
+                }
+                | KnownValue::Constructor { product_payload: Some(payload), .. } => {
+                    self.captured_by_copies.insert(payload.node.into());
+                }
+                | _ => {}
+            }
             let (sanitized, output) = match known.as_ref() {
                 | KnownValue::External(_) | KnownValue::Literal(Literal::String(_)) => {
                     self.arena.admin.remark(site, Obstacle::CapturesHostOrString);
@@ -951,6 +970,17 @@ impl Normalization {
             inline_depth,
         });
         next
+    }
+
+    /// The scope in which a body or payload moves to its only use. It takes fresh names there when
+    /// the binding that it leaves may stay for a copy.
+    fn move_context(&mut self, moved: EntityId, env: EnvId, caller: EnvId) -> EnvId {
+        let env = self.inherit_inline_context(env, caller);
+        if self.captured_by_copies.contains(&moved) && !self.envs[env.0].freshen {
+            self.freshen_env(env)
+        } else {
+            env
+        }
     }
 
     /// Whether a delayed stack resolves to the ambient stack of the output.
@@ -2583,6 +2613,130 @@ mod tests {
                 "comatch binding survives only when escaping as a value"
             );
         }
+    }
+
+    /// What a wrapper runs, and nothing else mentions.
+    #[derive(Clone, Copy)]
+    enum Helper {
+        Closure,
+        Procedure,
+        /// A closure in the product payload of a constructor.
+        Payload,
+    }
+
+    impl Helper {
+        /// One call copies the wrapper, which also stays as a value. The copy keeps the binding of
+        /// the helper, while the body of the helper moves into the wrapper that stays.
+        ///
+        /// ```text
+        /// let helper = { • -> let arg(a) :: • = • in let arg(b) :: • = • in … • @ (a, b) } in
+        /// let wrap = { • -> let arg(x) :: • = • in helper ! arg(x) :: • } in
+        /// wrap ! arg(()) :: arg(()) :: (kont r -> • @ (r, wrap))
+        /// ```
+        fn run_by_a_copy_and_the_original(self) -> SpsProgram {
+            let mut f = Fixture::default();
+            let [helper, field, wrap, a, b, x, r] =
+                ["helper", "field", "wrap", "a", "b", "x", "r"].map(|name| f.def(name));
+
+            // Too large to copy. The wrapper passes only the first argument, so the helper still
+            // binds the second one after it moves there.
+            let returned = [f.build(a), f.build(b)];
+            let returned = f.build(VCons::new(returned.to_vec()));
+            let mut body = f.ret(returned);
+            for _ in 0..=inline::MAX_INLINE_COST {
+                let binder: VPatId = f.build(Hole);
+                let bindee: ValueId = f.build(Triv);
+                body = f.build(Let { binder, bindee, tail: body });
+            }
+            for parameter in [b, a] {
+                let binder = f.build(parameter);
+                let bindee = f.build(StackVar);
+                body = f.build(Let { binder: Cons(binder, StackVar), bindee, tail: body });
+            }
+
+            let argument: ValueId = f.build(x);
+            let rest = f.build(StackVar);
+            let stack = f.build(Cons(argument, rest));
+            let tail = match self {
+                | Self::Closure => {
+                    let thunk = f.build(helper);
+                    f.build(SForce { thunk, stack })
+                }
+                | Self::Procedure => f.build(CallProc { procedure: helper, stack }),
+                | Self::Payload => {
+                    // case helper | C0(field, _) -> field ! arg(x) :: •
+                    let thunk = f.build(field);
+                    let tail = f.build(SForce { thunk, stack });
+                    let field: VPatId = f.build(field);
+                    let rest: VPatId = f.build(Hole);
+                    let fields = f.build(VCons::new(vec![field, rest]));
+                    let binder = f.build(Ctor(Fixture::ctor(0), fields));
+                    let scrut = f.build(helper);
+                    let arms = vec![Matcher { binder, tail }];
+                    let tail = f.build(SCoprodMatch { scrut, arms });
+                    let bindee = f.build(StackVar);
+                    f.build(Let { binder: StackVar, bindee, tail })
+                }
+            };
+            let binder = f.build(x);
+            let bindee = f.build(StackVar);
+            let run = f.build(Let { binder: Cons(binder, StackVar), bindee, tail });
+            let wrapper = f.build(Closure { stack: StackVar, body: run });
+
+            let result: ValueId = f.build(r);
+            let escaping: ValueId = f.build(wrap);
+            let pair = f.build(VCons::new(vec![result, escaping]));
+            let done = f.ret(pair);
+            let binder = f.build(r);
+            let kont: StackId = f.build(Kont { binder, body: done });
+            let stack = [Triv, Triv].into_iter().fold(kont, |rest, unit| {
+                let argument: ValueId = f.build(unit);
+                f.build(Cons(argument, rest))
+            });
+            let thunk = f.build(wrap);
+            let call = f.build(SForce { thunk, stack });
+            let binder = f.build(wrap);
+            let tail = f.build(Let { binder, bindee: wrapper, tail: call });
+
+            let root = match self {
+                | Self::Closure => {
+                    let binder = f.build(helper);
+                    let bindee = f.build(Closure { stack: StackVar, body });
+                    f.build(Let { binder, bindee, tail })
+                }
+                | Self::Procedure => f.build(LetProc {
+                    procedure: helper,
+                    recursive: false,
+                    stack: StackVar,
+                    body,
+                    tail,
+                }),
+                | Self::Payload => {
+                    let closure: ValueId = f.build(Closure { stack: StackVar, body });
+                    let unit: ValueId = f.build(Triv);
+                    let fields = f.build(VCons::new(vec![closure, unit]));
+                    let binder = f.build(helper);
+                    let bindee = f.build(Ctor(Fixture::ctor(0), fields));
+                    f.build(Let { binder, bindee, tail })
+                }
+            };
+            f.normalize(root)
+        }
+    }
+
+    #[test]
+    fn a_closure_that_copies_still_call_moves_under_fresh_names() {
+        assert_unique_binders(&Helper::Closure.run_by_a_copy_and_the_original());
+    }
+
+    #[test]
+    fn a_procedure_that_copies_still_call_moves_under_fresh_names() {
+        assert_unique_binders(&Helper::Procedure.run_by_a_copy_and_the_original());
+    }
+
+    #[test]
+    fn a_payload_that_copies_still_match_moves_under_fresh_names() {
+        assert_unique_binders(&Helper::Payload.run_by_a_copy_and_the_original());
     }
 
     #[test]

@@ -99,6 +99,9 @@ or product tags while demoting exclusive closures, procedures, strings,
 and host externals back to their outer binding—and freshens every `ValuePattern`,
 `LetProc`, and `SFix` binder in the inlined scope with fresh `DefId`s from `arena.admin`,
 propagating both freshening and inline depth across entered single-use closures and procedures.
+A single-use body that such a copy refers to keeps its binding for the copy.
+When the original stays as well and the body moves to the use there, it takes fresh `DefId`s too,
+since one definition would otherwise be bound in both places and a later pass could capture it.
 In `SpsFragment::Duplicating`, each residual arm gets a fresh copy of the delayed continuation chain,
 including fresh definition IDs for its binders.
 A comatch dictionary inlines at a force site only when the call stack exposes a known destructor tag,

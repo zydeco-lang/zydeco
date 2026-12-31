@@ -1,0 +1,35 @@
+-- One call copies wrap, and wrap itself stays as a value, so both need the body of mix.
+-- The second call reads the result of the first after the body has bound its names again.
+param (/Thk; /Ret; /Int; /process; /stdio) : @(import("../../std/builtin.zy")) in
+let (/numeric) = @(import("../../std/primitive/package.zy")) in
+let int = numeric/int in
+let ! mix (a : Int) : Ret (Int * Int) =
+  do b <- ! int/add a 1;
+  do c <- ! int/mul b a;
+  do d <- ! int/sub c b;
+  do e <- ! int/add d c;
+  do f <- ! int/mul e d;
+  do g <- ! int/sub f e;
+  do h <- ! int/add g f;
+  do i <- ! int/sub h g;
+  do j <- ! int/add i h;
+  do k <- ! int/sub j i;
+  do l <- ! int/add k j;
+  do m <- ! int/sub l a;
+  ret (c, m)
+in
+let ! wrap (x : Int) : Ret (Int * Int) = ! mix x in
+let fix choose (_ : Int) : Ret (Thk (Int -> Ret (Int * Int))) = ret wrap in
+-- The loop keeps the argument unknown until the program runs.
+let fix count (i : Int) (sum : Int) : Ret Int =
+  ! int/lt (Ret Int) i 1 { ret sum } {
+    do i <- ! int/sub i 1;
+    do sum <- ! int/add sum 1;
+    ! count i sum
+  }
+in
+do start <- ! count 3 0;
+do chosen <- ! choose 0;
+do (first, _) <- ! chosen start;
+do (_, last) <- ! wrap first;
+! stdio/write_int last { ! process/exit 0 }
