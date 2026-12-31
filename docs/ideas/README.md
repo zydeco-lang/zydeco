@@ -195,37 +195,13 @@ For nested splits, derive bounds on code growth and on the calls and values pass
 How much of an effect-polymorphic CBPV program can we compile once, before a caller chooses its effects?
 A [monadic block](../references/language/src/translations/monadic-blocks.md) embeds a program whose `ret`
 and `do` can have different meanings from those in the surrounding Zydeco program.
-The [checker](../references/compiler/src/elaboration-and-validation.md#monadic-and-copattern-elaboration)
-retains the typed block.
-The executable path follows its algebra translation, so by the time the compiler reaches stack-passing style (SPS),
-`do` looks like an ordinary call.
+By the time the compiler reaches stack-passing style (SPS), `do` looks like an ordinary call.
 
-The goal of staged compilation is to simplify the block for every lawful interpretation,
-compile the common control flow once and specialize the remaining operations when their implementations become known.
-
-#### What the laws guarantee
-
-Implementers must satisfy the
-[relative monad laws](../references/library/src/effects/relative-monads.md#relative-monad-laws)
-and the [algebra laws](../references/library/src/effects/relative-monads.md#algebra-laws) for the same dictionary.
-The checker verifies operation types but does not prove these equations.
-
-In the [one-step worker](../evaluations/2026-12-27-monadic-blocks/README.md#one-do-three-compilation-paths),
-right unit justifies replacing `do y <- ! step x; ret y` with `! step x` before the caller chooses a carrier.
-The whole `do` has type `Ret Int`, so its result algebra uses the monad’s `bind`.
-The study’s `counted` dictionary violates right unit and serves only as a negative control.
-
-An arbitrary result algebra has no right unit of its own.
-Left unit still lets `do x <- ret v; q` run `q` with `x` bound to `v`, even when the result type is abstract.
-Associativity permits regrouping nested binds.
-Linearity lets the ambient computation that produces a thunk run before `bind` or inside its first computation argument.
-Failure can still skip the continuation and search can invoke it repeatedly.
-
-The carrier alone cannot select an implementation. Two lawful dictionaries
-for [`Writer String`](../references/library/src/effects/transformers-and-instances.md#writer-output-contract)
-can combine outputs by ordinary or reversed concatenation with the same empty string.
-The same callbacks emit `"a"` then `"b"` in both cases, yet the accumulated output is `"ab"` or `"ba"`.
-Specialization must account for the dictionary and its captured environment.
+Two proposals develop concrete answers. [Early embedding](../proposals/early-embedding.md) compiles a block once
+to an SPS template that callers embed with their own dictionary and callbacks.
+[Late instantiation](../proposals/late-instantiation.md) keeps the structure of `do` visible
+until each use has been simplified, then shares generic code or creates a specialized instance.
+They own the law-based rewrites, the decision point, and the expected benefits.
 
 #### What the experiments establish
 
@@ -250,71 +226,22 @@ At eight steps seven `bind` sites remained.
 All four native runs gave the expected answers.
 
 The optimizer achieved these results without consulting the original `do` sites.
-Whether retaining the typed block would improve on them remains open.
 
-#### Research questions
+#### Open questions
 
-Keep the [outer classifier](../references/language/src/translations/monadic-blocks.md#outer-interface-and-basis),
-nominal identities, structure parameters and rejection checks available during checking.
-For computation bodies, explore three decisions independently.
-
-- **When should the compiler simplify?** Start with unit elimination and reassociation on the checked block.
-  Can applying the rules during translation avoid building thunks and algebra evidence that later passes discard?
-  How does reassociation affect sharing and closure captures?
-- **What can we compile early and reuse?** Lower a
-  [closed block](../references/language/src/translations/monadic-blocks.md#closed-translation-boundary)
-  to a fragment with an entry stack, a result protocol and parameters for operations and algebras.
-  Each client could supply its own dictionary. Instantiate the fragment in lexical SPS with fresh binders,
-  rebase its protocols and source sites, then normalize it with the caller.
-  Compare reuse across executables with the cost of indirect callbacks in a concrete native unit.
-  Embedding the fragment in another monadic block would also require its operations and earlier rewrites
-  to remain valid under another algebra translation.
-- **How long can instantiation wait?** Relate each use to its checked payload,
-  lexical basis, substitution and result algebra.
-  Compare a shared generic body with a bounded set of versions for known dictionaries and callbacks.
-  Specializing in lexical SPS while callbacks are visible could serve both native and Wasm backends.
-  Waiting until code generation would require carrying the evidence through closure conversion and layout selection.
-  Keep a generic path for unknown or escaping arguments and share code without memoizing effectful results.
-
-For a returning `do`, known State operations could pass the updated state directly to the continuation.
-Exception could skip it on the first failure.
-An abstract result may still require a separate algebra.
-
-Transformer fusion would need more than the common sequencing laws. Could the
-[laws for `lift`](../references/library/src/effects/transformers-and-instances.md#derived-relative-monad-transformers)
-help eliminate intermediate pairs and closures? Test both orders of
-[State and Exception](../references/library/src/effects/transformers-and-instances.md#state-and-exception-composition).
-The handler must see the state at entry to the protected computation in one order and the updated state in the other.
-
-#### How much structure is worth keeping?
-
-Test first whether simplifying `do` makes dictionary specialization more effective.
-Compare the stock compiler, law-based simplification alone, enhanced SPS specialization alone and both together.
-Hold the remaining passes and the code growth budget fixed.
-Include unknown dictionaries to isolate gains available before a caller supplies an implementation.
-
-Then hold the rewrite rules fixed and compare how much information each approach needs.
-
-| Approach | Question to test |
-| --- | --- |
-| Ordinary translated calls | Which simplifications can the optimizer recover from calls alone? |
-| Calls annotated with the block, `do` site and result algebra | Can these annotations match the optimizations on a typed block? |
-| Simplification during translation | How much intermediate code can the translator avoid constructing? |
-| Deferred typed body | Can a known interpretation yield smaller or faster code under the same budget? |
-| Reusable abstract fragment | How much compilation can clients share while still specializing their callbacks? |
-
-For every lawful interpretation, show that simplifying the block or instantiating its fragment agrees
-with ordinary algebra translation on results, termination and the order and multiplicity
-of observable effects, including ambient ones.
-Check traces against the interpreter
-for the [recursive evaluator](../../lib/tests/monadic/nominal-expression-evaluator.zy)
-under State and Exception, [abstract results](../../lib/tests/monadic/value-functions.zy)
-and [repeated resumptions](../../lib/tests/effects/nondet-monadic.zy).
-
-Measure translation work, compile time and peak compiler memory separately from object
-and executable size, runtime allocation and execution time.
-If annotations match the code generated from the full block, compare the cost of keeping each representation.
-Even with identical output, deferring translation could save work by avoiding unused algebras.
+- **Transformer fusion.** The sequencing laws alone do not combine two transformer layers over an unknown base. Could
+  the
+  [laws for `lift`](../references/library/src/effects/transformers-and-instances.md#derived-relative-monad-transformers)
+  eliminate intermediate pairs and closures? Test both orders of
+  [State and Exception](../references/library/src/effects/transformers-and-instances.md#state-and-exception-composition).
+  The handler must see the state at entry to the protected computation in one order and the updated state in the other.
+- **Nested blocks.** Which dictionaries stay lawful when an outer block reinterprets their ambient sequencing?
+  An answer would let the compiler simplify inner blocks by their own laws.
+- **Equational preservation.** The proposals rely on generated algebras being lawful.
+  Can one syntactic theorem cover polymorphism, recursive types and `fix`, so that every CBPV equation
+  on a payload holds after translation?
+- **Typed retention.** Would keeping the checked payload, instead of a translated body with marked calls,
+  yield better code for a known carrier under the same code growth budget?
 
 ### Residual code sharing
 
