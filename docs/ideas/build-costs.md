@@ -68,9 +68,26 @@ combined with direct linking, native builds would no longer need a Rust toolchai
 The costs are a larger compiler binary and a second path for custom runtimes and cross-compilation.
 Compressed, the full static runtime measured 4.5 MB.
 
+### Choosing the output directory
+
+`zydeco build` writes to `build/`, and `--build-dir` selects another directory.
+This default stays, and each user decides whether to share Cargo's `target/` directory instead.
+The following trade-offs can inform that choice, or a future project-level setting that records it.
+
+Selecting `target/zydeco` suits a project that also contains Rust code.
+Existing ignore rules then cover Zydeco output, and `cargo clean` removes it with everything else.
+Prefer a subdirectory to `target/` itself, because native linking writes a `Cargo.toml`,
+a lock file, and runtime sources beside the executable.
+
+Keep a separate directory when other sources depend on the output.
+Programs [import compiled libraries](../../cli/README.md#c-libraries) by paths such
+as `build/example.arithmetic.imports.zy`.
+If `cargo clean` deletes such a file, its importers stop resolving until the library is rebuilt.
+Zydeco also does not follow `CARGO_TARGET_DIR`, so a relocated Cargo directory needs a matching `--build-dir`.
+
 ## Building the compiler
 
-A clean development build of the CLI occupies about 1 GB with the current profile.
+A clean development build of the CLI occupies about 1.3 GB with the current profile.
 Long-lived target directories grow far beyond that, since Cargo keeps the output of superseded configurations.
 
 ### Optimizing only the dependencies that matter
