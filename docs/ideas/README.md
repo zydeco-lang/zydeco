@@ -10,6 +10,8 @@ Dated experimental reports and their evidence live in [evaluations](../evaluatio
 
 - [CBPV as a universal FFI](cbpv-universal-ffi.md) explores typed adapters for foreign data and control protocols.
 - [Where should the backends diverge?](backend-boundaries.md) pairs shared lowering decisions with benchmark questions.
+- [How little can a build leave behind?](build-costs.md) explores smaller, faster,
+  and in-memory builds of programs and of the compiler.
 
 ## Language
 
