@@ -372,7 +372,10 @@ impl Fixture {
     }
 
     fn harness(&self, manifest: &Path, body: &str) -> PathBuf {
-        use zydeco_cli::library::{LibraryDigest, LibraryPlatform, LinkedLibraries};
+        use zydeco_cli::{
+            Platform,
+            library::{LibraryDigest, LinkedLibraries},
+        };
         let (base, interface) = Self::library(manifest);
         let source = self.write(
             "harness.c",
@@ -396,7 +399,7 @@ impl Fixture {
             .validate_imports(
                 &[],
                 interface.platform,
-                Some(&LibraryDigest::runtime(&Self::runtime()).unwrap()),
+                Some(&LibraryDigest::runtime(&Self::runtime().into()).unwrap()),
                 false,
             )
             .unwrap();
@@ -406,10 +409,7 @@ impl Fixture {
         if let Some(support) = &interface.support {
             command.arg(base.join(&support.path));
         }
-        if matches!(
-            interface.platform,
-            LibraryPlatform::X86_64Linux | LibraryPlatform::Aarch64Linux
-        ) {
+        if matches!(interface.platform, Platform::X86_64Linux | Platform::Aarch64Linux) {
             command.args(["-ldl", "-lpthread", "-lm"]);
         }
         command.arg("-o").arg(&executable);
@@ -868,15 +868,13 @@ fn only_library_builds_compile_the_runtime_archive() {
             .unwrap();
         Fixture::success(&output);
     };
-    let archives = || {
-        std::fs::read_dir(&cache)
-            .unwrap()
-            .map(|entry| entry.unwrap().path().join("libzydeco_runtime.a").is_file())
-            .collect::<Vec<_>>()
-    };
-
     build("lib/tests/demos/abort.zy", "exe");
-    assert_eq!(archives(), [false], "one entry without the archive");
+    assert!(!cache.exists(), "executables link the runtime inside the compiler");
     build("lib/ffi/arithmetic.zy", "staticlib");
-    assert_eq!(archives(), [true], "the same entry gains the archive");
+    let entries = std::fs::read_dir(&cache).unwrap().map(|entry| entry.unwrap().path());
+    let files = entries
+        .flat_map(|entry| std::fs::read_dir(entry).unwrap())
+        .map(|file| file.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(files, ["libzydeco_runtime.a"]);
 }

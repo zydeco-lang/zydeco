@@ -163,8 +163,9 @@ without external assemblers:
 - Raw objects and static archives ship a separate matching `zydeco-runtime` archive so the final executable
   or C link includes one runtime support image per target.
 
-The versioned manifest records package identity, [`LibraryPlatform`](../../../../cli/src/library.rs) (`x86_64-linux`,
-`x86_64-macos`, `aarch64-linux`, `aarch64-macos`), entry profile, compiler/model/runtime fingerprints,
+The versioned manifest records package identity,
+[`Platform`](../../../../lang/runtime-build/src/platform.rs) (`x86_64-linux`, `x86_64-macos`,
+`aarch64-linux`, `aarch64-macos`), entry profile, compiler/model/runtime fingerprints,
 artifact and interface hashes, exports, imports, and dependency manifests.
 [`LinkedLibraries`](../../../../cli/src/library.rs) verifies transitive compatibility,
 signatures, hashes, and cycles before linking or interpreter loading.

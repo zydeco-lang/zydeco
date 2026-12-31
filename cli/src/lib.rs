@@ -9,6 +9,7 @@ pub mod format;
 pub mod native;
 pub mod library;
 pub mod unit;
+pub use zydeco_runtime_build::{NativeTool, Platform, RuntimeSources, ToolError};
 pub use zydeco_stackir::{
     SpsFragment,
     low::representation::RepresentationStrategy,

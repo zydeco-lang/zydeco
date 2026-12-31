@@ -62,8 +62,8 @@ _arguments "${_arguments_options[@]}" : \
 '*--package=[Select declared packages by name; repeat for multiple packages]:NAME:_default' \
 '-t+[Execution backend]:TARGET:(interpreter exe wasm-sps)' \
 '--target=[Execution backend]:TARGET:(interpreter exe wasm-sps)' \
-'-r+[Native runtime sources, used by exe]:RUNTIME_DIR:_files' \
-'--runtime-dir=[Native runtime sources, used by exe]:RUNTIME_DIR:_files' \
+'-r+[Native runtime sources that replace the built-in runtime, used by exe]:RUNTIME_DIR:_files' \
+'--runtime-dir=[Native runtime sources that replace the built-in runtime, used by exe]:RUNTIME_DIR:_files' \
 '*--link-library=[Resolve a compiled library through its checked artifact manifest (repeatable)]:MANIFEST:_files' \
 '--dry[Dry run (don'\''t execute)]' \
 '-h[Print help]' \
@@ -89,8 +89,8 @@ _arguments "${_arguments_options[@]}" : \
 '*--package=[Select declared packages by name; repeat for multiple packages]:NAME:_default' \
 '*-t+[Execution backend or all; repeat to test multiple backends in order]:TARGETS:(interpreter exe wasm-sps all)' \
 '*--target=[Execution backend or all; repeat to test multiple backends in order]:TARGETS:(interpreter exe wasm-sps all)' \
-'-r+[Native runtime sources, used by exe]:RUNTIME_DIR:_files' \
-'--runtime-dir=[Native runtime sources, used by exe]:RUNTIME_DIR:_files' \
+'-r+[Native runtime sources that replace the built-in runtime, used by exe]:RUNTIME_DIR:_files' \
+'--runtime-dir=[Native runtime sources that replace the built-in runtime, used by exe]:RUNTIME_DIR:_files' \
 '*--link-library=[Resolve a compiled library through its checked artifact manifest (repeatable)]:MANIFEST:_files' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -132,13 +132,13 @@ br\:"Branch-join shares the waiting stack across all arms of a split (default)"
 dup\:"Copy the waiting stack into each arm without stack lets"))' \
 '-b+[Build Directory]:BUILD_DIR:_files' \
 '--build-dir=[Build Directory]:BUILD_DIR:_files' \
-'-r+[Runtime directory]:RUNTIME_DIR:_files' \
-'--runtime-dir=[Runtime directory]:RUNTIME_DIR:_files' \
+'-r+[Native runtime sources that replace the built-in runtime]:RUNTIME_DIR:_files' \
+'--runtime-dir=[Native runtime sources that replace the built-in runtime]:RUNTIME_DIR:_files' \
 '*--link-library=[Resolve a compiled library through its checked artifact manifest (repeatable)]:MANIFEST:_files' \
 '--trace-passes[Trace each selected SPS pass and its execution time on stderr]' \
 '--verify-passes[Verify SPS invariants before and after each selected pass]' \
 '--dump-passes[Print SPS IR before and after each selected pass on stderr]' \
-'--disposable[Link faster and keep only the executable, for programs that are soon deleted]' \
+'--disposable[Keep only the executable, for programs that are soon deleted]' \
 '-x[Run the program after building]' \
 '--execute[Run the program after building]' \
 '-h[Print help (see more with '\''--help'\'')]' \

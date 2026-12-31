@@ -12,7 +12,7 @@ use zydeco_session::ExecutableProgram;
 
 use crate::{
     BuildLifetime, BuildOptions, CommandCompiler, CompileError, Executable, ExecutionTarget,
-    NativeError, TargetArchitecture, TargetOs, TestInteraction,
+    NativeError, RuntimeSources, TargetArchitecture, TargetOs, TestInteraction,
 };
 
 const NODE_WASI_SCRIPT: &str = "\
@@ -124,7 +124,7 @@ fn normalize_dir_string(path: &Path) -> Option<String> {
 pub struct ExecutionRunner<'a> {
     compiler: &'a CommandCompiler,
     targets: Vec<ExecutionTarget>,
-    runtime_dir: PathBuf,
+    runtime: RuntimeSources,
     wasm: Option<WasmRunner>,
     libraries: crate::library::LinkedLibraries,
 }
@@ -173,14 +173,12 @@ impl<'a> ExecutionRunner<'a> {
             let interpreter = *target == ExecutionTarget::Interpreter;
             let architecture =
                 TargetArchitecture::host().map_err(NativeError::UnsupportedHostArchitecture)?;
-            let platform = crate::library::LibraryPlatform::for_target(
-                architecture,
-                TargetOs::host().map_err(NativeError::UnsupportedHostOperatingSystem)?,
-            );
+            let platform = architecture
+                .platform(TargetOs::host().map_err(NativeError::UnsupportedHostOperatingSystem)?);
             let runtime = if interpreter {
                 None
             } else {
-                Some(crate::library::LibraryDigest::runtime(&self.runtime_dir)?)
+                Some(crate::library::LibraryDigest::runtime(&self.runtime)?)
             };
             self.libraries.validate_imports(&imports, platform, runtime.as_deref(), interpreter)?;
             self.libraries.validate_units(&units, platform, runtime.as_deref(), !interpreter)?;
@@ -190,7 +188,7 @@ impl<'a> ExecutionRunner<'a> {
 
     pub fn new(
         compiler: &'a CommandCompiler, targets: impl IntoIterator<Item = ExecutionTarget>,
-        runtime_dir: PathBuf,
+        runtime: impl Into<RuntimeSources>,
     ) -> Result<Self, ExecutionError> {
         let mut unique = Vec::new();
         for target in targets {
@@ -203,7 +201,13 @@ impl<'a> ExecutionRunner<'a> {
         } else {
             None
         };
-        Ok(Self { compiler, targets: unique, runtime_dir, wasm, libraries: Default::default() })
+        Ok(Self {
+            compiler,
+            targets: unique,
+            runtime: runtime.into(),
+            wasm,
+            libraries: Default::default(),
+        })
     }
 
     /// Reuse the checked source and one lowering across all requested backends.
@@ -241,7 +245,7 @@ impl<'a> ExecutionRunner<'a> {
                             .map_err(NativeError::UnsupportedHostOperatingSystem)?;
                         let options = BuildOptions::new(
                             directory.path().to_owned(),
-                            self.runtime_dir.clone(),
+                            self.runtime.clone(),
                             architecture,
                             operating_system,
                         )
@@ -256,10 +260,8 @@ impl<'a> ExecutionRunner<'a> {
                         Command::new(executable.path())
                     }
                     | ExecutionTarget::WasmSps => {
-                        let options = BuildOptions::host(
-                            directory.path().to_owned(),
-                            self.runtime_dir.clone(),
-                        )?;
+                        let options =
+                            BuildOptions::host(directory.path().to_owned(), self.runtime.clone())?;
                         let object = backend.emit_wasm_sps()?;
                         let artifact = options.link_wasm("program", &object)?;
                         self.wasm
@@ -398,7 +400,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         let builtin = workspace.join("lib/std/builtin.zy");
-        let runtime_dir = workspace.join("runtime");
 
         for (label, body, expected_code, expected_stderr) in [
             ("zero", "! process/exit 0", 0, None),
@@ -423,7 +424,7 @@ mod tests {
             let object = backend.emit_wasm_sps().unwrap();
             let options = BuildOptions::host(
                 directory.path().join(format!("build_{label}")),
-                runtime_dir.clone(),
+                RuntimeSources::BuiltIn,
             )
             .unwrap();
             let artifact = options.link_wasm("program", &object).unwrap();

@@ -18,12 +18,10 @@ Remove resolved entries once their repair and durable rationale have reached the
   Include repeated edits, root switching, inference-region scans, nested closures, and cold versus warm checks.
 - Measure native preparation and linking separately from lowering.
   The [execution runner](../../cli/src/execution.rs) shares one lowering across targets,
-  and [native linking](../../cli/src/native.rs) now caches `opt-level=2` native
-  and WASI runtime builds (`ensure_cached_runtime`, `ensure_cached_wasm_runtime`),
-  while persistent builds still stage runtime sources and embedded bundles
-  into `build_dir` (`BuildOptions::prepare`) before checking the cache.
-  Disposable builds skip this staging once their launcher is cached.
-  Measure warm-cache staging and link overhead before introducing further build-directory caching.
+  and [native linking](../../cli/src/native.rs) uses the runtime embedded in the compiler,
+  while WASI builds cache an `opt-level=2` runtime.
+  Persistent builds also stage a Cargo project into `build_dir`, which disposable builds skip.
+  Measure staging and link overhead before introducing further build-directory caching.
 - Evaluate long-running host-resource retention
   under the current [runtime-instance lifetime](../references/compiler/src/native-runtime.md#runtime-instances)
   and [byte ownership questions](../ideas/README.md#functional-byte-updates-with-allocation-reuse).

@@ -85,9 +85,10 @@ def check_install(tmp):
     source.rename(tmp / "moved")
     print("Checking the installed CLI without its build checkout", flush=True)
     subprocess.run([cli, "check", "hello-world.zy"], cwd=standalone, check=True)
-    output = subprocess.check_output([cli, "run", "hello-world.zy"], cwd=standalone)
-    if output != b"hello, world!\n":
-        raise RuntimeError(f"unexpected quick start output: {output!r}")
+    for target in ("interpreter", "exe"):
+        output = subprocess.check_output([cli, "run", "-t", target, "hello-world.zy"], cwd=standalone)
+        if output != b"hello, world!\n":
+            raise RuntimeError(f"unexpected quick start output from {target}: {output!r}")
     status = subprocess.run([cli, "run", "lib/tests/builtin/exit.zy"], cwd=project).returncode
     if status != 3:
         raise RuntimeError(f"expected exit.zy to exit with 3, got {status}")

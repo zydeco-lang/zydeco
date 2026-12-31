@@ -6,7 +6,7 @@ use std::{
     sync::mpsc,
     time::Duration,
 };
-use zydeco_cli::{Cli, Commands, ExecutionTarget, TestTarget};
+use zydeco_cli::{Cli, Commands, ExecutionTarget, RuntimeSources, TestTarget};
 
 struct Fixture {
     directory: tempfile::TempDir,
@@ -350,6 +350,52 @@ fn disposable_builds_keep_only_an_equivalent_executable() {
         .map(|entry| entry.unwrap().file_name())
         .collect::<Vec<_>>();
     assert_eq!(files, ["main.exe"]);
+}
+
+/// An installed compiler must not need the toolchain that built it.
+#[cfg(unix)]
+#[test]
+fn native_programs_build_without_rust_unless_the_runtime_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    fixture.write("main.zy", &Fixture::program("! process/exit 7"));
+    let root = fixture.directory.path();
+    let tools = root.join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    for tool in ["rustc", "cargo"] {
+        let path = tools.join(tool);
+        std::fs::write(&path, "#!/bin/sh\necho 'Rust is unavailable' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let paths = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths([tools].into_iter().chain(std::env::split_paths(&paths)));
+    let path = path.unwrap();
+    let without_rust =
+        |arguments: &[&str]| fixture.command(arguments).env("PATH", &path).output().unwrap();
+
+    Fixture::stdout(&without_rust(&["run", "main.zy", "-t", "exe"]), 7);
+    Fixture::stdout(&without_rust(&["build", "main.zy", "-b", "build", "--execute"]), 7);
+
+    let runtime = root.join("runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    for file in RuntimeSources::BuiltIn.files().unwrap() {
+        std::fs::write(runtime.join(file.name), file.contents).unwrap();
+    }
+    std::fs::write(
+        runtime.join("main.rs"),
+        "fn main() {\n    println!(\"replaced\");\n    zydeco_runtime::run_process();\n}\n",
+    )
+    .unwrap();
+    let replaced = ["build", "main.zy", "-b", "replaced", "--execute", "--runtime-dir", "runtime"];
+    let output = without_rust(&replaced);
+    Fixture::stdout(&output, 1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Rust is unavailable"), "{stderr}");
+    assert!(!root.join("replaced/main.exe").exists());
+
+    let output = fixture.command(&replaced).output().unwrap();
+    assert!(Fixture::stdout(&output, 7).ends_with("replaced\n"));
 }
 
 #[test]

@@ -5,9 +5,9 @@ use zydeco_cli::library::{LibraryArtifactKind, LibraryBuilder, LibraryError, Lin
 use zydeco_cli::{
     BuildLifetime, BuildOptions, BuildTarget, Cli, CommandCompiler, Commands, CompileError,
     DiagnosticRenderer, Executable, ExecutionError, ExecutionRunner, ExecutionTarget, NativeError,
-    RepresentationStrategy, SourceFormatError, SourceFormatOutcome, SourceFormatter,
-    SourceSelection, SpsFragment, SpsInspection, SpsPass, SpsPlanError, SpsSelection,
-    TargetArchitecture, TargetOs, TestTarget,
+    RepresentationStrategy, RuntimeSources, SourceFormatError, SourceFormatOutcome,
+    SourceFormatter, SourceSelection, SpsFragment, SpsInspection, SpsPass, SpsPlanError,
+    SpsSelection, TargetArchitecture, TargetOs, TestTarget,
 };
 use zydeco_session::source::{
     Package, PackageId, PackagePath, PackageRole, SourceLoadError, SourceReference,
@@ -82,7 +82,7 @@ impl Application {
                 self.run_source(
                     source,
                     target,
-                    execution.runtime_dir,
+                    execution.runtime_dir.into(),
                     dry,
                     &args,
                     LinkedLibraries::load(&execution.link_libraries)?,
@@ -97,7 +97,7 @@ impl Application {
             | Commands::Test { selection, targets, execution } => self.test_packages(
                 self.sources(selection)?,
                 targets,
-                execution.runtime_dir,
+                execution.runtime_dir.into(),
                 LinkedLibraries::load(&execution.link_libraries)?,
             ),
             | Commands::Trace { file, stdin, run, sps } => {
@@ -142,7 +142,7 @@ impl Application {
                     target,
                     BuildOptions::new(
                         build_dir.unwrap_or_else(|| PathBuf::from("build")),
-                        runtime_dir.unwrap_or_else(|| PathBuf::from("runtime")),
+                        runtime_dir,
                         target_arch
                             .map_or_else(TargetArchitecture::host, Ok)
                             .map_err(NativeError::UnsupportedHostArchitecture)?,
@@ -249,7 +249,7 @@ impl Application {
     }
 
     fn test_packages(
-        &self, sources: Vec<SourceReference>, targets: Vec<TestTarget>, runtime_dir: PathBuf,
+        &self, sources: Vec<SourceReference>, targets: Vec<TestTarget>, runtime: RuntimeSources,
         libraries: LinkedLibraries,
     ) -> Result<i32, ApplicationError> {
         let packages = sources
@@ -270,7 +270,7 @@ impl Application {
         let runner = ExecutionRunner::new(
             &self.compiler,
             targets.iter().flat_map(TestTarget::expand).copied(),
-            runtime_dir,
+            runtime,
         )?
         .with_libraries(libraries);
         let runs = programs
@@ -340,7 +340,7 @@ impl Application {
     }
 
     fn run_source(
-        &self, path: &SourceReference, target: ExecutionTarget, runtime_dir: PathBuf, dry: bool,
+        &self, path: &SourceReference, target: ExecutionTarget, runtime: RuntimeSources, dry: bool,
         arguments: &[String], libraries: LinkedLibraries,
     ) -> Result<i32, ApplicationError> {
         let analysis = self.selected_analysis(path)?;
@@ -352,7 +352,7 @@ impl Application {
             return Err(LibraryError::Target.into());
         }
         let runner =
-            ExecutionRunner::new(&self.compiler, [target], runtime_dir)?.with_libraries(libraries);
+            ExecutionRunner::new(&self.compiler, [target], runtime)?.with_libraries(libraries);
         runner.validate(&executable)?;
         if dry {
             return Ok(0);
@@ -484,12 +484,9 @@ impl Application {
                     let artifact = self.artifact_name(path)?;
                     let native =
                         backend.emit_native(options.architecture, options.operating_system)?;
-                    let platform = zydeco_cli::library::LibraryPlatform::for_target(
-                        options.architecture,
-                        options.operating_system,
-                    );
+                    let platform = options.platform();
                     let runtime_digest =
-                        zydeco_cli::library::LibraryDigest::runtime(&options.runtime_dir)?;
+                        zydeco_cli::library::LibraryDigest::runtime(&options.runtime)?;
                     libraries.validate_imports(
                         &native.foreign_imports,
                         platform,

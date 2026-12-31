@@ -1,6 +1,5 @@
 //! Independently compiled C libraries, their reproducible interface, and exact artifact linking.
 
-use crate::native::NativeTool;
 use crate::{
     BuildOptions, CommandCompiler, CompileError, NativeError, TargetArchitecture, TargetOs,
 };
@@ -12,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+use zydeco_runtime_build::{NativeTool, Platform, RuntimeSources, ToolError};
 use zydeco_session::{LibraryProgram, ProgramAnalysis};
 use zydeco_surface::metadata::{ExportSelector, LibraryContract, PackageName};
 use zydeco_syntax::{
@@ -33,93 +33,6 @@ impl LibraryArtifactKind {
             | Self::Object => "object",
             | Self::Staticlib => "staticlib",
             | Self::Sharedlib => "sharedlib",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LibraryPlatform {
-    #[serde(rename = "x86_64-unknown-linux-gnu")]
-    X86_64Linux,
-    #[serde(rename = "x86_64-apple-darwin")]
-    X86_64Macos,
-    #[serde(rename = "aarch64-unknown-linux-gnu")]
-    Aarch64Linux,
-    #[serde(rename = "aarch64-apple-darwin")]
-    Aarch64Macos,
-}
-
-impl LibraryPlatform {
-    pub fn triple(self) -> &'static str {
-        match self {
-            | Self::X86_64Linux => "x86_64-unknown-linux-gnu",
-            | Self::X86_64Macos => "x86_64-apple-darwin",
-            | Self::Aarch64Linux => "aarch64-unknown-linux-gnu",
-            | Self::Aarch64Macos => "aarch64-apple-darwin",
-        }
-    }
-
-    pub fn for_target(architecture: TargetArchitecture, os: TargetOs) -> Self {
-        match (architecture, os) {
-            | (TargetArchitecture::X86_64, TargetOs::Linux) => Self::X86_64Linux,
-            | (TargetArchitecture::X86_64, TargetOs::Macos) => Self::X86_64Macos,
-            | (TargetArchitecture::Aarch64, TargetOs::Linux) => Self::Aarch64Linux,
-            | (TargetArchitecture::Aarch64, TargetOs::Macos) => Self::Aarch64Macos,
-        }
-    }
-
-    pub fn native_target(self) -> zydeco_cranelift::NativeTarget {
-        use zydeco_cranelift::{NativeArch, NativeOs, NativeTarget};
-        match self {
-            | Self::X86_64Linux => NativeTarget::new(NativeArch::X86_64, NativeOs::Linux),
-            | Self::X86_64Macos => NativeTarget::new(NativeArch::X86_64, NativeOs::Macos),
-            | Self::Aarch64Linux => NativeTarget::new(NativeArch::Aarch64, NativeOs::Linux),
-            | Self::Aarch64Macos => NativeTarget::new(NativeArch::Aarch64, NativeOs::Macos),
-        }
-    }
-
-    pub const fn is_linux(self) -> bool {
-        matches!(self, Self::X86_64Linux | Self::Aarch64Linux)
-    }
-
-    pub const fn is_macos(self) -> bool {
-        matches!(self, Self::X86_64Macos | Self::Aarch64Macos)
-    }
-
-    fn extension(self) -> &'static str {
-        if self.is_linux() { "so" } else { "dylib" }
-    }
-
-    pub(crate) fn cc(self) -> Command {
-        let mut command = Command::new("cc");
-        match self {
-            | Self::X86_64Macos => {
-                command.args(["-arch", "x86_64"]);
-            }
-            | Self::Aarch64Macos => {
-                command.args(["-arch", "arm64"]);
-            }
-            | Self::X86_64Linux => {
-                command.arg("-m64");
-            }
-            | Self::Aarch64Linux => {}
-        }
-        command
-    }
-
-    pub(crate) fn relocatable_linker(self) -> Command {
-        let mut command = self.cc();
-        // The driver must see -r itself to suppress its default PIE mode.
-        command.args(["-nostdlib", "-r"]);
-        command
-    }
-
-    /// Drop unused runtime code and supply what the Rust standard library expects.
-    pub(crate) fn executable_link_arguments(self) -> &'static [&'static str] {
-        if self.is_macos() {
-            &["-Wl,-dead_strip"]
-        } else {
-            &["-Wl,--gc-sections", "-ldl", "-lpthread", "-lm"]
         }
     }
 }
@@ -167,7 +80,7 @@ pub struct PublishedExport {
 pub struct LibraryManifest {
     pub schema: u32,
     pub package: PackageName,
-    pub platform: LibraryPlatform,
+    pub platform: Platform,
     pub abi: ForeignAbi,
     pub profile: CEntryProfile,
     pub kind: LibraryArtifactKind,
@@ -254,11 +167,8 @@ impl LibraryDigest {
         Ok(Self::finish(hash))
     }
 
-    pub fn runtime(directory: &Path) -> Result<String, std::io::Error> {
-        let mut paths = std::fs::read_dir(directory)?
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<Result<Vec<_>, _>>()?;
-        paths.sort();
+    /// Identify the runtime that an artifact expects, including the compiler's own model crates.
+    pub fn runtime(sources: &RuntimeSources) -> Result<String, NativeError> {
         let mut hash = Sha3_256::new();
         hash.update(zydeco_machine::clif::CLIF_ENTRY_SYMBOL);
         hash.update([0]);
@@ -266,16 +176,11 @@ impl LibraryDigest {
         hash.update([0]);
         hash.update(zydeco_host::bundle::DIGEST);
         hash.update([0]);
-        for path in paths.into_iter().filter(|path| path.is_file()) {
-            // Build products and lockfiles are not runtime source inputs.
-            if path.extension().is_some_and(|ext| ext == "rs")
-                || path.file_name().is_some_and(|name| name == "Cargo.toml")
-            {
-                hash.update(path.file_name().unwrap().as_encoded_bytes());
-                hash.update([0]);
-                hash.update(std::fs::read(path)?);
-                hash.update([0]);
-            }
+        for file in sources.inputs()? {
+            hash.update(file.name.as_os_str().as_encoded_bytes());
+            hash.update([0]);
+            hash.update(file.contents);
+            hash.update([0]);
         }
         Ok(Self::finish(hash))
     }
@@ -297,14 +202,13 @@ impl LibraryBuilder<'_> {
         if !self.dependencies.units.is_empty() {
             return Err(LibraryError::UnitCDependency);
         }
-        let platform =
-            LibraryPlatform::for_target(self.options.architecture, self.options.operating_system);
+        let platform = self.options.platform();
         let stem = name.to_string().replace('/', ".");
         let library_name = ForeignLibraryName::parse(stem.clone()).expect("validated package name");
         if self.dependencies.entries.contains_key(&library_name) {
             return Err(LibraryError::Conflict(library_name));
         }
-        let runtime = LibraryDigest::runtime(&self.options.runtime_dir)?;
+        let runtime = LibraryDigest::runtime(&self.options.runtime)?;
         let compiler = LibraryDigest::file(&std::env::current_exe()?)?;
         let exports = program
             .library
@@ -388,15 +292,20 @@ impl LibraryBuilder<'_> {
             std::fs::write(&object, &entry.object)?;
             objects.push(object);
         }
-        let guard_bytes = zydeco_cranelift::emit_guard_object(platform.native_target(), &guard)
-            .map_err(CompileError::Cranelift)?;
+        let guard_bytes = zydeco_cranelift::emit_guard_object(
+            self.options.architecture.native_target(self.options.operating_system),
+            &guard,
+        )
+        .map_err(CompileError::Cranelift)?;
         let guard_object = directory.join("guard.o");
         std::fs::write(&guard_object, guard_bytes)?;
         objects.push(guard_object);
         let artifact_name = match kind {
             | LibraryArtifactKind::Object => format!("{stem}.o"),
             | LibraryArtifactKind::Staticlib => format!("lib{stem}.a"),
-            | LibraryArtifactKind::Sharedlib => format!("lib{stem}.{}", platform.extension()),
+            | LibraryArtifactKind::Sharedlib => {
+                format!("lib{stem}.{}", if platform.is_linux() { "so" } else { "dylib" })
+            }
         };
         let artifact_path = directory.join(&artifact_name);
         match kind {
@@ -410,7 +319,7 @@ impl LibraryBuilder<'_> {
             | LibraryArtifactKind::Sharedlib => {}
         }
         let support_name = format!("libzydeco_runtime_{runtime}.a");
-        self.runtime_support(&directory, &support_name, platform)?;
+        self.runtime_support(&directory, &support_name)?;
         if kind == LibraryArtifactKind::Sharedlib {
             let mut linker = platform.cc();
             linker.arg(if platform.is_macos() { "-dynamiclib" } else { "-shared" });
@@ -499,7 +408,6 @@ impl LibraryBuilder<'_> {
         let manifest_name = format!("{stem}.{}.library.json", kind.name());
         let manifest_text = serde_json::to_vec_pretty(&manifest)?;
         std::fs::write(directory.join("manifest.library.json"), manifest_text)?;
-        std::fs::remove_dir_all(directory.join("runtime"))?;
         let destination = self.options.build_dir.join(&bundle_name);
         if !destination.exists() {
             std::fs::rename(&directory, &destination)?;
@@ -535,14 +443,8 @@ impl LibraryBuilder<'_> {
         Ok(())
     }
 
-    fn runtime_support(
-        &self, directory: &Path, name: &str, platform: LibraryPlatform,
-    ) -> Result<(), LibraryError> {
-        let runtime_build = directory.join("runtime");
-        let build = BuildOptions { build_dir: runtime_build.clone(), ..self.options.clone() };
-        build.prepare()?;
-        let archive = build.ensure_cached_runtime_archive(&runtime_build, platform.triple())?;
-        std::fs::copy(archive, directory.join(name))?;
+    fn runtime_support(&self, directory: &Path, name: &str) -> Result<(), LibraryError> {
+        std::fs::copy(self.options.runtime_archive()?, directory.join(name))?;
         Ok(())
     }
 }
@@ -741,7 +643,7 @@ impl LinkedLibraries {
         if raw.is_empty() && self.units.is_empty() {
             return Ok(());
         }
-        let platform = LibraryPlatform::for_target(arch, os);
+        let platform = arch.platform(os);
         let combined = object.with_extension("units.o");
         let mut command = platform.relocatable_linker();
         command.arg(object);
@@ -867,14 +769,14 @@ impl LinkedLibraries {
     }
 
     pub fn validate_units(
-        &self, imports: &[zydeco_syntax::UnitImport], platform: LibraryPlatform,
-        runtime: Option<&str>, native: bool,
+        &self, imports: &[zydeco_syntax::UnitImport], platform: Platform, runtime: Option<&str>,
+        native: bool,
     ) -> Result<(), LibraryError> {
         self.units.validate(imports, platform, runtime, native)
     }
 
     pub fn validate_imports(
-        &self, imports: &[ForeignImport], platform: LibraryPlatform, runtime: Option<&str>,
+        &self, imports: &[ForeignImport], platform: Platform, runtime: Option<&str>,
         interpreter: bool,
     ) -> Result<(), LibraryError> {
         for library in self.entries.values() {
@@ -965,8 +867,7 @@ impl LinkedLibraries {
     }
 
     pub fn configure_linker(
-        &self, command: &mut Command, imports: &[ForeignImport], platform: LibraryPlatform,
-        origin: &Path,
+        &self, command: &mut Command, imports: &[ForeignImport], platform: Platform, origin: &Path,
     ) -> Result<(), LibraryError> {
         if platform.is_linux() {
             command.arg("-Wl,--start-group");
@@ -1058,6 +959,8 @@ pub enum LibraryError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
+    Tool(#[from] ToolError),
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Compile(#[from] CompileError),
@@ -1116,7 +1019,7 @@ mod tests {
             let manifest = LibraryManifest {
                 schema: 1,
                 package: package.parse().unwrap(),
-                platform: LibraryPlatform::X86_64Linux,
+                platform: Platform::X86_64Linux,
                 abi: ForeignAbi::C,
                 profile: CEntryProfile::FreshFatalGuardedV1,
                 kind,
@@ -1203,7 +1106,7 @@ mod tests {
             .unwrap()
             .validate_imports(
                 &[Fixture::import("example.math", "identity", IntegerType::Int)],
-                LibraryPlatform::X86_64Linux,
+                Platform::X86_64Linux,
                 None,
                 true,
             )
@@ -1229,7 +1132,7 @@ mod tests {
             assert!(matches!(
                 LinkedLibraries::load(std::slice::from_ref(&path)).unwrap().validate_imports(
                     &[import],
-                    LibraryPlatform::X86_64Linux,
+                    Platform::X86_64Linux,
                     None,
                     true
                 ),
@@ -1239,7 +1142,7 @@ mod tests {
         assert!(matches!(
             LinkedLibraries::load(std::slice::from_ref(&path)).unwrap().validate_imports(
                 &[],
-                LibraryPlatform::X86_64Macos,
+                Platform::X86_64Macos,
                 None,
                 true
             ),
@@ -1282,19 +1185,14 @@ mod tests {
         let raw = fixture.publish("raw", "example/raw", "raw", LibraryArtifactKind::Staticlib, &[]);
         let libraries = LinkedLibraries::load(std::slice::from_ref(&raw)).unwrap();
         libraries
-            .validate_imports(&[], LibraryPlatform::X86_64Linux, Some("test-runtime"), false)
+            .validate_imports(&[], Platform::X86_64Linux, Some("test-runtime"), false)
             .unwrap();
         assert!(matches!(
-            libraries.validate_imports(
-                &[],
-                LibraryPlatform::X86_64Linux,
-                Some("other-runtime"),
-                false
-            ),
+            libraries.validate_imports(&[], Platform::X86_64Linux, Some("other-runtime"), false),
             Err(LibraryError::Runtime(_))
         ));
         assert!(matches!(
-            libraries.validate_imports(&[], LibraryPlatform::X86_64Linux, None, true),
+            libraries.validate_imports(&[], Platform::X86_64Linux, None, true),
             Err(LibraryError::Target)
         ));
         let shared = fixture.publish(
@@ -1308,18 +1206,18 @@ mod tests {
         libraries
             .validate_imports(
                 &[],
-                LibraryPlatform::X86_64Linux,
+                Platform::X86_64Linux,
                 Some("independent-consumer-runtime"),
                 false,
             )
             .unwrap();
-        libraries.validate_imports(&[], LibraryPlatform::X86_64Linux, None, true).unwrap();
+        libraries.validate_imports(&[], Platform::X86_64Linux, None, true).unwrap();
         assert_eq!(libraries.paths().len(), 1);
         assert!(!libraries.contains(&ForeignLibraryName::parse("example.raw").unwrap()));
         assert!(matches!(
             libraries.validate_imports(
                 &[Fixture::import("example.raw", "raw", IntegerType::Int)],
-                LibraryPlatform::X86_64Linux,
+                Platform::X86_64Linux,
                 None,
                 true
             ),
@@ -1327,8 +1225,7 @@ mod tests {
         ));
         let both = LinkedLibraries::load(&[shared, raw.clone()]).unwrap();
         assert_eq!(both.paths().len(), 2);
-        both.validate_imports(&[], LibraryPlatform::X86_64Linux, Some("test-runtime"), false)
-            .unwrap();
+        both.validate_imports(&[], Platform::X86_64Linux, Some("test-runtime"), false).unwrap();
         let broken = fixture.publish(
             "broken",
             "example/broken",
@@ -1342,7 +1239,7 @@ mod tests {
         assert!(matches!(
             LinkedLibraries::load(&[broken]).unwrap().validate_imports(
                 &[],
-                LibraryPlatform::X86_64Linux,
+                Platform::X86_64Linux,
                 None,
                 true
             ),
@@ -1381,7 +1278,7 @@ mod tests {
         assert!(matches!(
             LinkedLibraries::load(&[first.clone(), collision]).unwrap().validate_imports(
                 &[],
-                LibraryPlatform::X86_64Linux,
+                Platform::X86_64Linux,
                 None,
                 true
             ),

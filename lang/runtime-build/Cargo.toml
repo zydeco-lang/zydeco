@@ -1,0 +1,25 @@
+[package]
+name = "zydeco-runtime-build"
+version = { workspace = true }
+rust-version = { workspace = true }
+edition = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+description = "Runtime sources and their compilation into linkable artifacts"
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+thiserror = { workspace = true }
+zydeco-machine = { workspace = true, features = ["bundle"] }
+zydeco-abi = { workspace = true, features = ["bundle"] }
+zydeco-host = { workspace = true, features = ["bundle"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -395,15 +395,7 @@ impl BackendProgram {
     fn native_emitter(
         &self, architecture: TargetArchitecture, operating_system: TargetOs,
     ) -> zydeco_cranelift::Emitter<'_> {
-        let arch = match architecture {
-            | TargetArchitecture::X86_64 => zydeco_cranelift::NativeArch::X86_64,
-            | TargetArchitecture::Aarch64 => zydeco_cranelift::NativeArch::Aarch64,
-        };
-        let os = match operating_system {
-            | TargetOs::Linux => zydeco_cranelift::NativeOs::Linux,
-            | TargetOs::Macos => zydeco_cranelift::NativeOs::Macos,
-        };
-        let target = zydeco_cranelift::NativeTarget::new(arch, os);
+        let target = architecture.native_target(operating_system);
         zydeco_cranelift::Emitter::new(&self.sps_low, target)
             .with_representation(self.representation)
     }

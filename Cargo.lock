@@ -2870,6 +2870,7 @@ dependencies = [
  "zydeco-host",
  "zydeco-ir",
  "zydeco-machine",
+ "zydeco-runtime-build",
  "zydeco-session",
  "zydeco-stackir",
  "zydeco-statics",
@@ -2978,6 +2979,18 @@ dependencies = [
 [[package]]
 name = "zydeco-machine"
 version = "0.3.0"
+
+[[package]]
+name = "zydeco-runtime-build"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "thiserror",
+ "zydeco-abi",
+ "zydeco-host",
+ "zydeco-machine",
+]
 
 [[package]]
 name = "zydeco-session"

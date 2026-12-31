@@ -30,7 +30,7 @@ zydeco test lib/tests/std/bool.zy -t all
 See [source packages](../docs/references/language/src/sources/packages.md#source-packages) for declarations
 and discovery, and the [standard library guide](../lib/std/README.md#source-packages-and-tests)
 for fixture-dependent tests.
-Native execution uses `runtime/` by default; `--runtime-dir PATH` selects another source directory.
+Native execution uses the runtime built into the compiler; `--runtime-dir PATH` compiles another one from source.
 WebAssembly execution produces standalone WASI (`wasm32-wasip1`) executables and runs them
 with `wasmtime` (`WASMTIME` selects the executable, falling back to `node` `node:wasi`).
 
@@ -95,34 +95,43 @@ on the interpreter or WebAssembly.
 
 ### Native Executables
 
-Install `ar`, a linker (`cc`), and the Rust target for the selected OS (`aarch64` or `x86_64` on Linux or macOS).
-On Linux or macOS:
+Install `ar` and a linker (`cc`).
+On Linux or macOS, for `aarch64` or `x86_64`:
 
 ```sh
-zydeco build path/to/main.zy --target exe --build-dir build --runtime-dir runtime
+zydeco build path/to/main.zy --target exe --build-dir build
 ```
 
 The result is `build/main.exe`. Add `--execute` to run it after linking.
 Architecture and OS default to the host; `--target-arch` (`aarch64`/`arm64`,
 `x86-64`/`x86`/`amd64`) and `--target-os` (`linux`, `macos`) select them explicitly.
-Cross-target linking also requires compatible target toolchains and sysroots when targeting another OS or architecture.
-Build and runtime directories default to `build/` and `runtime/` relative to the working directory.
+The build directory defaults to `build/` relative to the working directory.
 
-Native linking copies runtime sources into the build directory, writes the compiler's embedded bundles
-to `build/machine/`, `build/abi/`, and `build/host/`, caches optimized `rustc` builds of `zydeco-machine`, `zydeco-abi`,
-`zydeco-host`, and `zydeco-runtime` under `ZYDECO_RUNTIME_CACHE_DIR` (or the system temporary cache directory)
-with zero external crate dependencies, and links the Cranelift-emitted archive against them.
-Keep runtime edits in the source directory and rebuild the compiler after model changes.
-Custom manifests inherit those workspace dependencies, following [runtime/Cargo.toml](../runtime/Cargo.toml).
+The compiler contains a prelinked runtime for the system it was built for.
+This object, `launcher.o`, combines the process launcher, the runtime,
+and the parts of the Rust standard library they use.
+Linking a program needs only that object and `cc`, so the first build is as fast
+as later ones and needs no Rust toolchain.
+On macOS, programs run on every version that Rust supports; set `MACOSX_DEPLOYMENT_TARGET` to choose another minimum.
+
+Two kinds of build compile a runtime first and therefore need `rustc`:
+
+- `--runtime-dir PATH` replaces the built-in runtime with your own sources.
+  A directory with the same sources as the built-in runtime, such as an unmodified [`runtime/`](../runtime),
+  is recognized and compiles nothing.
+  Custom manifests inherit the workspace dependencies of [runtime/Cargo.toml](../runtime/Cargo.toml).
+- `--target-arch` or `--target-os` selects another target.
+  Install its Rust target, and a linker and sysroot that support it.
+
+The compiled `launcher.o` is cached under `ZYDECO_RUNTIME_CACHE_DIR`, or the system's temporary directory by default.
+[C library](#c-libraries) builds also need `rustc`.
+They cache a separate archive, `libzydeco_runtime.a`, with the complete Rust standard library.
 See the [shared model contract](../DESIGN.md#shared-rust-runtime-crates) for compatibility checks.
 
-Cached runtime compilation uses optimization level 2, single codegen-unit emission,
-PIC relocation, aborting panics, and `lto = "off"` to preserve exports referenced
-by generated object files while linking warm executables directly through `rustc`.
-Since nothing links with LTO, the cached crates omit LLVM bitcode.
-The self-contained `libzydeco_runtime.a` includes the Rust standard library,
-which makes it far larger than the other cached files, so only [C library](#c-libraries) builds add it to the cache.
-The `native_model` module of `suite` checks cached and release runtime linking and execution.
+Besides the executable, the build directory receives the program's object file and archive,
+and a Cargo project with the runtime sources.
+The project can link the program again with other Cargo settings, as the `native_model` module of `suite` does.
+Edit runtime sources in their own directory, because each build replaces these copies.
 
 Add `--disposable` when a program runs once and is then deleted, as in tests:
 
@@ -130,9 +139,7 @@ Add `--disposable` when a program runs once and is then deleted, as in tests:
 zydeco build path/to/main.zy --disposable --build-dir build
 ```
 
-The program behaves the same, but only the executable appears in the build directory.
-Instead of invoking `rustc`, the build links with `cc` against `launcher.o`, a cached object
-that combines the process launcher, the runtime, and the parts of the Rust standard library they use.
+The program is the same, but only the executable appears in the build directory.
 `run -t exe` and `test -t exe` always build this way.
 Embedders select it with `BuildOptions::with_lifetime(BuildLifetime::Disposable)`.
 

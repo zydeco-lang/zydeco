@@ -6,6 +6,7 @@ members = [
     "lang/machine",
     "lang/abi",
     "lang/host",
+    "lang/runtime-build",
     "lang/syntax",
     "lang/surface",
     "lang/fmt",
@@ -49,6 +50,7 @@ zydeco-derive = { path = "lang/derive" }
 zydeco-machine = { path = "lang/machine" }
 zydeco-abi = { path = "lang/abi" }
 zydeco-host = { path = "lang/host" }
+zydeco-runtime-build = { path = "lang/runtime-build" }
 zydeco-syntax = { path = "lang/syntax" }
 zydeco-surface = { path = "lang/surface" }
 zydeco-fmt = { path = "lang/fmt" }

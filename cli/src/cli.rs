@@ -1,5 +1,7 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
+use zydeco_cranelift::{NativeArch, NativeOs, NativeTarget};
+use zydeco_runtime_build::Platform;
 use zydeco_surface::metadata::{PackagePath, SourceReference};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
@@ -70,9 +72,9 @@ impl TestTarget {
 
 #[derive(Args)]
 pub struct ExecutionOptions {
-    /// Native runtime sources, used by exe
-    #[arg(short = 'r', long, default_value = "runtime")]
-    pub runtime_dir: PathBuf,
+    /// Native runtime sources that replace the built-in runtime, used by exe
+    #[arg(short = 'r', long)]
+    pub runtime_dir: Option<PathBuf>,
     /// Resolve a compiled library through its checked artifact manifest (repeatable)
     #[arg(long = "link-library", value_name = "MANIFEST")]
     pub link_libraries: Vec<PathBuf>,
@@ -115,6 +117,27 @@ impl TargetArchitecture {
             | "aarch64" => Ok(Self::Aarch64),
             | architecture => Err(architecture),
         }
+    }
+
+    pub fn platform(self, operating_system: TargetOs) -> Platform {
+        match (self, operating_system) {
+            | (Self::X86_64, TargetOs::Linux) => Platform::X86_64Linux,
+            | (Self::X86_64, TargetOs::Macos) => Platform::X86_64Macos,
+            | (Self::Aarch64, TargetOs::Linux) => Platform::Aarch64Linux,
+            | (Self::Aarch64, TargetOs::Macos) => Platform::Aarch64Macos,
+        }
+    }
+
+    pub fn native_target(self, operating_system: TargetOs) -> NativeTarget {
+        let architecture = match self {
+            | Self::X86_64 => NativeArch::X86_64,
+            | Self::Aarch64 => NativeArch::Aarch64,
+        };
+        let operating_system = match operating_system {
+            | TargetOs::Linux => NativeOs::Linux,
+            | TargetOs::Macos => NativeOs::Macos,
+        };
+        NativeTarget::new(architecture, operating_system)
     }
 }
 
@@ -243,13 +266,13 @@ pub enum Commands {
         /// Build Directory
         #[arg(short = 'b', long)]
         build_dir: Option<PathBuf>,
-        /// Runtime directory
+        /// Native runtime sources that replace the built-in runtime
         #[arg(short = 'r', long)]
         runtime_dir: Option<PathBuf>,
         /// Resolve a compiled library through its checked artifact manifest (repeatable)
         #[arg(long = "link-library", value_name = "MANIFEST")]
         link_libraries: Vec<PathBuf>,
-        /// Link faster and keep only the executable, for programs that are soon deleted
+        /// Keep only the executable, for programs that are soon deleted
         #[arg(long, default_value_t = false)]
         disposable: bool,
         /// Run the program after building

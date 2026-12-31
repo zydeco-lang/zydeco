@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use zydeco_cli::{
-    library::{LibraryDigest, LibraryError, LibraryFile, LibraryPlatform, LinkedLibraries},
+    Platform,
+    library::{LibraryDigest, LibraryError, LibraryFile, LinkedLibraries},
     unit::{UnitEntryProfile, UnitManifest},
 };
 use zydeco_syntax::{ForeignAbi, ForeignSymbolName, IntegerType, UnitImport, UnitValueType};
@@ -27,7 +28,7 @@ impl Fixture {
             abi: ForeignAbi::Zydeco,
             profile: UnitEntryProfile::WordInitializerV1,
             package: package.parse().unwrap(),
-            platform: LibraryPlatform::Aarch64Macos,
+            platform: Platform::Aarch64Macos,
             compiler: LibraryDigest::file(&std::env::current_exe().unwrap()).unwrap(),
             model: zydeco_machine::clif::CLIF_ENTRY_SYMBOL.into(),
             runtime: "fixture-runtime".into(),
@@ -62,7 +63,7 @@ impl Fixture {
     fn validate(paths: &[PathBuf], imports: &[UnitImport]) -> Result<(), LibraryError> {
         LinkedLibraries::load(paths)?.validate_units(
             imports,
-            LibraryPlatform::Aarch64Macos,
+            Platform::Aarch64Macos,
             Some("fixture-runtime"),
             true,
         )
@@ -95,7 +96,7 @@ fn native_profiles_check_types_identity_and_content_before_linking() {
     assert!(matches!(
         libraries.validate_units(
             std::slice::from_ref(&import),
-            LibraryPlatform::Aarch64Macos,
+            Platform::Aarch64Macos,
             Some("fixture-runtime"),
             false
         ),
@@ -104,7 +105,7 @@ fn native_profiles_check_types_identity_and_content_before_linking() {
     assert!(matches!(
         libraries.validate_units(
             std::slice::from_ref(&import),
-            LibraryPlatform::Aarch64Linux,
+            Platform::Aarch64Linux,
             Some("fixture-runtime"),
             true
         ),

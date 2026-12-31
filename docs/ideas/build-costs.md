@@ -10,10 +10,9 @@ Anything not described as measured is an estimate.
 
 ## Building Zydeco programs
 
-[Native linking](../../cli/README.md#native-executables) compiles the runtime once,
-caches it, and links each program against the cached copy.
-For a small demo, the first native build took about 1.5 s
-and later ones 0.2 s. [`native.rs`](../../cli/src/native.rs) owns both steps.
+[Native linking](../../cli/README.md#native-executables) joins each program
+with a prelinked runtime that the compiler contains.
+[`native.rs`](../../cli/src/native.rs) owns this step.
 
 ### Running native code from memory
 
@@ -31,17 +30,10 @@ Three questions remain open.
 - Generated programs end by exiting the process.
   Tests would need a child process for each program, which also isolates crashes.
 - The compiler would link the runtime into itself.
-  How should `--runtime-dir` behave when the selected sources differ from the built-in copy?
+  A custom `--runtime-dir` could keep using the linked executable.
 
 No prototype exists. Compare exit codes, output, and collection behavior with the linked executable
 before measuring speed.
-
-### A prebuilt runtime inside the compiler
-
-The compiler already embeds the source of its runtime crates. It could also embed `launcher.o`,
-the object that [disposable builds](../../cli/README.md#native-executables) link against, for the host.
-That would remove the delay of the first build, and native builds would no longer need a Rust toolchain.
-The costs are a compiler binary about 1.8 MB larger and a second path for custom runtimes and cross-compilation.
 
 ### Choosing the output directory
 

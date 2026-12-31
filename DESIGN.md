@@ -783,8 +783,11 @@ Cranelift loads the fields relative to `vmctx` and tail-calls the closure.
 Compile-time assertions check the record and header layouts for the 64-bit targets (`aarch64` and `x86_64`).
 
 The compiler embeds self-contained source bundles for `zydeco-machine`, `zydeco-abi`,
-and `zydeco-host` and supplies them to each native build.
-Both compilations derive `CLIF_ENTRY_SYMBOL` from a deterministic fingerprint
+and `zydeco-host`, along with the sources of `runtime/`.
+[`zydeco-runtime-build`](lang/runtime-build/src/lib.rs) owns these sources and compiles them.
+The CLI's build script uses it to prelink the runtime for the compiler's own target,
+and the CLI uses it for custom runtimes, other targets, and C libraries.
+Compiler and runtime derive `CLIF_ENTRY_SYMBOL` from a deterministic fingerprint
 of the `zydeco-machine` sources, manifest, and build script.
 Different source identities therefore fail to link.
 This checks artifact pairing across compiler and runtime builds while sharing one set of layout definitions;
@@ -927,6 +930,7 @@ into a standalone `.sps.wasm` binary whose only imports belong to `wasi_snapshot
 | `lang/machine/` | `no_std` tagged words, closure/transfer records, manual memory, and frame actions shared across targets. |
 | `lang/abi/` | `no_std` canonical builtin catalog, C FFI/unit contracts, `RuntimeFailure`, and `HostIoErrorKind`. |
 | `lang/host/` | Shared growable Cheney collector, managed strings, I/O handles, OS entropy, and WASI (`wasm32-wasip1`) host exports. |
+| `lang/runtime-build/` | Embedded runtime sources and their compilation, shared by the CLI and its build script. |
 | `lib/` | Standard library, reusable examples, and regression projects under `lib/tests/`. |
 | `cli/` | Source checking, shared backend execution (`wasmtime` and `node:wasi`), formatting, and native/WASI linking commands. |
 | `bench/` | Cross-compiler runtime benchmarks, representation/SPS ablations, and compiler-phase profiling (`cargo bench-zydeco`). |

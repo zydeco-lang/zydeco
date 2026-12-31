@@ -4,6 +4,7 @@ use std::{
 };
 use zydeco_cli::{
     BuildLifetime, BuildOptions, CommandCompiler, NativeError, TargetArchitecture, TargetOs,
+    ToolError,
 };
 use zydeco_machine::clif::CLIF_ENTRY_SYMBOL;
 
@@ -71,7 +72,7 @@ fn packaged_model_links_and_a_mismatched_model_cannot_publish_an_executable() {
             .with_lifetime(lifetime)
             .link_native("mismatched", &incompatible, &libraries)
             .unwrap_err();
-        let NativeError::ToolFailed { stderr, .. } = error else {
+        let NativeError::Tool(ToolError::Failed { stderr, .. }) = error else {
             panic!("expected the linker to reject the model identity, got {error}");
         };
         assert!(stderr.contains(CLIF_ENTRY_SYMBOL), "{lifetime:?}: {stderr}");

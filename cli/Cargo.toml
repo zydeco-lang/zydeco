@@ -15,6 +15,7 @@ serde_json = { workspace = true }
 zydeco-machine = { workspace = true, features = ["bundle"] }
 zydeco-abi = { workspace = true, features = ["bundle"] }
 zydeco-host = { workspace = true, features = ["bundle"] }
+zydeco-runtime-build = { workspace = true, features = ["serde"] }
 toml_edit = { workspace = true }
 clap = { workspace = true }
 zydeco-session = { workspace = true }
@@ -34,6 +35,9 @@ ariadne = { workspace = true }
 thiserror = { workspace = true }
 sha3 = { workspace = true }
 tempfile = { workspace = true }
+
+[build-dependencies]
+zydeco-runtime-build = { workspace = true }
 
 [dev-dependencies]
 clap_complete = { workspace = true }

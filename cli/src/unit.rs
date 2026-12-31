@@ -1,6 +1,6 @@
 //! Native word-ABI units: one explicit initializer, a closed type interface, and exact linking.
 
-use crate::{BuildOptions, CommandCompiler, library::*};
+use crate::{BuildOptions, CommandCompiler, Platform, library::*};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
 use std::{
@@ -27,7 +27,7 @@ pub struct UnitManifest {
     pub abi: ForeignAbi,
     pub profile: UnitEntryProfile,
     pub package: PackageName,
-    pub platform: LibraryPlatform,
+    pub platform: Platform,
     pub compiler: String,
     pub model: String,
     pub runtime: String,
@@ -84,15 +84,14 @@ impl UnitBuilder<'_> {
     pub fn build(
         &self, name: &PackageName, analysis: &ProgramAnalysis, program: &UnitProgram,
     ) -> Result<PathBuf, LibraryError> {
-        let platform =
-            LibraryPlatform::for_target(self.options.architecture, self.options.operating_system);
+        let platform = self.options.platform();
         let stem = name.to_string().replace('/', ".");
         let library = ForeignLibraryName::parse(stem.clone()).expect("validated package name");
         if self.dependencies.contains(&library) || self.dependencies.units.contains(&library) {
             return Err(LibraryError::Conflict(library));
         }
         let compiler = LibraryDigest::file(&std::env::current_exe()?)?;
-        let runtime = LibraryDigest::runtime(&self.options.runtime_dir)?;
+        let runtime = LibraryDigest::runtime(&self.options.runtime)?;
         let exports = program.unit.initializer.exports.clone();
         let mut hash = Sha3_256::new();
         // Include static source dependencies and the completed exported classifier.
@@ -325,8 +324,7 @@ impl LinkedUnits {
     }
 
     pub(crate) fn validate(
-        &self, imports: &[UnitImport], platform: LibraryPlatform, runtime: Option<&str>,
-        native: bool,
+        &self, imports: &[UnitImport], platform: Platform, runtime: Option<&str>, native: bool,
     ) -> Result<(), LibraryError> {
         if self.is_empty() && imports.is_empty() {
             return Ok(());
