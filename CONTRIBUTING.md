@@ -23,8 +23,7 @@ or [Tree-sitter development workflow](editor/tree-sitter-zydeco/README.md#develo
 
 Use the [repository map](DESIGN.md#repository-layout) to locate the implementation
 and the [references](docs/references/README.md) to find its contract.
-Follow the [shared guidelines](AGENTS.md) for design approval and the [project guidelines](AGENTS.local.md)
-for Rust and compiler conventions.
+Follow the [project guidelines](AGENTS.md) for compiler conventions and the applicable workspace rules.
 Compiler pass changes should follow the shared
 [traversal](docs/references/compiler/src/compiler-data.md#choosing-and-composing-traversals)
 and [resumable execution](docs/references/compiler/src/compiler-data.md#resumable-folder-execution) guidance.
@@ -60,7 +59,7 @@ cargo test-doc-all --release
 
 [.cargo/config.toml](.cargo/config.toml) defines the aliases;
 the [CI workflow](.github/workflows/rust.yml) records tool setup and checks.
-[AGENTS.local.md](AGENTS.local.md#validation-and-formatting) governs test selection for automated work.
+[AGENTS.md](AGENTS.md#validation-and-formatting) governs test selection for automated work.
 
 To reproduce the [installation check](.github/scripts/check-installed.py) on Ubuntu,
 run `python3 .github/scripts/check-installed.py`.
@@ -238,8 +237,8 @@ cargo run --bin zydeco -- fmt path/to/source.zy
 ```
 
 Supply Zydeco files explicitly and format source embedded in Rust strings separately.
-See the [formatter reference](docs/references/compiler/src/tooling/formatting-and-rendering.md) for source-level options
-and [AGENTS.local.md](AGENTS.local.md#validation-and-formatting) for repository-wide formatting.
+See the [formatter reference](docs/references/compiler/src/tooling/formatting-and-rendering.md)
+for source-level options and [AGENTS.md](AGENTS.md#validation-and-formatting) for repository-wide formatting.
 
 ## Work on Documentation
 
@@ -247,7 +246,7 @@ and [AGENTS.local.md](AGENTS.local.md#validation-and-formatting) for repository-
 
 Use the [documentation index](docs/README.md) and [rule ownership map](docs/references/README.md#rule-ownership)
 to choose the document to update.
-Follow the [documentation conventions](AGENTS.local.md#documentation-structure-and-design-records)
+Follow the [documentation conventions](AGENTS.md#documentation-structure-and-design-records)
 when moving approved designs into the references or consolidating existing material.
 
 Check complete source examples with `zydeco check`, verify links and anchors
@@ -283,7 +282,7 @@ under `docs/spell/`.
 ## Submit the Change
 
 Review the diff, summarize the change and validation performed,
-and follow the [commit convention](AGENTS.md#commit-messages).
+and use a lowercase `prefix: description` subject with a [recognized prefix](cliff.toml).
 The optional formatting and check hooks live in [prek.toml](prek.toml) and run through [prek](https://prek.j178.dev).
 Enable them with `prek install`; run them on demand with `prek run --all-files`.
 

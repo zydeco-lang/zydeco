@@ -1,121 +1,74 @@
-# Agent Guidelines
+# Zydeco project guidelines
 
-> This file is auto-generated and should be immutable. NEVER edit it by hand.
+In the Zydeco workspace, read `../AGENTS.md` and `../AGENTS.local.md` first.
 
-Rules for assistant work in this project.
-Project-specific rules live in `AGENTS.local.md`, `README.md`, and the documents they link.
-Read them before starting, and let them take precedence within their scope.
-Words `prefer` and `consider` mark defaults that allow task-specific judgment.
-Otherwise, follow the general guidelines stated below.
+Zydeco is a call-by-push-value language prototype implemented as a Rust workspace under `lang/`.
+Libraries and reusable examples live under `lib/`.
+Regression and end-to-end projects live under `lib/tests/`.
 
-## Language and Internationalization
+Use **runtime metadata** for information carried with a runtime representation, such as lengths or vtable pointers.
+Call compiler `@[meta]` forms **meta annotations**, or **compile-time metadata**, to distinguish the two concepts.
 
-- Communicate in the user's preferred language, following the current conversation when none is stated.
-- Write `AGENTS.md` in English, and use English for code identifiers.
-  Keep established technical terms in English where precision benefits.
-- Follow the README and design-document language conventions recorded in `AGENTS.local.md`.
-- Keep user-facing text translatable through the project's localization mechanism.
+## Project References
 
-## Working Principles
+- [README.md](README.md) for usage and quick start.
+- [References](docs/references/README.md) for canonical language and compiler design.
+- [DESIGN.md](DESIGN.md) for the project overview and repository layout.
+- [CONTRIBUTING.md](CONTRIBUTING.md) for build, formatting, test, and contribution workflows.
+- [OOPSLA artifact overview](lib/tests/oopsla/README.md) when working on those examples.
 
-- When recurring cases support a shared rule, state it and suggest the abstraction or convention that follows.
-  Distinguish evidence from inference, and favor connections that simplify future decisions.
-  Do not invent abstractions merely to claim novelty.
-- When replacing a design, update its callers and remove the superseded path in the same change.
-  Retain compatibility layers only when the user explicitly requests a compatibility boundary;
-  state its scope and intended removal condition.
-- When changing validation or behavior with rejection cases, pair valid inputs with rejected counterparts.
-  Assert the intended error and relevant failure invariants.
-  Retain bug reproducers as regression tests.
-- Before reporting a change as complete, run the project's documented build, lint, and test commands,
-  and report any failures with their output.
-- Commit after each phase of work is done.
+## Compiler Work
 
-## Code Design
+- For new or substantially changed compiler passes,
+  follow [traversal selection](docs/references/compiler/src/compiler-data.md#choosing-and-composing-traversals)
+  and [resumable execution](docs/references/compiler/src/compiler-data.md#resumable-folder-execution).
+  Reuse shared traversals, keep analyzers independent, and prefer `Explicit` folders for suitable reconstruction.
+  Explain a different execution model when those interfaces do not fit.
+- When adding example projects under `lib/`, consider wiring them into `lang/tests`.
 
-Where these rules are silent, follow the language's idioms and the project's existing conventions.
+## Naming
 
-Represent semantic states, internal messages, and errors with domain types.
-Parse external text into structured data early; use strings when the data itself is textual.
-Before using a string-keyed map, distinguish text storage or interning from structured data better modeled
-with records or interfaces.
+- Name a value by what it identifies or does.
+  A checked handle for one entity is `<Entity>Id`, matching `LayoutId` and `DefId`.
+- Give a word one meaning within a module.
+  Variants that carry the same payload in different enums share a name.
+- Use `Kind` for a type's own discriminant and `Role` for a classification that a particular consumer imposes.
+- Name a transitional state after what completes it, such as a label `Reserved` before its definition exists.
+- Keep the vocabulary of external protocols and standard idioms verbatim, such as LSP semantic tokens
+  or a Rust capability token.
 
-Prefer declarative transformations such as map, filter, and fold over mutable accumulators.
-Keep mutation for essential sequential state or when a functional rewrite would materially harm clarity or performance.
+## Validation and Formatting
 
-Prefer direct construction of plain data unless a constructor performs additional work,
-enforces an invariant, or establishes a visibility boundary.
-Do not add a constructor that merely repackages a literal.
+These checks determine the validation scope for Zydeco.
+For documentation-only changes, verify the affected links and examples
+and follow the [documentation workflow](CONTRIBUTING.md#maintain-documentation).
 
-Prefer generated implementations when their behavior exactly matches the intended semantics.
-Write manual implementations only when additional local invariants require them.
+Run focused tests for the affected crate or test target while iterating.
+Run the full workspace suite (`cargo test-all`, including flag variants) only when the user explicitly requests it.
+It is CPU-intensive, and native end-to-end tests may fetch runtime dependencies from crates.io.
+`--all-targets` excludes doctests.
+When changing doctests, run them separately with `cargo test-doc-all`.
 
-## Project Documentation and Design Records
+During an explicitly requested full run, `cargo test-resume` reruns failed or unrun tests
+and reuses passes after a rebuild.
+For final validation of that run, use `cargo test-all` or `cargo test-resume --force`.
+See [Run Tests](CONTRIBUTING.md#run-tests).
 
-- Record the project's document layout, file roles, and canonical design location in `AGENTS.local.md`.
-- Keep one home per canonical rule, in the document that owns its semantic boundary.
-- Outside that home, prefer concise pointers over repeated explanations.
-- Keep dependent examples and links consistent with the canonical rule.
-- Adopting, changing, or promoting a canonical design requires user permission;
-  an approval given earlier in the conversation or recorded in the design record suffices.
-- When moving or merging content, remove superseded sections or files and update incoming links in the same change.
+Format Rust with `cargo fmt --all` and lint with `cargo clippy-all`.
+For a repository-wide Zydeco formatting pass, supply all tracked source files explicitly.
 
-## Documentation Style
+```sh
+git ls-files -z '*.zy' '*.zyi' '*.zydeco' | xargs -0 cargo run --quiet --bin zydeco -- fmt
+```
 
-Keep every README concise. State the purpose, give the reader what they need to get started,
-and link to the appropriate home for detailed guidance.
+`cargo fmt` does not format Zydeco embedded in Rust string literals.
+`zydeco fmt` processes only explicitly supplied files.
+After a repository-wide pass, run the affected Rust tests and update embedded source fixtures
+and expected output snapshots as needed.
 
-Establish motivation and context before introducing machinery; explain which question each mechanism answers.
-Introduce concepts before relying on them, and let information density rise gradually.
-Use technical terminology where precise, explaining specialized terms at first use with source-level intuition
-or a concrete example.
+## Documentation Structure and Design Records
 
-Connect paragraphs with reasoning that explains the next step, especially before increasing technical detail.
-Use connectives that state the actual logical relationship.
-Use direct subjects and verbs, and name concrete operations.
-Prefer positive explanations. Retain negation that clarifies a live alternative, formal exclusion,
-or implementation limit.
-
-Give each paragraph one overarching point.
-Develop it through motivation, mechanism, evidence, or consequence; split the paragraph when its question changes.
-Use lists or tables for independent inventories.
-Let paragraph and sentence lengths follow the argument, avoiding formulaic rhythms and repeated contrastive phrasing.
-Use parallel construction when it clarifies a comparison, enumeration, or invariant.
-
-During prose-only revisions, including compression, preserve technical scope, equations, examples,
-established terminology, and the short explanations that connect technical facts.
-After revising, read the document from beginning to end to check its progression and concept order.
-
-Wrap English prose around 90–120 characters, breaking after sentence or clause punctuation, or before connectives.
-Commas count as clause punctuation.
-Keep complete sentences together when they fit and allow short final lines.
-Preserve code blocks and other structural Markdown.
-Use the project's documented reflow command where available.
-
-## Commit Messages
-
-Use `prefix: lowercase description`, on one line with no trailing period.
-Describe what changed. For `feat`, name the capability directly; use a leading `add` only when it improves clarity.
-
-| Prefix | When to use |
-|--------|-------------|
-| `feat` | A capability users did not have before. |
-| `incr` | Incremental progress: fixes, polish, tuning, or extensions of an existing capability. |
-| `sisy` | Mechanical changes or internal restructuring with no behavior change. |
-| `vibe` | Exploratory or prototype work that may be revised or replaced. |
-| `repo` | Repository housekeeping, dependencies, migrations, or file reorganization. |
-| `docs` | Documentation-only changes, including doc comments and code comments. |
-| `test` | Test changes without production code changes. |
-
-Use the prefix of the commit's primary intent.
-Split commits whose intents are independent.
-
-## Release Versioning
-
-Follow [Semantic Versioning 2.0.0](https://semver.org/) for every new release.
-
-- For `0.x.x`, agents may choose only a patch increment on their own.
-  A minor increment requires explicit user authorization.
-- When the current major version is `1` or higher, default to a patch increment.
-  Agents may choose a minor increment when the scope of the changes warrants one under SemVer.
-- A major increment always requires explicit direction from the user.
+Use the [documentation index](docs/README.md) for language semantics and compiler architecture.
+Reflow hand-written Markdown with `python3 docs/scripts/reflow-markdown.py path/to/document.md`
+and reflow Typst manually.
+Preserve the spelling of `SPSLow`, `Ret`, `ZASM`, and `AMD64` in titles.

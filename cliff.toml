@@ -1,5 +1,5 @@
 # git-cliff configuration: generate release notes grouped by commit prefix.
-# Prefixes follow the repository commit convention in AGENTS.md
+# Prefixes follow the repository commit convention in the Zydeco workspace
 # (feat, incr, docs, vibe, sisy, test, repo), plus legacy prefixes
 # still present in history (fix, chore, revert, doc).
 # Docs: https://git-cliff.org/docs/configuration
