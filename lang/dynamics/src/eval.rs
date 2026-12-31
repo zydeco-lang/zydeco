@@ -284,6 +284,7 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
         zydeco_foundation::stack::maybe_grow(|| match &self.program.vpats[vpat_id] {
             | ir::ValuePattern::Hole(Hole) => Ok(()),
             | ir::ValuePattern::Var(var) => {
+                self.host.allocate(1);
                 self.env.insert(*var, sem.clone());
                 Ok(())
             }

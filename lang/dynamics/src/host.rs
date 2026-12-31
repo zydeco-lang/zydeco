@@ -43,8 +43,9 @@ impl Default for Limits {
 pub struct Usage {
     /// Computations entered. The values in one, and the host operation it calls, belong to its step.
     pub steps: u64,
-    /// Closures, constructors, product items, and stack frames made, whether or not they are still
-    /// in use. What a closure captures is shared, so it counts only where the program copies it.
+    /// Closures, constructors, product items, and stack frames made, and variables that a pattern
+    /// binds, whether or not they are still in use. What a closure captures is shared, so it counts
+    /// only where the program copies it.
     /// Bytes that a step reads to check whether they are text count too, each
     /// [`BYTES_PER_CELL`](Self::BYTES_PER_CELL) of them as one cell.
     pub cells: u64,

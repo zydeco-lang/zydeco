@@ -29,7 +29,7 @@ By default, a program can do everything that the user who runs it can do, for as
 `HostAccess::Isolated` refuses files, raw addresses, and foreign functions before they act,
 for a caller that runs programs which nobody asked to run.
 `Limits` bounds the steps, one for each computation entered, and the cells: the closures,
-constructors, product items, and stack frames that the program makes.
+constructors, product items, and stack frames that the program makes, and the variables that its patterns bind.
 The step that turns bytes into a text checks all of them, so it takes cells for their number as well.
 An evaluation that its host stops ends with a `RuntimeError` that names the reason.
 It says nothing about how the program would have ended.

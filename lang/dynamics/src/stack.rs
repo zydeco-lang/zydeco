@@ -225,6 +225,7 @@ impl<'prog, 'rt, P: Executable> StackRuntime<'prog, 'rt, P> {
         maybe_grow(|| match (&nodes.vpats()[pattern], value) {
             | (ValuePattern::Hole(_), _) | (ValuePattern::Triv(_), SemValue::Triv(_)) => true,
             | (ValuePattern::Var(def), _) => {
+                self.host.allocate(1);
                 self.env.insert(*def, value.clone());
                 true
             }

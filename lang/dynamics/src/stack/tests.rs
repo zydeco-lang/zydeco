@@ -130,6 +130,6 @@ fn cells_count_the_same_things_in_core_and_sps() {
         assert_eq!(end.as_deref().ok(), Some("Integer(1)"), "{end:?}");
     }
     // The host passes a closure in a product of two as an argument. The program makes a continuation,
-    // two closures in a product of three, and a function with an argument.
-    assert_eq!([core.1.cells, high.1.cells], [4 + 1 + 5 + 2; 2]);
+    // two closures in a product of three, and a function with an argument, and it binds two variables.
+    assert_eq!([core.1.cells, high.1.cells], [4 + 1 + 5 + 2 + 2; 2]);
 }
