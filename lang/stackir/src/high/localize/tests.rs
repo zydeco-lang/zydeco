@@ -137,6 +137,16 @@ fn a_closure_that_escapes_or_is_never_called_stays_bound() {
 }
 
 #[test]
+fn nothing_is_said_about_a_closure_that_nothing_uses() {
+    let mut fixture = Fixture::new();
+    let root = fixture.unit_procedure(|fixture, _| fixture.returns_unit());
+    let program = SpsProgram::new(fixture.arena, root);
+    let program = FragmentProgram::try_new(program, SpsFragment::BranchJoin).unwrap();
+    let program = Localizer.run(program.numbered().program).unwrap().into_program();
+    assert_eq!(program.arena().admin.remarks, Some(Vec::new()));
+}
+
+#[test]
 fn closed_closures_localize_under_closures_and_escaping_fixed_points() {
     use crate::{SpsLowConverter, low::syntax as low};
 

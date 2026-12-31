@@ -1,6 +1,7 @@
 //! Reconstruction frames preserve forward facts and backward consumer demands.
 
 use super::*;
+use crate::remark::Rule;
 use zydeco_foundation::fold::{Explicit, Folder, Step};
 
 /// A memory step's operand besides its address: the fresh result binder of a load or the stored
@@ -309,6 +310,9 @@ impl<'a> NormalizationFolder<'a> {
     fn visit_value(&mut self, id: ValueId, env: EnvId, demand: Demand) -> Step<Self> {
         let site = self.norm.source.admin.term_site(id);
         if demand.is_absent() && self.norm.discardable(id) {
+            if !matches!(self.norm.source.inner.values[&id], Value::Triv(_)) {
+                self.norm.arena.admin.remark(site, Rule::UnusedValue);
+            }
             self.values
                 .push(Residual { node: Triv.build(self.norm, site), demands: Demands::default() });
             return Step::Return(());
@@ -330,6 +334,9 @@ impl<'a> NormalizationFolder<'a> {
                     }
                     | _ => (output.into(), Demands::singleton(output, demand)),
                 };
+                if !matches!(value, Value::Var(name) if name == output) {
+                    self.norm.arena.admin.remark(site, Rule::NameReplaced);
+                }
                 self.build_value(id, value, demands, protocol);
             }
             | Value::Ext(ValueExt::Closure(Closure { body, .. })) => {
@@ -338,6 +345,7 @@ impl<'a> NormalizationFolder<'a> {
                     && matches!(self.norm.source.inner.stacks[&stack], Stack::Var(StackVar))
                     && matches!(self.norm.source.inner.values[&thunk], Value::Var(_))
                 {
+                    self.norm.arena.admin.remark(site, Rule::ForwardingClosure);
                     return Step::TailCall(Work::Value(thunk, env, demand));
                 }
                 return Step::Call {
@@ -440,6 +448,8 @@ impl<'a> NormalizationFolder<'a> {
                     && matches!(self.norm.source.inner.values[&value], Value::Var(returned) if returned == def)
                     && matches!(self.norm.source.inner.stacks[&stack], Stack::Var(StackVar))
                 {
+                    let site = self.norm.source.admin.term_site(id);
+                    self.norm.arena.admin.remark(site, Rule::ForwardingContinuation);
                     return Step::TailCall(Work::Stack(ScopedStack { node: stack, scope }));
                 }
                 let (values, renamings) =
@@ -484,10 +494,12 @@ impl<'a> NormalizationFolder<'a> {
                 let known = self.norm.known(thunk, scope.values);
                 let stack = ScopedStack { node: stack, scope: scope.clone() };
                 if let KnownValue::External(function) = known.as_ref() {
+                    self.norm.arena.admin.remark(site, Rule::ExternalCalled);
                     self.external_call(function.clone(), stack, site)
                 } else if let KnownValue::BuiltinBody(body) = known.as_ref()
                     && self.norm.can_enter_with_stack(*body, stack.clone())
                 {
+                    self.norm.arena.admin.remark(site, Rule::BuiltinExpanded);
                     let stack = Some(self.norm.delay_stack(stack));
                     let values = self.norm.freshen_env(scope.values);
                     Step::TailCall(Work::Computation(*body, Scope { values, stack }))
@@ -495,18 +507,26 @@ impl<'a> NormalizationFolder<'a> {
                     self.norm.source.inner.values[&thunk]
                     && self.norm.can_enter_with_stack(body, stack.clone())
                 {
+                    self.norm.arena.admin.remark(site, Rule::KnownThunkForced);
                     let stack = Some(self.norm.delay_stack(stack));
                     Step::TailCall(Work::Computation(body, Scope { values: scope.values, stack }))
                 } else if let KnownValue::Closure { body, env } = known.as_ref()
                     && self.norm.can_enter_with_stack(*body, stack.clone())
                 {
+                    self.norm.arena.admin.remark(site, Rule::ClosureMoved);
                     let stack = Some(self.norm.delay_stack(stack));
                     let values = self.norm.inherit_inline_context(*env, scope.values);
                     Step::TailCall(Work::Computation(*body, Scope { values, stack }))
                 } else if let KnownValue::SmallClosure { body, env, .. } = known.as_ref()
-                    && let Some((target, values, entry_stack)) =
-                        self.norm.enter_small_closure(*body, *env, stack.clone(), scope.values)
+                    && let Some((target, values, entry_stack)) = self.norm.enter_small_closure(
+                        *body,
+                        *env,
+                        stack.clone(),
+                        scope.values,
+                        site,
+                    )
                 {
+                    self.norm.arena.admin.remark(site, Rule::ClosureCopied);
                     let stack = Some(self.norm.delay_stack(entry_stack));
                     Step::TailCall(Work::Computation(target, Scope { values, stack }))
                 } else {
@@ -526,6 +546,7 @@ impl<'a> NormalizationFolder<'a> {
                 if let Stack::Ext(StackExt::Kont(Kont { binder, body })) =
                     self.norm.source.inner.stacks[&stack.node]
                 {
+                    self.norm.arena.admin.remark(site, Rule::ReturnForwarded);
                     Step::TailCall(Work::Binding {
                         binder,
                         bindee: ScopedValue { node: value, env: scope.values },
@@ -584,13 +605,15 @@ impl<'a> NormalizationFolder<'a> {
                 if let KnownValue::Procedure { body, env } = known.as_ref()
                     && self.norm.can_enter_with_stack(*body, stack.clone())
                 {
+                    self.norm.arena.admin.remark(site, Rule::ProcedureMoved);
                     let stack = Some(self.norm.delay_stack(stack));
                     let values = self.norm.inherit_inline_context(*env, caller);
                     Step::TailCall(Work::Computation(*body, Scope { values, stack }))
                 } else if let KnownValue::SmallClosure { body, env, .. } = known.as_ref()
                     && let Some((target, values, entry_stack)) =
-                        self.norm.enter_small_closure(*body, *env, stack.clone(), caller)
+                        self.norm.enter_small_closure(*body, *env, stack.clone(), caller, site)
                 {
+                    self.norm.arena.admin.remark(site, Rule::ProcedureCopied);
                     let stack = Some(self.norm.delay_stack(entry_stack));
                     Step::TailCall(Work::Computation(target, Scope { values, stack }))
                 } else {
@@ -632,6 +655,7 @@ impl<'a> NormalizationFolder<'a> {
                         ScopedStack { node: rest, scope: stack.scope.clone() },
                     )
                 {
+                    self.norm.arena.admin.remark(site, Rule::ArgumentPopped);
                     let value = ScopedValue { node: value, env: stack.scope.values };
                     let rest =
                         Some(self.norm.delay_stack(ScopedStack { node: rest, scope: stack.scope }));
@@ -658,6 +682,7 @@ impl<'a> NormalizationFolder<'a> {
                     && self.norm.movable_stack(*rest)
                     && let Some(CoMatcher { tail, .. }) = arms.iter().find(|arm| arm.dtor.0 == *tag)
                 {
+                    self.norm.arena.admin.remark(site, Rule::DestructorSelected);
                     let rest = Some(
                         self.norm.delay_stack(ScopedStack { node: *rest, scope: stack.scope }),
                     );
@@ -693,7 +718,7 @@ impl<'a> NormalizationFolder<'a> {
                     known.each_ref().map(|value| value.as_ref())
                 && let Ok(condition) = compare.operation.evaluate(&[first.clone(), second.clone()])
             {
-                let scope = self.selected(guard, scope);
+                let scope = self.selected(branch, guard, scope);
                 return Step::TailCall(Work::Computation(
                     if condition { compare.when_true } else { compare.when_false },
                     scope,
@@ -743,7 +768,7 @@ impl<'a> NormalizationFolder<'a> {
                                     .norm
                                     .can_elide_pattern_binding(payload_pat, payload_known.as_ref())
                                 {
-                                    let scope = self.selected(guard, scope);
+                                    let scope = self.selected(branch, guard, scope);
                                     let values = self.norm.bind(
                                         scope.values,
                                         payload_pat,
@@ -760,7 +785,7 @@ impl<'a> NormalizationFolder<'a> {
                                         &KnownValue::Alias(alias_def),
                                     )
                                 {
-                                    let scope = self.selected(guard, scope);
+                                    let scope = self.selected(branch, guard, scope);
                                     let values = self.norm.bind(
                                         scope.values,
                                         payload_pat,
@@ -772,7 +797,7 @@ impl<'a> NormalizationFolder<'a> {
                                     ));
                                 }
                                 if let Some(mut bindee) = *product_payload {
-                                    let scope = self.selected(guard, scope);
+                                    let scope = self.selected(branch, guard, scope);
                                     bindee.env =
                                         self.norm.inherit_inline_context(bindee.env, scope.values);
                                     return Step::TailCall(Work::Binding {
@@ -787,7 +812,7 @@ impl<'a> NormalizationFolder<'a> {
                             // A known tag without alias-safe payload stays a match.
                             break;
                         }
-                        let scope = self.selected(guard, scope);
+                        let scope = self.selected(branch, guard, scope);
                         return Step::TailCall(Work::Binding {
                             binder: arm.binder,
                             bindee: value,
@@ -823,9 +848,11 @@ impl<'a> NormalizationFolder<'a> {
         }
     }
 
-    /// The scope a selected successor or arm continues in: a guard's stack is delayed into it,
-    /// and a bare branch keeps the current delayed stack.
-    fn selected(&mut self, guard: Option<StackId>, scope: Scope) -> Scope {
+    /// The scope a selected successor or arm of `branch` continues in: a guard's stack is delayed
+    /// into it, and a bare branch keeps the current delayed stack.
+    fn selected(&mut self, branch: CompuId, guard: Option<StackId>, scope: Scope) -> Scope {
+        let site = self.norm.source.admin.term_site(branch);
+        self.norm.arena.admin.remark(site, Rule::BranchSelected);
         match guard {
             | Some(bindee) => {
                 let bindee = ScopedStack { node: bindee, scope: scope.clone() };
@@ -1180,6 +1207,8 @@ impl<'a> NormalizationFolder<'a> {
         // The tail is complete; a procedure that no rebuilt call reaches is dead.
         let called = self.computations.last().is_some_and(|tail| tail.demands.contains(&output));
         if !called {
+            let site = self.norm.source.admin.term_site(source);
+            self.norm.arena.admin.remark(site, Rule::UncalledProcedure);
             return Step::Return(());
         }
         let values = if recursive {
@@ -1258,6 +1287,7 @@ impl<'a> NormalizationFolder<'a> {
             tail.demands.contains(&output)
         }) && self.norm.discardable_scoped(bindee)
         {
+            self.norm.arena.admin.remark(site, Rule::UnusedBinding);
             self.computations.push(tail);
             return Step::Return(());
         }

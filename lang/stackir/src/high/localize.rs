@@ -21,7 +21,10 @@ use super::{
     traverse::{Edge, EntityId, Node, Occurrence, Scopes, Traversal, Visitor},
     variables::{Variables, Vars as _},
 };
-use crate::protocol::ValueProtocol;
+use crate::{
+    protocol::ValueProtocol,
+    remark::{Obstacle, Rule},
+};
 use rustc_hash::FxHashMap;
 use std::convert::Infallible;
 use zydeco_foundation::{
@@ -46,7 +49,11 @@ impl CompilerPass<FragmentProgram> for Localizer {
         root = uncurry::uncurry(&mut arena, root, fragment);
         let eligible = Escapes::analyze(&arena.inner, root);
         let calls = Calls::collect(&arena.inner, root, &eligible);
+        for (binding, obstacle) in eligible.refused {
+            arena.admin.remark(arena.admin.term_site(binding), obstacle);
+        }
         for (binding, procedure) in eligible.lets {
+            arena.admin.remark(arena.admin.term_site(binding), Rule::Localized);
             let Computation::LetValue(Let { bindee, tail, .. }) = arena.inner.compus[&binding]
             else {
                 unreachable!("an eligible binding is a value let")
@@ -72,6 +79,7 @@ impl CompilerPass<FragmentProgram> for Localizer {
                 unreachable!("an eligible fix is an SFix")
             };
             let site = arena.admin.term_site(fix_id);
+            arena.admin.remark(site, Rule::Localized);
             let tail = CallProc { procedure, stack }.build(&mut arena, site);
             arena.inner.compus.replace_existing(
                 fix_id,
@@ -96,6 +104,7 @@ pub(crate) const MAX_CROSS_CLOSURE_CAPTURES: usize = 2;
 struct Eligible {
     lets: Vec<(CompuId, DefId)>,
     fixes: Vec<(CompuId, DefId, bool)>,
+    refused: Vec<(CompuId, Obstacle)>,
 }
 
 #[derive(Clone, Copy)]
@@ -170,6 +179,8 @@ struct Candidate {
     proc_deps: Vec<ProcRef>,
     /// Whether `def` never escapes as a first-class value (and for `Let`, is called in its tail).
     initially_eligible: bool,
+    /// Whether `def` escapes as a first-class value.
+    escapes: bool,
     /// Whether any call to `def` lies inside a closure that is not itself a localization candidate.
     under_permanent_barrier: bool,
     /// Candidate indices whose closure or fixed-point body encloses some call to `def`.
@@ -338,8 +349,14 @@ impl<'a> Escapes<'a> {
 
         let mut lets = Vec::new();
         let mut fixes = Vec::new();
+        let mut refused = Vec::new();
         for (candidate, eligible) in self.candidates.into_iter().zip(localized) {
             if !eligible {
+                if candidate.escapes {
+                    refused.push((candidate.compu, Obstacle::UsedAsValue));
+                } else if candidate.initially_eligible {
+                    refused.push((candidate.compu, Obstacle::TooManyCaptures));
+                }
                 continue;
             }
             match candidate.kind {
@@ -349,7 +366,7 @@ impl<'a> Escapes<'a> {
                 }
             }
         }
-        Eligible { lets, fixes }
+        Eligible { lets, fixes, refused }
     }
 
     fn resolve_body_deps(
@@ -405,6 +422,7 @@ impl<'a> Escapes<'a> {
             direct_captures: Vec::new(),
             proc_deps: Vec::new(),
             initially_eligible: false,
+            escapes: false,
             under_permanent_barrier: false,
             call_barriers: Vec::new(),
         });
@@ -471,8 +489,8 @@ impl<'a> Escapes<'a> {
                 candidate.kind = CandidateKind::Fix { recursive };
                 candidate.direct_captures = direct_captures;
                 candidate.proc_deps = proc_deps;
-                candidate.initially_eligible =
-                    !body_escapes.iter().any(|escaping| escaping == param);
+                candidate.escapes = body_escapes.iter().any(|escaping| escaping == param);
+                candidate.initially_eligible = !candidate.escapes;
                 stack_escapes + (body_escapes - param)
             }
             | Computation::ProductMatch(SProductMatch { scrut, binder, body }) => {
@@ -506,6 +524,7 @@ impl<'a> Escapes<'a> {
                     let candidate = &mut self.candidates[idx];
                     candidate.direct_captures = direct_captures;
                     candidate.proc_deps = proc_deps;
+                    candidate.escapes = escapes;
                     candidate.initially_eligible = called && !escapes;
                 }
                 bindee_escapes + (tail_escapes - self.bound(*binder))

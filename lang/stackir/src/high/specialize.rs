@@ -8,7 +8,7 @@
 //! self-pull, fusing multi-stage pull-`codata` pipelines into a single local register loop.
 
 use super::{check::FragmentProgram, syntax::*, traverse::EntityId};
-use crate::SpsFragment;
+use crate::{SpsFragment, remark::Rule};
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -367,6 +367,7 @@ impl StageS1Folder<'_> {
     }
 
     fn finish_compu(&mut self, id: CompuId, compu: Computation) -> CompuId {
+        let site = self.arena.admin.term_site(id);
         match compu {
             // S1a: unwrap `letproc outer • = (letproc rec inner • = B in inner ! •) in tail`
             | Computation::Ext(CompuExt::LetProc(LetProc {
@@ -390,6 +391,7 @@ impl StageS1Folder<'_> {
                     && called == inner
                     && matches!(self.arena.inner.stacks[&stack], Stack::Var(StackVar))
                 {
+                    self.arena.admin.remark(site, Rule::LoopUnwrapped);
                     let preserve_inner_name =
                         self.arena.admin.def_name(&outer).as_str().starts_with("__")
                             && !self.arena.admin.def_name(&inner).as_str().starts_with("__");
@@ -437,6 +439,7 @@ impl StageS1Folder<'_> {
                         cursor = lp.tail;
                     }
                     if !hoisted.is_empty() {
+                        self.arena.admin.remark(site, Rule::ProceduresHoisted);
                         self.arena.inner.values.replace_existing(
                             bindee,
                             Closure { stack: StackVar, body: cursor }.into(),
@@ -1124,6 +1127,7 @@ fn push_stack_bodies<F: FnMut(CompuId)>(arena: &SpsInnerArena, mut stack: StackI
 
 fn apply_specialization(arena: &mut SpsArena, root: CompuId, opp: Opportunity) -> CompuId {
     let site = arena.admin.term_site(opp.call_compu);
+    arena.admin.remark(site, Rule::LoopSpecialized);
     let consumer_site = arena.admin.term_site(opp.consumer.letproc_id);
     let consumer = opp.consumer.procedure;
     let base_name = arena.admin.def_name(&consumer);

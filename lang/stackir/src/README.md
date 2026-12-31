@@ -34,6 +34,7 @@ Both representations have one computation root rather than a top-level declarati
   and printing once over the shared forms and reach a phase's own forms through its hooks.
 - `history` replaces the source sites of a `FragmentProgram` by numbers of its nodes,
   so that the result of the next pass says which node each of its own was made for.
+- `remark` declares what a pass can say about a node: the rule it applied, or the obstacle that kept it from one.
 - `fragment` defines `SpsFragment` and the stack placement rules shared by `high::check` and `low::check`.
 - `high::syntax` and `high::arena` define lexical SPS;
   `high::lower` (`RootLowerer`) constructs a validated `FragmentProgram` directly

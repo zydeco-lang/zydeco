@@ -36,6 +36,7 @@ use super::{
 use crate::{
     SpsFragment,
     protocol::{StackProtocol, ValueProtocol},
+    remark::Rule,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
@@ -358,6 +359,8 @@ impl BranchJoinFolder<'_> {
                     .or_else(|| self.try_projection_of_join(id, kont_pat, kont_body, inner_tail))
                     .or_else(|| self.try_plain_join(id, kont_pat, kont_body, inner_tail))
                 {
+                    let site = self.arena.admin.term_site(id);
+                    self.arena.admin.remark(site, Rule::BranchesJoined);
                     return wrap_let_procs(&mut self.arena.inner, leading_tail_procs, rewritten);
                 }
             }

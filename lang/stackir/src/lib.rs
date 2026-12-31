@@ -31,6 +31,9 @@ pub mod passes;
 /// Following nodes through a pass by numbering their sites.
 pub mod history;
 
+/// What passes say about their decisions.
+pub mod remark;
+
 /// First-order stack-passing IR with blocks, jumps, and explicit packages.
 pub mod low;
 pub use low::{SpsLowConverter, SpsLowProgram, SpsLowValidationError};

@@ -1,7 +1,10 @@
 //! Shared builders and layered definition names for Stack IR.
 
 use super::syntax::*;
-use crate::ir;
+use crate::{
+    ir,
+    remark::{Decision, Remark},
+};
 
 /// Read-only definition names for an IR phase.
 pub trait DefinitionNames {
@@ -34,6 +37,8 @@ pub struct AdminArena<P: Phase> {
     pub compu_sites: SecondaryMap<P::CompuId, ir::TermId>,
     /// The definition that a step renamed to make this one.
     pub renamed: SecondaryMap<DefId, DefId>,
+    /// What passes said about their decisions, once someone supplied a list for it.
+    pub remarks: Option<Vec<Remark>>,
 }
 
 impl<P: Phase> AdminArena<P> {
@@ -45,6 +50,7 @@ impl<P: Phase> AdminArena<P> {
             stack_sites: SecondaryMap::new(),
             compu_sites: SecondaryMap::new(),
             renamed: SecondaryMap::new(),
+            remarks: None,
         }
     }
 
@@ -72,6 +78,13 @@ impl<P: Phase> AdminArena<P> {
 
     pub fn fresh_def(&mut self) -> DefId {
         self.alloc_def(VarName::new("_"))
+    }
+
+    /// Note a decision about the node at `site`, if anyone asked for remarks.
+    pub(crate) fn remark(&mut self, site: Option<ir::TermId>, decision: impl Into<Decision>) {
+        if let (Some(remarks), Some(site)) = (&mut self.remarks, site) {
+            remarks.push(Remark { site, decision: decision.into() });
+        }
     }
 
     /// The core term that originated a generated node, if any.

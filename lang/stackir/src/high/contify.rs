@@ -15,7 +15,11 @@ use super::{
     traverse::{EntityId, Traversal},
     variables::{Variables, Vars as _},
 };
-use crate::{SpsFragment, protocol::StackProtocol};
+use crate::{
+    SpsFragment,
+    protocol::StackProtocol,
+    remark::{Obstacle, Rule},
+};
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -222,7 +226,7 @@ fn count_reachable_proc_calls(arena: &SpsInnerArena, root: CompuId) -> HashMap<D
 }
 
 fn contify_recursive_procs(arena: &mut SpsArena, root: CompuId) -> CompuId {
-    let candidates = collect_tail_rec_candidates(&arena.inner, root);
+    let candidates = collect_tail_rec_candidates(arena, root);
     if candidates.is_empty() {
         return root;
     }
@@ -239,7 +243,7 @@ fn contify_recursive_procs(arena: &mut SpsArena, root: CompuId) -> CompuId {
 }
 
 fn collect_tail_rec_candidates(
-    arena: &SpsInnerArena, root: CompuId,
+    SpsArena { admin, inner: arena }: &mut SpsArena, root: CompuId,
 ) -> HashMap<DefId, TailRecProc> {
     let mut variables = Variables::default();
     Traversal { arena }.run(root.into(), &mut variables);
@@ -266,7 +270,10 @@ fn collect_tail_rec_candidates(
         if !recursive {
             continue;
         }
-        let Some(exits) = TailRecBody::analyze(arena, procedure, body) else { continue };
+        let Some(exits) = TailRecBody::analyze(arena, procedure, body) else {
+            admin.remark(admin.term_site(id), Obstacle::NotTailRecursive);
+            continue;
+        };
         let external_calls =
             total_calls.get(&procedure).copied().unwrap_or(0).saturating_sub(exits.self_calls);
         let small_closed_loop = exits.compu_count <= MAX_CLONE_COMPU_NODES
@@ -278,6 +285,8 @@ fn collect_tail_rec_candidates(
                 procedure,
                 TailRecProc { binding: id, procedure, prefix: exits.prefix, body, external_calls },
             );
+        } else if external_calls > 1 {
+            admin.remark(admin.term_site(id), Obstacle::SeveralCalls);
         }
     }
     out
@@ -510,6 +519,7 @@ impl RecContifyFolder<'_> {
         let Stack::Ext(StackExt::Kont(Kont { binder: kont_pat, body: kont_body })) =
             self.arena.inner.stacks[&cur]
         else {
+            self.arena.admin.remark(site, Obstacle::NoContinuation);
             return None;
         };
         if cand.external_calls > 1 && self.clones_remaining == 0 {
@@ -527,6 +537,7 @@ impl RecContifyFolder<'_> {
         let cloned_body =
             self.arena.freshen_compu(cand.body, &HashMap::from([(cand.procedure, p_local)]));
         let exits = TailRecBody::analyze(&self.arena.inner, p_local, cloned_body)?;
+        self.arena.admin.remark(site, Rule::ContinuationMoved);
         if cand.external_calls > 1 {
             self.clones_remaining -= 1;
         }
@@ -1032,8 +1043,8 @@ mod tests {
         }
         .build(&mut arena, None);
         // The second binding matters only when it is reachable.
-        assert!(collect_tail_rec_candidates(&arena.inner, when_true).contains_key(&procedure));
-        assert!(!collect_tail_rec_candidates(&arena.inner, root).contains_key(&procedure));
+        assert!(collect_tail_rec_candidates(&mut arena, when_true).contains_key(&procedure));
+        assert!(!collect_tail_rec_candidates(&mut arena, root).contains_key(&procedure));
     }
 
     #[test]

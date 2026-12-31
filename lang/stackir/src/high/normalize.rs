@@ -13,7 +13,7 @@ use super::{
     traverse::{Node, Traversal, Visitor},
     variables::Vars as _,
 };
-use crate::SpsFragment;
+use crate::{SpsFragment, remark::Obstacle};
 use derive_more::{AsMut, AsRef};
 use std::{collections::HashMap, convert::Infallible, rc::Rc};
 use zydeco_foundation::{fold::Explicit, pass::CompilerPass};
@@ -544,9 +544,11 @@ impl Normalization {
     /// environment and fresh binder allocation enabled.
     fn enter_small_closure(
         &mut self, body: CompuId, closure_env: EnvId, stack: ScopedStack, caller_env: EnvId,
+        site: Option<crate::ir::TermId>,
     ) -> Option<(CompuId, EnvId, ScopedStack)> {
         let caller_depth = self.envs[caller_env.0].inline_depth;
         if caller_depth >= inline::MAX_INLINE_DEPTH {
+            self.arena.admin.remark(site, Obstacle::InlineDepth);
             return None;
         }
         let (target, entry_stack) = match &self.source.inner.compus[&body] {
@@ -563,7 +565,10 @@ impl Normalization {
             | _ => (body, stack),
         };
         let limit = inline::inline_cost_limit(&self.source.inner, target);
-        let summary = inline::analyze_small_body(&self.source.inner, target, limit)?;
+        let Some(summary) = inline::analyze_small_body(&self.source.inner, target, limit) else {
+            self.arena.admin.remark(site, Obstacle::TooLarge);
+            return None;
+        };
         if summary.cost > self.inlined_nodes_remaining
             || !self.can_enter_with_stack(target, entry_stack.clone())
         {
@@ -573,7 +578,10 @@ impl Normalization {
         for def in summary.free {
             let (known, output) = self.lookup_binding(closure_env, def);
             let (sanitized, output) = match known.as_ref() {
-                | KnownValue::External(_) | KnownValue::Literal(Literal::String(_)) => return None,
+                | KnownValue::External(_) | KnownValue::Literal(Literal::String(_)) => {
+                    self.arena.admin.remark(site, Obstacle::CapturesHostOrString);
+                    return None;
+                }
                 | KnownValue::Alias(alias) => (Rc::new(KnownValue::Alias(*alias)), *alias),
                 | KnownValue::Triv => (Rc::new(KnownValue::Triv), output),
                 | KnownValue::BuiltinBody(builtin) => {

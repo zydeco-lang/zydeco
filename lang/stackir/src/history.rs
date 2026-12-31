@@ -34,7 +34,7 @@ impl FragmentProgram {
         Traversal { arena: &arena.inner }.run(root.into(), &mut numbering);
         let Numbering { nodes, sites } = numbering;
         let AdminArena { defs, renamed, .. } = arena.admin;
-        arena.admin = AdminArena { defs, renamed, ..sites };
+        arena.admin = AdminArena { defs, renamed, remarks: Some(Vec::new()), ..sites };
         let program = FragmentProgram::from_pass(SpsProgram::new(arena, root), fragment);
         Numbered { program, nodes }
     }

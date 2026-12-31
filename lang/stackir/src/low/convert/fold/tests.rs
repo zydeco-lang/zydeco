@@ -13,6 +13,7 @@ impl Fixture {
                 stack_sites: source.admin.stack_sites.clone(),
                 compu_sites: source.admin.compu_sites.clone(),
                 renamed: source.admin.renamed.clone(),
+                remarks: None,
             },
             inner: high::SpsInnerArena {
                 builtin_functions: source.inner.builtin_functions.clone(),

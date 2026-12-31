@@ -17,6 +17,7 @@ use super::{
 use crate::{
     SpsFragment,
     protocol::{StackProtocol, ValueProtocol},
+    remark::Rule,
 };
 use zydeco_foundation::fold::{Explicit, Folder, Step};
 
@@ -123,6 +124,7 @@ impl UncurryFolder<'_> {
         let k = shape.outer_args.len();
         let m = shape.inner_args.len();
         let site = self.arena.admin.term_site(let_id);
+        self.arena.admin.remark(site, Rule::Uncurried);
         let f_name = self.arena.admin.def_name(&f_def);
         let worker_def = self
             .arena
@@ -202,6 +204,7 @@ impl UncurryFolder<'_> {
             find_saturated_calls(&self.arena.inner, shape.inner_body, fix.param, k, m, true)?;
 
         let site = self.arena.admin.term_site(fix_id);
+        self.arena.admin.remark(site, Rule::Uncurried);
         let f_name = self.arena.admin.def_name(&fix.param);
         let worker_def = self
             .arena
