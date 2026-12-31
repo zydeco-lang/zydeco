@@ -741,27 +741,31 @@ fn passes_say_what_they_did_to_which_node() {
 fn code_of_other_files_is_left_out() {
     let helper = r#"let (/numeric) = @(import("lib/std/primitive/package.zy")) in
 let int = numeric/int in
-{ fn (a : Int) (b : Int) => do c <- ! int/add a b; do d <- ! int/mul c b; ! int/gt (Ret Int) d a { ret c } { ret d } }"#;
+let mix =
+  { fn (a : Int) (b : Int) => do c <- ! int/add a b; do d <- ! int/mul c b; ! int/gt (Ret Int) d a { ret c } { ret d } }
+in mix"#;
     let main = r#"param (/process) : @(import("lib/std/builtin.zy")) in
 let combine = @(import("helper.zy")) in
 let fix loop (i : Int) : OS = do next <- ! combine i 4; ! loop next in
 ! loop 3"#;
     let trace = Trace::complete(main, &[("helper.zy", helper)]);
     let core = trace.programs[1]["text"].as_str().unwrap();
-    assert!(core.contains("= ‹helper.zy:3› in"), "{core}");
+    assert!(core.contains("= ‹helper.zy:4› in"), "{core}");
     assert!(!core.contains("intrinsic"), "{core}");
     // The parts of the standard library are bound around everything, but nothing here uses one.
     assert!(!core.contains("let ("), "{core}");
-    // The value is from there, but it gets its name here.
     let nodes = trace.programs[1]["nodes"].as_array().unwrap().len();
+    assert!(trace.programs[1]["size"].as_u64().unwrap() as usize > nodes);
+    assert!(trace.programs[1]["nodes"][trace.find(1, "loop")].get("place").is_none());
+    // The value is from there and has a name there, but the author gives it another one.
     let shared =
-        |node: &usize| trace.node(1, *node).starts_with("let __static_value__ = ‹helper.zy:3› in");
+        |node: &usize| trace.node(1, *node).starts_with("let __static_value__ = ‹helper.zy:4› in");
     assert_eq!(trace.history(1, (0..nodes).find(shared).unwrap())[1], "combine");
     // What a pass brings in from there stays complete and says where it is from.
     let last = trace.programs.len() - 1;
     for variable in ["c", "d"] {
         let binder = trace.find(last, variable);
-        assert_eq!(trace.programs[last]["nodes"][binder]["place"], "helper.zy:3");
+        assert_eq!(trace.programs[last]["nodes"][binder]["place"], "helper.zy:4");
     }
     // Nobody wrote what a comparison unfolds to, but it is about a variable of the file.
     let closed = trace.programs[last]["text"].as_str().unwrap();

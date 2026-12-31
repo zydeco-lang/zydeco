@@ -188,36 +188,89 @@ end
     SourceCase::assert_accepted(SourceCase::lower(source));
 }
 
+/// Reads the types of residual nodes.
+struct ResidualTypes<'a>(&'a zydeco_statics::arena::StaticsArena);
+
+impl ResidualTypes<'_> {
+    fn primitive(&self, ty: TypeId) -> PrimitiveType {
+        match &self.0.types_pre[&ty] {
+            | Fillable::Done(Type::Primitive(PrimitiveTy(primitive))) => *primitive,
+            | other => panic!("expected a primitive type, found {other:?}"),
+        }
+    }
+
+    /// The `A` of a type `Ret A`.
+    fn returned(&self, ty: TypeId) -> PrimitiveType {
+        match &self.0.types_pre[&ty] {
+            | Fillable::Done(Type::App(App(_, result))) => self.primitive(*result),
+            | other => panic!("expected a type of the form `Ret A`, found {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn residual_nodes_have_the_types_of_their_own_copy() {
     let source = r#"
 let val later (A : VType) (value : A) : Thk (Ret A) = { ret value } in
+let tools : (#later :: val pi (B : VType) (value : B) . Thk (Ret B)) = (= later) in
 do number <- ! (later Int 1);
 do letter <- ! (later Char 'a');
+do another <- ! (tools/later Int 2);
 ! exit 0
 "#;
     let (statics, _) = SourceCase::checked_arena(source).unwrap();
     let core = statics.core.as_ref().expect("checked sources are elaborated");
-    let types = &statics.core_facts;
-    // Both computations are copies of the same `ret value`.
+    let (facts, types) = (&statics.core_facts, ResidualTypes(&statics));
+    // All of these are copies of the same `ret value`.
     let returned = core.compus.iter().filter_map(|(compu, node)| {
         let ir::Computation::Ret(Return(value)) = node else { return None };
         let ir::Value::Lit(literal) = &core.values[*value] else { return None };
-        let Fillable::Done(Type::App(App(_, result))) = &statics.types_pre[&types.compus[compu]]
-        else {
-            panic!("`ret` has a type of the form `Ret A`")
-        };
-        let primitive = |ty| match &statics.types_pre[ty] {
-            | Fillable::Done(Type::Primitive(PrimitiveTy(primitive))) => *primitive,
-            | other => panic!("expected a primitive type, found {other:?}"),
-        };
-        Some((literal.clone(), primitive(result), primitive(&types.values[*value])))
+        let found = [types.returned(facts.compus[compu]), types.primitive(facts.values[*value])];
+        Some((literal.clone(), found))
     });
-    let (int, char) = (PrimitiveType::Integer(IntegerType::Int), PrimitiveType::Char);
+    let int = |number| Literal::Integer(IntegerLiteral::Int(number));
     assert_eq!(
         returned.collect::<Vec<_>>(),
-        [(Literal::Integer(IntegerLiteral::Int(1)), int, int), (Literal::Char('a'), char, char),]
+        [
+            (int(1), [PrimitiveType::Integer(IntegerType::Int); 2]),
+            (Literal::Char('a'), [PrimitiveType::Char; 2]),
+            (int(2), [PrimitiveType::Integer(IntegerType::Int); 2]),
+        ]
     );
+}
+
+#[test]
+fn the_parts_of_a_residual_match_have_the_types_of_their_own_copy() {
+    let source = r#"
+let Maybe (T : VType) = data | +None : Unit | +Some : T end in
+let val both (A : VType) (first : Maybe A) (second : Maybe A) : Thk (Ret Int) =
+  { match (first, second) | (+None(), _) => ret 1 | _ => ret 2 end }
+in
+let fix count (value : Maybe Char) : Ret Int = ! (both Char value value) in
+let letter : Thk (Int -> Ret Char) = { @[partial] fn 5 => ret 'a' } in
+do number <- ! count +None();
+do _ <- ! letter number;
+! exit number
+"#;
+    let (statics, _) = SourceCase::checked_arena(source).unwrap();
+    let core = statics.core.as_ref().expect("checked sources are elaborated");
+    let (facts, types) = (&statics.core_facts, ResidualTypes(&statics));
+    // Nobody names what a value of the other constructor holds.
+    let ignored = core.vpats.iter().filter_map(|(_, node)| match node {
+        | ir::ValuePattern::Ctor { tag, payload, .. } if tag.name.plain() == "Some" => {
+            Some(types.primitive(facts.vpats[*payload]))
+        }
+        | _ => None,
+    });
+    assert_eq!(ignored.collect::<Vec<_>>(), [PrimitiveType::Char]);
+    // Without another arm, a match that fails is in the place of a result, not of the function.
+    let failed = core.compus.iter().filter_map(|(compu, node)| match node {
+        | ir::Computation::Match(Match { arms, .. }) if arms.is_empty() => {
+            Some(types.returned(facts.compus[compu]))
+        }
+        | _ => None,
+    });
+    assert_eq!(failed.collect::<Vec<_>>(), [PrimitiveType::Char]);
 }
 
 #[test]

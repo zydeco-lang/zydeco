@@ -61,7 +61,7 @@ impl StaticElaborator<'_, '_> {
                     source,
                     ty,
                     max_scope,
-                    ValueForm::Function { binder, body, env: env.clone() },
+                    ValueForm::Function { own_ty: ty, binder, body, env: env.clone() },
                 ))
             }
             | Value::ValApp(App(function, argument)) => {
@@ -247,29 +247,27 @@ impl StaticElaborator<'_, '_> {
         caller: &Environment,
     ) -> Result<StaticValue> {
         let function = function.unnamed();
-        let ValueForm::Function { binder, body, env } = &function.0.form else {
+        let ValueForm::Function { own_ty, binder, body, env } = &function.0.form else {
             return self.fail(StaticEliminationError::UnresolvedApplication {
                 function: function.0.source,
             });
         };
-        let binder = binder.clone();
-        let body = *body;
+        let (own_ty, binder, body) = (*own_ty, binder.clone(), *body);
         let mut local = env.clone();
         // Evaluate value arguments in caller depth before entering the callee body so
         // top-level arguments retain their eager validation semantics.
         match (&binder, argument) {
             | (ValBinder::Type(pattern), ValArgument::Type(argument)) => {
                 let argument = self.ty(argument, caller)?;
-                let classifier = function.0.ty.unroll(self.tycker)?;
-                let Some(Type::ValPi(pi)) = self.tycker.statics.normalized_at(classifier) else {
-                    unreachable!()
-                };
-                let ValPiBinder::Type(pi_binder) = &pi.binder else { unreachable!() };
-                let pi_binder = pi_binder.clone();
-                let payload = pi_binder.pattern.bind_argument(self.tycker, argument)?;
+                let mut assignments = vec![self.type_parameter(function.0.ty, argument)?];
+                // A signature has a parameter of its own, while the types in the body name the one
+                // that they were checked with.
+                if own_ty != function.0.ty {
+                    assignments.push(self.type_parameter(own_ty, argument)?);
+                }
                 let body_payload = pattern.bind_argument(self.tycker, argument)?;
-                let assignments = std::iter::once((pi_binder.witness, payload))
-                    .chain(self.pattern_witness(*pattern).map(|witness| (witness, body_payload)));
+                assignments
+                    .extend(self.pattern_witness(*pattern).map(|witness| (witness, body_payload)));
                 local = local.with_types(assignments);
             }
             | (ValBinder::Value(pattern), ValArgument::Value(argument)) => {
@@ -286,6 +284,18 @@ impl StaticElaborator<'_, '_> {
         self.application_site = previous;
         self.reduction_depth -= 1;
         result
+    }
+
+    /// What the type parameter of a function with this classifier stands for when it is applied.
+    fn type_parameter(&mut self, classifier: TypeId, argument: TypeId) -> Result<(AbstId, TypeId)> {
+        let classifier = classifier.unroll(self.tycker)?;
+        let Some(Type::ValPi(pi)) = self.tycker.statics.normalized_at(classifier) else {
+            unreachable!()
+        };
+        let ValPiBinder::Type(pi_binder) = &pi.binder else { unreachable!() };
+        let pi_binder = pi_binder.clone();
+        let payload = pi_binder.pattern.bind_argument(self.tycker, argument)?;
+        Ok((pi_binder.witness, payload))
     }
 
     fn inspect_alias(

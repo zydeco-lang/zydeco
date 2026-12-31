@@ -147,7 +147,7 @@ zydeco_foundation::define_idx! {
 struct ShareSlot {
     owner_scope: usize,
     span: Span,
-    /// Where the source first names the value.
+    /// Where the source names the value.
     name: Option<Span>,
     value: StaticValue,
     materialized: Option<ir::VarId>,
@@ -194,7 +194,7 @@ enum ValueForm {
     RuntimeVar(ir::VarId),
     RuntimeTerm(Rc<Cell<Option<ir::ValueId>>>),
     Thunk { body: CompuId, env: Environment },
-    Function { binder: ValBinder, body: ValueId, env: Environment },
+    Function { own_ty: TypeId, binder: ValBinder, body: ValueId, env: Environment },
     Product(Vec<StaticValue>),
     Constructor { data: Option<DataId>, name: CtorName, payload: StaticValue },
     Package(ConsN<StaticTermId, StaticValue>),
@@ -260,6 +260,8 @@ struct MatchFailure<'a> {
     arms: &'a [Matcher<VPatId, CompuId>],
     env: Environment,
     source: CompuId,
+    /// The type of each arm.
+    ty: TypeId,
 }
 
 /// Demand-driven static evaluator emitting self-contained [`CoreProgram`] nodes.
@@ -276,7 +278,9 @@ pub(crate) struct StaticElaborator<'a, 'db> {
     thunk_free_defs: FxHashMap<CompuId, Arc<[DefId]>>,
     value_free_defs: FxHashMap<ValueId, Arc<[DefId]>>,
     memoized_thunks: FxHashMap<(CompuId, Arc<EnvKey>), ir::VarId>,
-    /// Where the source first names a thunk, by the identity of the value.
+    /// The place of the program itself. What it imports is elsewhere.
+    root: Span,
+    /// Where the source names a thunk, by the identity of the value.
     thunk_names: FxHashMap<u64, Span>,
     shares: DenseArena<ShareId, ShareSlot>,
     scopes: Vec<ScopeFrame>,
@@ -312,6 +316,7 @@ impl<'a, 'db> StaticElaborator<'a, 'db> {
             thunk_free_defs: FxHashMap::default(),
             value_free_defs: FxHashMap::default(),
             memoized_thunks: FxHashMap::default(),
+            root: Span::dummy(),
             thunk_names: FxHashMap::default(),
             shares: DenseArena::default(),
             scopes: Vec::new(),
@@ -355,12 +360,14 @@ impl<'a, 'db> StaticElaborator<'a, 'db> {
         let env = Environment::default();
         let root = match root {
             | TermAnnId::Compu(root, _) => {
+                evaluator.root = evaluator.term_span(root);
                 let compu = evaluator.computation(root, &env)?;
                 CoreRoot::Compu(compu)
             }
             | TermAnnId::Value(root, _) => {
                 let root_scope = evaluator.enter_scope();
                 debug_assert_eq!(root_scope, 0);
+                evaluator.root = evaluator.term_span(root);
                 let value = evaluator.value(root, &env)?;
                 if value.is_runtime() && evaluator.runtime_type(value.0.ty) {
                     let residual = evaluator.reify(&value)?;

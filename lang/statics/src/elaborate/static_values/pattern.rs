@@ -82,9 +82,16 @@ impl StaticElaborator<'_, '_> {
     }
 
     /// Remember where the source names a value, for the residual variable that may come to hold it.
+    /// The first name counts, but one of the program itself comes before those in its imports.
     fn name_value(&mut self, value: &StaticValue, name: Span) {
+        let root = self.root;
+        let own = |name: Span| root.lo() <= name.lo() && name.hi() <= root.hi();
+        let stays = |known: Span| own(known) || !own(name);
         if let Some(share) = value.0.shared {
-            self.shares[share].name.get_or_insert(name);
+            let known = &mut self.shares[share].name;
+            if !known.is_some_and(stays) {
+                *known = Some(name);
+            }
             return;
         }
         match value.0.form {
@@ -92,7 +99,10 @@ impl StaticElaborator<'_, '_> {
                 self.facts.vars.insert_or_get(var, name);
             }
             | ValueForm::Thunk { .. } => {
-                self.thunk_names.entry(value.0.uid).or_insert(name);
+                let known = self.thunk_names.entry(value.0.uid).or_insert(name);
+                if !stays(*known) {
+                    *known = name;
+                }
             }
             | _ => {}
         }
@@ -175,7 +185,7 @@ impl StaticElaborator<'_, '_> {
         &mut self, source: ValueId, value: StaticValue, env: &Environment,
     ) -> Result<StaticValue> {
         let function = self.value(source, env)?.unnamed();
-        let ValueForm::Function { binder: ValBinder::Value(parameter), body, env: closure } =
+        let ValueForm::Function { binder: ValBinder::Value(parameter), body, env: closure, .. } =
             &function.0.form
         else {
             return self.fail(StaticEliminationError::UnresolvedApplication { function: source });
@@ -372,12 +382,12 @@ impl StaticElaborator<'_, '_> {
         Ok(self.alloc_core_vpat(self.pat_span(pattern), node, ty))
     }
 
+    /// Every arm has the type `ty`, and so has the match, even without arms.
     pub(super) fn match_arms(
         &mut self, value: StaticValue, arms: &[Matcher<VPatId, CompuId>], env: &Environment,
-        source: CompuId,
+        source: CompuId, ty: TypeId,
     ) -> Result<ir::CompuId> {
         let Some((first, rest)) = arms.split_first() else {
-            let ty = self.ty(self.tycker.statics.annotations_compu[&source], env)?;
             let scrut = self.reify(&value)?;
             return Ok(self.alloc_core_compu(
                 source,
@@ -390,7 +400,7 @@ impl StaticElaborator<'_, '_> {
             vec![(first.binder, value.clone())],
             first.tail,
             env.clone(),
-            &MatchFailure { scrutinee: value, arms: rest, env: env.clone(), source },
+            &MatchFailure { scrutinee: value, arms: rest, env: env.clone(), source, ty },
         )
     }
 
@@ -449,6 +459,7 @@ impl StaticElaborator<'_, '_> {
                                 failure.arms,
                                 &failure.env,
                                 failure.source,
+                                failure.ty,
                             );
                         }
                         pending.push((payload, inner.clone()));
@@ -456,6 +467,12 @@ impl StaticElaborator<'_, '_> {
                         let _ = step_scope;
                         let payload_ty =
                             self.ty(self.tycker.statics.annotations_vpat[&payload], &env)?;
+                        let data = self.tycker.statics.data_pat_hints[&pattern];
+                        let constructors = self.tycker.statics.datas[&data].clone();
+                        let payload_tys = constructors
+                            .iter()
+                            .map(|(_, ty)| self.ty(*ty, &env))
+                            .collect::<Result<Vec<_>>>()?;
                         let success_scope = self.enter_scope();
                         let (payload_pattern, inner) =
                             self.variable(None, payload_ty, success_scope);
@@ -464,18 +481,16 @@ impl StaticElaborator<'_, '_> {
                         let success_frame = self.exit_scope();
                         let success = self.wrap_compu_bindings(success_frame.bindings, success?);
 
-                        let data = self.tycker.statics.data_pat_hints[&pattern];
                         let ir_data = self.intern_data(data);
-                        let constructors = self.tycker.statics.datas[&data].clone();
                         let ctor_count = constructors.iter().count();
-                        let ty =
-                            self.ty(self.tycker.statics.annotations_compu[&tail], &failure.env)?;
+                        let ty = failure.ty;
                         let mut single_fallback = if ctor_count == 2 {
                             Some(self.match_arms(
                                 failure.scrutinee.clone(),
                                 failure.arms,
                                 &failure.env,
                                 failure.source,
+                                failure.ty,
                             )?)
                         } else {
                             None
@@ -489,6 +504,7 @@ impl StaticElaborator<'_, '_> {
                                 failure.arms,
                                 &failure.env,
                                 failure.source,
+                                failure.ty,
                             )?;
                             let thunk_ty = self.tycker.thk_arg(&TyEnv::default(), ty);
                             let thunk_span = self.term_span(failure.source);
@@ -518,7 +534,7 @@ impl StaticElaborator<'_, '_> {
                         let arms = constructors
                             .iter()
                             .enumerate()
-                            .map(|(idx, (candidate, payload_ty))| {
+                            .map(|(idx, (candidate, _))| {
                                 let tag = ir::CtorIdx { idx, name: *candidate };
                                 let (arm_payload, arm_tail) = if candidate == &name {
                                     (
@@ -531,7 +547,7 @@ impl StaticElaborator<'_, '_> {
                                     let hole = self.alloc_core_vpat(
                                         Span::dummy(),
                                         ir::ValuePattern::Hole(Hole),
-                                        *payload_ty,
+                                        payload_tys[idx],
                                     );
                                     let arm_tail = match shared_fallback {
                                         | Some((fallback_var, thunk_ty)) => {
@@ -581,6 +597,7 @@ impl StaticElaborator<'_, '_> {
                         failure.arms,
                         &failure.env,
                         failure.source,
+                        failure.ty,
                     )?;
                     let binder = self.alloc_core_vpat(
                         self.pat_span(pattern),
@@ -592,7 +609,6 @@ impl StaticElaborator<'_, '_> {
                         ir::ValuePattern::Hole(Hole),
                         value.0.ty,
                     );
-                    let ty = self.ty(self.tycker.statics.annotations_compu[&tail], &failure.env)?;
                     return Ok(self.alloc_core_compu(
                         failure.source,
                         ir::Computation::Match(Match {
@@ -602,7 +618,7 @@ impl StaticElaborator<'_, '_> {
                                 Matcher { binder: hole, tail: fallback },
                             ],
                         }),
-                        ty,
+                        failure.ty,
                         None,
                     ));
                 }

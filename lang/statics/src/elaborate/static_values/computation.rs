@@ -31,7 +31,7 @@ impl StaticElaborator<'_, '_> {
             | Computation::Let(Let { binder, bindee, tail }) => {
                 let value = self.value(bindee, env)?;
                 let value = self.share(value)?;
-                self.match_arms(value, &[Matcher { binder, tail }], env, source)?
+                self.match_arms(value, &[Matcher { binder, tail }], env, source, ty)?
             }
             | Computation::VAbs(Abs(pattern, body)) => {
                 let domain = self.ty(self.tycker.statics.annotations_vpat[&pattern], env)?;
@@ -44,8 +44,9 @@ impl StaticElaborator<'_, '_> {
                 let body_scope = self.enter_scope();
                 let name = self.pattern_var_hint(pattern);
                 let (binder, value) = self.named_variable(name, Some(pattern), domain, body_scope);
-                let body_ir =
-                    self.match_arms(value, &[Matcher { binder: pattern, tail: body }], env, source);
+                let body_ty = self.ty(self.tycker.statics.annotations_compu[&body], env)?;
+                let arms = [Matcher { binder: pattern, tail: body }];
+                let body_ir = self.match_arms(value, &arms, env, source, body_ty);
                 let frame = self.exit_scope();
                 let body_ir = self.wrap_compu_bindings(frame.bindings, body_ir?);
                 self.alloc_core_compu(source, ir::Computation::VAbs(Abs(binder, body_ir)), ty, None)
@@ -81,7 +82,7 @@ impl StaticElaborator<'_, '_> {
                 let name = self.pattern_var_hint(pattern);
                 let (binder, value) = self.named_variable(name, Some(pattern), domain, tail_scope);
                 let tail_ir =
-                    self.match_arms(value, &[Matcher { binder: pattern, tail }], env, source);
+                    self.match_arms(value, &[Matcher { binder: pattern, tail }], env, source, ty);
                 let frame = self.exit_scope();
                 let tail_ir = self.wrap_compu_bindings(frame.bindings, tail_ir?);
                 self.alloc_core_compu(
@@ -189,7 +190,7 @@ impl StaticElaborator<'_, '_> {
                 None,
             ))
         } else {
-            self.match_arms(value, &arms, env, source)
+            self.match_arms(value, &arms, env, source, ty)
         }
     }
 }
