@@ -43,6 +43,9 @@ _zydeco() {
             zydeco,test)
                 cmd="zydeco__subcmd__test"
                 ;;
+            zydeco,trace)
+                cmd="zydeco__subcmd__trace"
+                ;;
             zydeco__subcmd__help,build)
                 cmd="zydeco__subcmd__help__subcmd__build"
                 ;;
@@ -70,6 +73,9 @@ _zydeco() {
             zydeco__subcmd__help,test)
                 cmd="zydeco__subcmd__help__subcmd__test"
                 ;;
+            zydeco__subcmd__help,trace)
+                cmd="zydeco__subcmd__help__subcmd__trace"
+                ;;
             *)
                 ;;
         esac
@@ -77,7 +83,7 @@ _zydeco() {
 
     case "${cmd}" in
         zydeco)
-            opts="-h -V --help --version show passes fmt run check test repl build help"
+            opts="-h -V --help --version show passes fmt run check test repl trace build help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -205,7 +211,7 @@ _zydeco() {
             return 0
             ;;
         zydeco__subcmd__help)
-            opts="show passes fmt run check test repl build help"
+            opts="show passes fmt run check test repl trace build help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -331,6 +337,20 @@ _zydeco() {
             return 0
             ;;
         zydeco__subcmd__help__subcmd__test)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        zydeco__subcmd__help__subcmd__trace)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -489,6 +509,28 @@ _zydeco() {
                     ;;
                 --link-library)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        zydeco__subcmd__trace)
+            opts="-h --stdin --run --sps-passes --sps-fragment --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --sps-passes)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --sps-fragment)
+                    COMPREPLY=($(compgen -W "full br dup" -- "${cur}"))
                     return 0
                     ;;
                 *)

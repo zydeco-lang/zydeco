@@ -31,7 +31,7 @@ The main boundaries are concrete program types:
 | `SourceTemplate`, `ResolvedUnitMemo`, `AssembledProgram` | [Per-unit compilation and assembly](../../../../lang/session/src/source/unit.rs) | The next frontend or statics phase |
 | `ProgramAnalysis` | `CompilerSession::analyze` | Diagnostics and tooling facts |
 | `CheckedProgram` | `CompilerSession::checked_program` | Full typed-tree inspection |
-| `CoreProgram` | [Static elaborator](../../../../lang/statics/src/elaborate/static_values/mod.rs) via `StaticsArena::core` | Readiness validation, Builtin planning, interpretation, and SPS lowering |
+| `CoreProgram` | [Static elaborator](../../../../lang/statics/src/elaborate/static_values/mod.rs) via `StaticsArena::core` | Readiness validation, Builtin planning, interpretation, SPS lowering, and [traces](tooling/compilation-traces.md) |
 | `ExecutableProgram` | `CompilerSession::executable_program` | Reference interpreter (`Runtime::new`) or `RootLowerer` |
 | `FragmentProgram` | [`RootLowerer`](../../../../lang/stackir/src/high/lower.rs) | Selected SPS transformations, then closure conversion |
 | `SpsLowProgram` | [`SpsLowPipeline`](../../../../lang/stackir/src/pipeline.rs) | Shared call layouts and scalar plans for both targets |
@@ -192,7 +192,7 @@ zydeco passes --sps-passes localize,normalize
 zydeco passes --sps-fragment dup
 ```
 
-Every `build` target accepts `--sps-passes` and `--sps-fragment`.
+Every `build` target accepts `--sps-passes` and `--sps-fragment`, and so does `trace`.
 The source interpreter (`run`), `check`, and the REPL do not execute this backend phase and do not accept the options.
 These examples select repeated normalization or disable optimization to expose stack placement in each fragment.
 
@@ -206,6 +206,7 @@ zydeco build lib/tests/core/dispatch.zy --target zir --sps-passes none --sps-fra
 
 Use `--trace-passes` to report occurrences and timings and `--dump-passes` to render intermediate programs.
 Both write to stderr, leaving the selected target's stdout intact.
+A [compilation trace](tooling/compilation-traces.md) relates each intermediate program to the one before it.
 `--verify-passes` checks SPS invariants before and after each selected pass and validates the final SPSLow program.
 With `none` there are no pass callbacks, so explicit verification checks only SPSLow.
 Independently, debug builds validate compiler-produced [SPS](../../../../lang/stackir/src/high/check.rs)

@@ -7,6 +7,7 @@
 use crate::syntax::*;
 use rustc_hash::FxHashMap;
 use zydeco_foundation::fold::{Explicit, Folder, Step};
+use zydeco_syntax::fmt::{Mark, MarkKind};
 
 /// A node of one phase, by sort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,6 +56,27 @@ impl<P: Phase> EntityId<P> {
             | Self::Stack(id) => Node::Stack(id, &nodes.stacks()[&id]),
             | Self::Computation(id) => Node::Computation(id, &nodes.compus()[&id]),
         }
+    }
+
+    /// The mark of the node in a printed program.
+    pub fn mark(self) -> Mark {
+        match self {
+            | Self::Pattern(id) => MarkKind::Pattern.at(id),
+            | Self::Value(id) => MarkKind::Value.at(id),
+            | Self::Stack(id) => MarkKind::Stack.at(id),
+            | Self::Computation(id) => MarkKind::Computation.at(id),
+        }
+    }
+
+    /// The node that a mark stands for. Definitions are no nodes.
+    pub fn marked(mark: Mark) -> Option<Self> {
+        Some(match mark.kind {
+            | MarkKind::Definition => return None,
+            | MarkKind::Pattern => Self::Pattern(DenseId::from_index(mark.index)),
+            | MarkKind::Value => Self::Value(DenseId::from_index(mark.index)),
+            | MarkKind::Stack => Self::Stack(DenseId::from_index(mark.index)),
+            | MarkKind::Computation => Self::Computation(DenseId::from_index(mark.index)),
+        })
     }
 }
 

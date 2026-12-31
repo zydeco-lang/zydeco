@@ -244,6 +244,18 @@ The [native unit contract](../docs/references/language/src/foreign-interfaces.md
 defines supported types, initialization, and compatibility.
 Run focused regressions with `cargo test -p zydeco-cli --test unit --test unit_manifest`.
 
+## Compilation Traces
+
+Write every program between the source and SPSLow as one line of JSON, with the place that each part of it came from:
+
+```sh
+zydeco trace lib/tests/core/loop-direct.zy
+```
+
+`--run` evaluates each program briefly without files, raw memory, or foreign code,
+and `--stdin` reads the text of a draft from standard input.
+The [trace format](../docs/references/compiler/src/tooling/compilation-traces.md) describes the output.
+
 ## Representation Experiments
 
 Select a representation strategy per build:

@@ -161,12 +161,8 @@ pub enum Commands {
     },
     /// List optional compiler passes and SPS fragments, or explain a selected SPS plan
     Passes {
-        /// Explain `default`, `none`, or a comma-separated list such as normalize,normalize
-        #[arg(long, value_name = "PLAN")]
-        sps_passes: Option<String>,
-        /// Explain the plan for this SPS fragment
-        #[arg(long, value_enum, value_name = "FRAGMENT")]
-        sps_fragment: Option<SpsFragmentChoice>,
+        #[command(flatten)]
+        sps: SpsOptions,
     },
     /// Format Zydeco source files in place
     Fmt {
@@ -211,6 +207,21 @@ pub enum Commands {
     },
     /// Start the declaration-free terminal REPL
     Repl,
+    /// Write every program on the way through the compiler, and where its nodes came from, as
+    /// lines of JSON
+    Trace {
+        /// Path to the source file
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+        /// Read the text of FILE from standard input; the file need not exist
+        #[arg(long)]
+        stdin: bool,
+        /// Run every program as well: for a moment, and without files, raw memory, or foreign code
+        #[arg(long)]
+        run: bool,
+        #[command(flatten)]
+        sps: SpsOptions,
+    },
     /// Build a Zydeco program for the selected target
     Build {
         #[command(flatten)]
@@ -256,15 +267,22 @@ pub struct SourceSelection {
     pub packages: Vec<PackagePath>,
 }
 
-/// External text is parsed into phase-owned plan types before source loading.
+/// Select what happens to the stack program. External text is parsed into phase-owned plan types
+/// before source loading.
 #[derive(Args, Debug, Default)]
-pub struct PipelineOptions {
+pub struct SpsOptions {
     /// SPS passes: default, none, or a comma-separated list; order and duplicates are preserved
     #[arg(long, value_name = "PLAN")]
     pub sps_passes: Option<String>,
     /// Select the SPS fragment produced by lowering
     #[arg(long, value_enum, value_name = "FRAGMENT")]
     pub sps_fragment: Option<SpsFragmentChoice>,
+}
+
+#[derive(Args, Debug, Default)]
+pub struct PipelineOptions {
+    #[command(flatten)]
+    pub sps: SpsOptions,
     /// Trace each selected SPS pass and its execution time on stderr
     #[arg(long)]
     pub trace_passes: bool,

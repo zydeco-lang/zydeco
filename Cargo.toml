@@ -17,6 +17,7 @@ members = [
     "lang/cbv-anf",
     "lang/wasm-sps",
     "lang/session",
+    "lang/trace",
     "lang/tests",
     "tui",
     "cli",
@@ -58,6 +59,7 @@ zydeco-cranelift = { path = "lang/cranelift" }
 zydeco-wasm-sps = { path = "lang/wasm-sps" }
 zydeco-stackir = { path = "lang/stackir" }
 zydeco-session = { path = "lang/session" }
+zydeco-trace = { path = "lang/trace" }
 zydeco-tui = { path = "tui" }
 zydeco-cli = { path = "cli" }
 # codegen

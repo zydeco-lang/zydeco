@@ -2875,6 +2875,7 @@ dependencies = [
  "zydeco-statics",
  "zydeco-surface",
  "zydeco-syntax",
+ "zydeco-trace",
  "zydeco-tui",
  "zydeco-wasm-sps",
 ]
@@ -3095,6 +3096,26 @@ dependencies = [
  "zydeco-host",
  "zydeco-ir",
  "zydeco-machine",
+ "zydeco-session",
+ "zydeco-stackir",
+ "zydeco-statics",
+ "zydeco-surface",
+ "zydeco-syntax",
+]
+
+[[package]]
+name = "zydeco-trace"
+version = "0.3.0"
+dependencies = [
+ "pretty",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "zydeco-dynamics",
+ "zydeco-foundation",
+ "zydeco-ir",
  "zydeco-session",
  "zydeco-stackir",
  "zydeco-statics",

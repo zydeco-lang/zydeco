@@ -18,6 +18,7 @@ zydeco-host = { workspace = true, features = ["bundle"] }
 toml_edit = { workspace = true }
 clap = { workspace = true }
 zydeco-session = { workspace = true }
+zydeco-trace = { workspace = true }
 zydeco-tui = { workspace = true }
 zydeco-syntax = { workspace = true }
 zydeco-ir = { workspace = true }

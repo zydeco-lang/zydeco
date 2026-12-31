@@ -39,8 +39,8 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (passes)
 _arguments "${_arguments_options[@]}" : \
-'--sps-passes=[Explain \`default\`, \`none\`, or a comma-separated list such as normalize,normalize]:PLAN:_default' \
-'--sps-fragment=[Explain the plan for this SPS fragment]:FRAGMENT:((full\:"Name each pushed frame with a stack let"
+'--sps-passes=[SPS passes\: default, none, or a comma-separated list; order and duplicates are preserved]:PLAN:_default' \
+'--sps-fragment=[Select the SPS fragment produced by lowering]:FRAGMENT:((full\:"Name each pushed frame with a stack let"
 br\:"Branch-join shares the waiting stack across all arms of a split (default)"
 dup\:"Copy the waiting stack into each arm without stack lets"))' \
 '-h[Print help (see more with '\''--help'\'')]' \
@@ -101,6 +101,19 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-h[Print help]' \
 '--help[Print help]' \
+&& ret=0
+;;
+(trace)
+_arguments "${_arguments_options[@]}" : \
+'--sps-passes=[SPS passes\: default, none, or a comma-separated list; order and duplicates are preserved]:PLAN:_default' \
+'--sps-fragment=[Select the SPS fragment produced by lowering]:FRAGMENT:((full\:"Name each pushed frame with a stack let"
+br\:"Branch-join shares the waiting stack across all arms of a split (default)"
+dup\:"Copy the waiting stack into each arm without stack lets"))' \
+'--stdin[Read the text of FILE from standard input; the file need not exist]' \
+'--run[Run every program as well\: for a moment, and without files, raw memory, or foreign code]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':file -- Path to the source file:_files' \
 && ret=0
 ;;
 (build)
@@ -172,6 +185,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(trace)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (build)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -199,6 +216,7 @@ _zydeco_commands() {
 'check:Check a source package and its code dependencies, including its declared executable role' \
 'test:Run explicitly selected test packages with empty stdin' \
 'repl:Start the declaration-free terminal REPL' \
+'trace:Write every program on the way through the compiler, and where its nodes came from, as lines of JSON' \
 'build:Build a Zydeco program for the selected target' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -229,6 +247,7 @@ _zydeco__subcmd__help_commands() {
 'check:Check a source package and its code dependencies, including its declared executable role' \
 'test:Run explicitly selected test packages with empty stdin' \
 'repl:Start the declaration-free terminal REPL' \
+'trace:Write every program on the way through the compiler, and where its nodes came from, as lines of JSON' \
 'build:Build a Zydeco program for the selected target' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
@@ -279,6 +298,11 @@ _zydeco__subcmd__help__subcmd__test_commands() {
     local commands; commands=()
     _describe -t commands 'zydeco help test commands' commands "$@"
 }
+(( $+functions[_zydeco__subcmd__help__subcmd__trace_commands] )) ||
+_zydeco__subcmd__help__subcmd__trace_commands() {
+    local commands; commands=()
+    _describe -t commands 'zydeco help trace commands' commands "$@"
+}
 (( $+functions[_zydeco__subcmd__passes_commands] )) ||
 _zydeco__subcmd__passes_commands() {
     local commands; commands=()
@@ -303,6 +327,11 @@ _zydeco__subcmd__show_commands() {
 _zydeco__subcmd__test_commands() {
     local commands; commands=()
     _describe -t commands 'zydeco test commands' commands "$@"
+}
+(( $+functions[_zydeco__subcmd__trace_commands] )) ||
+_zydeco__subcmd__trace_commands() {
+    local commands; commands=()
+    _describe -t commands 'zydeco trace commands' commands "$@"
 }
 
 if [ "$funcstack[1]" = "_zydeco" ]; then

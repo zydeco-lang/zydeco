@@ -7,13 +7,14 @@ use zydeco_foundation::{pass::CompilerPass, pipeline};
 use zydeco_ir::{BuiltinPackagePlan, CoreProgram};
 use zydeco_session::{
     AnalysisError, AnalysisOutcome, CompilerSession, ExecutableError, ExecutableProgram,
-    ProgramAnalysis,
+    ProgramAnalysis, source::SourceLoadError,
 };
 use zydeco_stackir::{
     FragmentProgram, RootLowerer, SpsFragment, SpsLowPipeline, SpsLowProgram,
     low::LocalUnboxing,
     passes::{SpsFailure, SpsInspection, SpsObserver, SpsPlan, SpsSelection},
 };
+use zydeco_trace::{TraceError, Tracer};
 
 /// One-shot command adapter over the same revisioned session used by editor clients.
 #[derive(Clone, Default)]
@@ -47,6 +48,12 @@ impl CommandCompiler {
         self.project = Arc::new(project);
         self
     }
+    /// Take `text` for the contents of `path`. The rules of the current project stay as they were,
+    /// so half-typed rules do not break it.
+    pub fn with_overlay(mut self, path: &Path, text: String) -> Result<Self, SourceLoadError> {
+        self.session.set_overlay(path, text)?;
+        Ok(self)
+    }
     pub fn analyze_package(
         &self, id: &zydeco_session::source::PackageId,
     ) -> Result<Arc<ProgramAnalysis>, CompileError> {
@@ -62,6 +69,12 @@ impl CommandCompiler {
         self.session
             .package_in(id, self.project.clone())
             .map_err(|error| CompileError::Analysis(AnalysisError::Source { error }))
+    }
+
+    /// Select the SPS fragment and passes for subsequent compilations.
+    pub fn with_sps(mut self, selection: SpsSelection) -> Self {
+        self.sps = selection;
+        self
     }
 
     /// Select optional SPS transformations for subsequent compilations.
@@ -106,6 +119,25 @@ impl CommandCompiler {
             | AnalysisOutcome::Checked { .. } => Ok(analysis),
             | AnalysisOutcome::Rejected { .. } => Err(CompileError::Rejected(analysis)),
         }
+    }
+
+    /// Compile the source at `path` and write every step as one line of JSON. With `run`, every
+    /// program is evaluated as well.
+    pub fn trace(
+        &self, path: &Path, run: bool, mut output: impl std::io::Write,
+    ) -> Result<(), TraceError> {
+        let tracer = Tracer {
+            session: &self.session,
+            project: self.project.clone(),
+            selection: &self.sps,
+            folder: &std::env::current_dir().and_then(|folder| folder.canonicalize())?,
+            run,
+        };
+        tracer.trace(path, |event| {
+            serde_json::to_writer(&mut output, event)?;
+            output.write_all(b"\n")?;
+            output.flush()
+        })
     }
 
     pub fn checked_program(

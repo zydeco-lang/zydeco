@@ -1,0 +1,30 @@
+[package]
+name = "zydeco-trace"
+version = { workspace = true }
+rust-version = { workspace = true }
+edition = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+description = "every step of one zydeco compilation as events"
+
+[dependencies]
+pretty = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+zydeco-dynamics = { workspace = true }
+zydeco-foundation = { workspace = true }
+zydeco-ir = { workspace = true }
+zydeco-session = { workspace = true }
+zydeco-stackir = { workspace = true }
+zydeco-statics = { workspace = true }
+zydeco-surface = { workspace = true }
+zydeco-syntax = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

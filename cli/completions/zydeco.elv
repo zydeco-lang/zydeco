@@ -29,6 +29,7 @@ set edit:completion:arg-completer[zydeco] = {|@words|
             cand check 'Check a source package and its code dependencies, including its declared executable role'
             cand test 'Run explicitly selected test packages with empty stdin'
             cand repl 'Start the declaration-free terminal REPL'
+            cand trace 'Write every program on the way through the compiler, and where its nodes came from, as lines of JSON'
             cand build 'Build a Zydeco program for the selected target'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
@@ -40,8 +41,8 @@ set edit:completion:arg-completer[zydeco] = {|@words|
             cand --help 'Print help'
         }
         &'zydeco;passes'= {
-            cand --sps-passes 'Explain `default`, `none`, or a comma-separated list such as normalize,normalize'
-            cand --sps-fragment 'Explain the plan for this SPS fragment'
+            cand --sps-passes 'SPS passes: default, none, or a comma-separated list; order and duplicates are preserved'
+            cand --sps-fragment 'Select the SPS fragment produced by lowering'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
@@ -86,6 +87,14 @@ set edit:completion:arg-completer[zydeco] = {|@words|
             cand -h 'Print help'
             cand --help 'Print help'
         }
+        &'zydeco;trace'= {
+            cand --sps-passes 'SPS passes: default, none, or a comma-separated list; order and duplicates are preserved'
+            cand --sps-fragment 'Select the SPS fragment produced by lowering'
+            cand --stdin 'Read the text of FILE from standard input; the file need not exist'
+            cand --run 'Run every program as well: for a moment, and without files, raw memory, or foreign code'
+            cand -h 'Print help (see more with ''--help'')'
+            cand --help 'Print help (see more with ''--help'')'
+        }
         &'zydeco;build'= {
             cand -p 'Select declared packages by name; repeat for multiple packages'
             cand --pkg 'Select declared packages by name; repeat for multiple packages'
@@ -118,6 +127,7 @@ set edit:completion:arg-completer[zydeco] = {|@words|
             cand check 'Check a source package and its code dependencies, including its declared executable role'
             cand test 'Run explicitly selected test packages with empty stdin'
             cand repl 'Start the declaration-free terminal REPL'
+            cand trace 'Write every program on the way through the compiler, and where its nodes came from, as lines of JSON'
             cand build 'Build a Zydeco program for the selected target'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
@@ -134,6 +144,8 @@ set edit:completion:arg-completer[zydeco] = {|@words|
         &'zydeco;help;test'= {
         }
         &'zydeco;help;repl'= {
+        }
+        &'zydeco;help;trace'= {
         }
         &'zydeco;help;build'= {
         }

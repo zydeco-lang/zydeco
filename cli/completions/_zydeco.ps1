@@ -32,6 +32,7 @@ Register-ArgumentCompleter -Native -CommandName 'zydeco' -ScriptBlock {
             [CompletionResult]::new('check', 'check', [CompletionResultType]::ParameterValue, 'Check a source package and its code dependencies, including its declared executable role')
             [CompletionResult]::new('test', 'test', [CompletionResultType]::ParameterValue, 'Run explicitly selected test packages with empty stdin')
             [CompletionResult]::new('repl', 'repl', [CompletionResultType]::ParameterValue, 'Start the declaration-free terminal REPL')
+            [CompletionResult]::new('trace', 'trace', [CompletionResultType]::ParameterValue, 'Write every program on the way through the compiler, and where its nodes came from, as lines of JSON')
             [CompletionResult]::new('build', 'build', [CompletionResultType]::ParameterValue, 'Build a Zydeco program for the selected target')
             [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
             break
@@ -45,8 +46,8 @@ Register-ArgumentCompleter -Native -CommandName 'zydeco' -ScriptBlock {
             break
         }
         'zydeco;passes' {
-            [CompletionResult]::new('--sps-passes', '--sps-passes', [CompletionResultType]::ParameterName, 'Explain `default`, `none`, or a comma-separated list such as normalize,normalize')
-            [CompletionResult]::new('--sps-fragment', '--sps-fragment', [CompletionResultType]::ParameterName, 'Explain the plan for this SPS fragment')
+            [CompletionResult]::new('--sps-passes', '--sps-passes', [CompletionResultType]::ParameterName, 'SPS passes: default, none, or a comma-separated list; order and duplicates are preserved')
+            [CompletionResult]::new('--sps-fragment', '--sps-fragment', [CompletionResultType]::ParameterName, 'Select the SPS fragment produced by lowering')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             break
@@ -97,6 +98,15 @@ Register-ArgumentCompleter -Native -CommandName 'zydeco' -ScriptBlock {
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')
             break
         }
+        'zydeco;trace' {
+            [CompletionResult]::new('--sps-passes', '--sps-passes', [CompletionResultType]::ParameterName, 'SPS passes: default, none, or a comma-separated list; order and duplicates are preserved')
+            [CompletionResult]::new('--sps-fragment', '--sps-fragment', [CompletionResultType]::ParameterName, 'Select the SPS fragment produced by lowering')
+            [CompletionResult]::new('--stdin', '--stdin', [CompletionResultType]::ParameterName, 'Read the text of FILE from standard input; the file need not exist')
+            [CompletionResult]::new('--run', '--run', [CompletionResultType]::ParameterName, 'Run every program as well: for a moment, and without files, raw memory, or foreign code')
+            [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
+            [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
+            break
+        }
         'zydeco;build' {
             [CompletionResult]::new('-p', '-p', [CompletionResultType]::ParameterName, 'Select declared packages by name; repeat for multiple packages')
             [CompletionResult]::new('--pkg', '--pkg', [CompletionResultType]::ParameterName, 'Select declared packages by name; repeat for multiple packages')
@@ -130,6 +140,7 @@ Register-ArgumentCompleter -Native -CommandName 'zydeco' -ScriptBlock {
             [CompletionResult]::new('check', 'check', [CompletionResultType]::ParameterValue, 'Check a source package and its code dependencies, including its declared executable role')
             [CompletionResult]::new('test', 'test', [CompletionResultType]::ParameterValue, 'Run explicitly selected test packages with empty stdin')
             [CompletionResult]::new('repl', 'repl', [CompletionResultType]::ParameterValue, 'Start the declaration-free terminal REPL')
+            [CompletionResult]::new('trace', 'trace', [CompletionResultType]::ParameterValue, 'Write every program on the way through the compiler, and where its nodes came from, as lines of JSON')
             [CompletionResult]::new('build', 'build', [CompletionResultType]::ParameterValue, 'Build a Zydeco program for the selected target')
             [CompletionResult]::new('help', 'help', [CompletionResultType]::ParameterValue, 'Print this message or the help of the given subcommand(s)')
             break
@@ -153,6 +164,9 @@ Register-ArgumentCompleter -Native -CommandName 'zydeco' -ScriptBlock {
             break
         }
         'zydeco;help;repl' {
+            break
+        }
+        'zydeco;help;trace' {
             break
         }
         'zydeco;help;build' {

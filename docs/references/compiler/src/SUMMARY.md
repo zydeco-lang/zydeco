@@ -22,6 +22,7 @@
 - [C15. Diagnostics, Formatting, and Tooling](tooling.md)
     - [Formatting and Typed Rendering](tooling/formatting-and-rendering.md)
     - [Completion, Documentation, and Interactive Engine](tooling/interactive-and-docs.md)
+    - [Compilation Traces](tooling/compilation-traces.md)
 - [C16. Validation and Extension](validation-and-extending.md)
 
 ---

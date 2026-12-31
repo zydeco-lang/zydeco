@@ -18,7 +18,7 @@ pub use zydeco_stackir::{
 pub use crate::{
     cli::{
         BuildTarget, Cli, Commands, ExecutionOptions, ExecutionTarget, RepresentationChoice,
-        SourceSelection, SpsFragmentChoice, TargetArchitecture, TargetOs, TestTarget,
+        SourceSelection, SpsFragmentChoice, SpsOptions, TargetArchitecture, TargetOs, TestTarget,
     },
     compile::{BackendProgram, CommandCompiler, CompileError, NativeArtifact, TestInteraction},
     diagnostics::DiagnosticRenderer,
@@ -34,6 +34,18 @@ impl From<SpsFragmentChoice> for SpsFragment {
             | SpsFragmentChoice::BranchJoin => Self::BranchJoin,
             | SpsFragmentChoice::Full => Self::Full,
         }
+    }
+}
+
+impl TryFrom<SpsOptions> for SpsSelection {
+    type Error = SpsPlanError;
+
+    fn try_from(options: SpsOptions) -> Result<Self, SpsPlanError> {
+        let plan = options.sps_passes.as_deref().map(str::parse).transpose()?;
+        Ok(Self {
+            fragment: options.sps_fragment.map(Into::into).unwrap_or_default(),
+            plan: plan.unwrap_or_default(),
+        })
     }
 }
 

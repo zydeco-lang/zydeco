@@ -6,7 +6,7 @@ use zydeco_cli::{
     BuildOptions, BuildTarget, Cli, CommandCompiler, Commands, CompileError, DiagnosticRenderer,
     Executable, ExecutionError, ExecutionRunner, ExecutionTarget, NativeError,
     RepresentationStrategy, SourceFormatError, SourceFormatOutcome, SourceFormatter,
-    SourceSelection, SpsFragment, SpsInspection, SpsPass, SpsPlan, SpsPlanError, SpsSelection,
+    SourceSelection, SpsFragment, SpsInspection, SpsPass, SpsPlanError, SpsSelection,
     TargetArchitecture, TargetOs, TestTarget,
 };
 use zydeco_session::source::{
@@ -54,14 +54,9 @@ impl Application {
                 self.show_packages(packages)?;
                 Ok(0)
             }
-            | Commands::Passes { sps_passes, sps_fragment } => {
-                if sps_passes.is_some() || sps_fragment.is_some() {
-                    let plan = sps_passes.as_deref().map(str::parse).transpose()?;
-                    let selection = SpsSelection {
-                        fragment: sps_fragment.map(Into::into).unwrap_or_default(),
-                        plan: plan.unwrap_or_default(),
-                    };
-                    print!("{}", selection.explain());
+            | Commands::Passes { sps } => {
+                if sps.sps_passes.is_some() || sps.sps_fragment.is_some() {
+                    print!("{}", SpsSelection::try_from(sps)?.explain());
                 } else {
                     println!("Optional SPS passes:");
                     for pass in SpsPass::ALL {
@@ -105,6 +100,16 @@ impl Application {
                 execution.runtime_dir,
                 LinkedLibraries::load(&execution.link_libraries)?,
             ),
+            | Commands::Trace { file, stdin, run, sps } => {
+                if stdin {
+                    let text = std::io::read_to_string(std::io::stdin());
+                    let text = text.map_err(ApplicationError::StandardInput)?;
+                    self.compiler = self.compiler.with_overlay(&file, text)?;
+                }
+                let output = std::io::BufWriter::new(std::io::stdout().lock());
+                self.compiler.with_sps(sps.try_into()?).trace(&file, run, output)?;
+                Ok(0)
+            }
             | Commands::Repl => {
                 Repl::launch(self.compiler.project().clone()).map_err(ApplicationError::Repl)
             }
@@ -120,17 +125,10 @@ impl Application {
                 link_libraries,
                 execute,
             } => {
-                let plan = pipeline
-                    .sps_passes
-                    .as_deref()
-                    .map(str::parse::<SpsPlan>)
-                    .transpose()?
-                    .unwrap_or_default();
                 self.compiler = self
                     .compiler
                     .with_representation(representation.map(Into::into).unwrap_or_default())
-                    .with_sps_passes(plan)
-                    .with_sps_fragment(pipeline.sps_fragment.map(Into::into).unwrap_or_default())
+                    .with_sps(pipeline.sps.try_into()?)
                     .with_pass_inspection(SpsInspection {
                         trace: pipeline.trace_passes,
                         verify: pipeline.verify_passes,
@@ -553,6 +551,10 @@ enum ApplicationError {
     SingleExecution,
     #[error("cannot read the working directory: {0}")]
     WorkingDirectory(#[from] std::io::Error),
+    #[error("cannot read standard input: {0}")]
+    StandardInput(#[source] std::io::Error),
+    #[error(transparent)]
+    Trace(#[from] zydeco_trace::TraceError),
     #[error(transparent)]
     PackageContract(#[from] zydeco_session::source::PackageError),
     #[error(transparent)]

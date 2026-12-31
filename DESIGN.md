@@ -923,7 +923,7 @@ into a standalone `.sps.wasm` binary whose only imports belong to `wasi_snapshot
 
 | Path | Role |
 | --- | --- |
-| `lang/` | Compiler foundation (`zydeco-foundation`), frontend, formatting (`zydeco-fmt`), statics, IR, interpreter, emitters, and test harnesses under `lang/tests/cases/`. |
+| `lang/` | Compiler foundation (`zydeco-foundation`), frontend, formatting (`zydeco-fmt`), statics, IR, interpreter, compilation traces (`zydeco-trace`), emitters, and test harnesses under `lang/tests/cases/`. |
 | `lang/machine/` | `no_std` tagged words, closure/transfer records, manual memory, and frame actions shared across targets. |
 | `lang/abi/` | `no_std` canonical builtin catalog, C FFI/unit contracts, `RuntimeFailure`, and `HostIoErrorKind`. |
 | `lang/host/` | Shared growable Cheney collector, managed strings, I/O handles, OS entropy, and WASI (`wasm32-wasip1`) host exports. |

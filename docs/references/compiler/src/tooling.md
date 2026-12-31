@@ -12,6 +12,7 @@ CLI, TUI, and LSP render those reports for their surfaces.
 Retained rejected facts can support useful tooling, while later errors caused solely
 by an earlier failure should not manufacture independent evidence.
 Definition, reference, rename, hover, and semantic-token operations use current provenance and lexical identity.
+[Compilation traces](tooling/compilation-traces.md) follow a program beyond the source phases.
 UTF-16 conversion happens when reading or writing client positions.
 
 ## Cursor-Based Selection

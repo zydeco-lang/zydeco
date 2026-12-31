@@ -7,6 +7,7 @@
 
 use super::syntax::*;
 use crate::arena::StaticsArena;
+use std::cell::Cell;
 use zydeco_surface::scoped::syntax::ScopedArena;
 
 /* -------------------------------- Formatter ------------------------------- */
@@ -17,10 +18,19 @@ pub struct Formatter<'arena> {
     scoped: &'arena ScopedArena,
     statics: &'arena StaticsArena,
     pub indent: isize,
+    /// How many more types to print.
+    room: Cell<usize>,
 }
 impl<'arena> Formatter<'arena> {
     pub fn new(scoped: &'arena ScopedArena, statics: &'arena StaticsArena) -> Self {
-        Formatter { scoped, statics, indent: 2 }
+        Formatter { scoped, statics, indent: 2, room: Cell::new(usize::MAX) }
+    }
+
+    /// Print only so many types, and `…` for the others. A type can have the same part in many
+    /// places, so it may be far longer in print than in memory.
+    pub fn with_room(self, types: usize) -> Self {
+        self.room.set(types);
+        self
     }
 
     fn def_name(&self, id: &DefId) -> &zydeco_syntax::VarName {
@@ -30,6 +40,9 @@ impl<'arena> Formatter<'arena> {
 
 /// A type node that stands without parentheses in an application argument.
 fn is_type_atom(f: &Formatter<'_>, ty: &TypeId) -> bool {
+    if f.room.get() == 0 {
+        return true;
+    }
     match f.statics.types_pre.get(ty) {
         | Some(Fillable::Done(
             Type::Var(_)
@@ -200,6 +213,8 @@ impl<'a> Pretty<'a, Formatter<'a>> for TPatId {
 
 impl<'a> Pretty<'a, Formatter<'a>> for TypeId {
     fn pretty(&self, f: &'a Formatter) -> RcDoc<'a> {
+        let Some(room) = f.room.get().checked_sub(1) else { return RcDoc::text("…") };
+        f.room.set(room);
         zydeco_foundation::stack::maybe_grow(|| {
             let ty = &f.statics.types_pre[self];
             match ty {
@@ -1174,6 +1189,16 @@ mod tests {
 
         let product = fixture.product(vec![int, string]);
         assert_eq!(fixture.render(product, 100), "Int * String");
+    }
+
+    #[test]
+    fn a_type_prints_no_more_parts_than_there_is_room_for() {
+        let mut fixture = FormatterFixture::default();
+        let int = fixture.primitive(PrimitiveType::Integer(IntegerType::Int));
+        // Every pair holds the one before it twice, so no memory could hold this one in print.
+        let pair = (0..64).fold(int, |part, _| fixture.product(vec![part, part]));
+        let formatter = Formatter::new(&fixture.scoped, &fixture.statics).with_room(3);
+        assert_eq!(pair.ugly(&formatter), "((… * …) * …) * …");
     }
 
     #[test]
