@@ -241,6 +241,11 @@ The pass also rejects a candidate if another reachable procedure binding shares 
 since the two bodies can have different exits.
 The pass rechecks the fresh copy and uses its recorded returns for both ordinary joins and Case-of-Join.
 
+The copy of a `CoCase` serves a single call, so before the recheck the pass removes every arm
+that this call does not reach, directly or through self-calls.
+Such an arm may return another type than the removed `Kont` takes, as `.unit` does
+in the [observation regression](../../../../../lib/tests/core/contified-observations.zy).
+
 Eligible procedures match a unified call prefix—either `1..=16` leading `LetArg`s (`Plain`) or a `CoCase` over `•`
 whose arms each peel `0..=16` `LetArg`s (`CoCase`)—and may contain nested helper `LetProc`s that forward `•`.
 For procedures with several external calls, the pass limits the body to `MAX_CLONE_COMPU_NODES = 24` computation nodes

@@ -206,21 +206,28 @@ fn match_prefix_stack(
     Some((frames, cur))
 }
 
-fn count_reachable_proc_calls(arena: &SpsInnerArena, root: CompuId) -> HashMap<DefId, usize> {
-    let mut total_calls: HashMap<DefId, usize> = HashMap::new();
+fn reachable_proc_calls(arena: &SpsInnerArena, root: CompuId) -> Vec<CallProc> {
+    let mut calls = Vec::new();
     let mut work: Vec<EntityId> = vec![root.into()];
     while let Some(entity) = work.pop() {
         if let EntityId::Computation(cid) = entity
-            && let Computation::Ext(CompuExt::CallProc(CallProc { procedure, .. })) =
-                arena.compus[&cid]
+            && let Computation::Ext(CompuExt::CallProc(call)) = &arena.compus[&cid]
         {
-            *total_calls.entry(procedure).or_default() += 1;
+            calls.push(call.clone());
         }
         let node = entity.node(arena);
         for pos in 0.. {
             let Some((child, _)) = node.child(pos) else { break };
             work.push(child);
         }
+    }
+    calls
+}
+
+fn count_reachable_proc_calls(arena: &SpsInnerArena, root: CompuId) -> HashMap<DefId, usize> {
+    let mut total_calls: HashMap<DefId, usize> = HashMap::new();
+    for call in reachable_proc_calls(arena, root) {
+        *total_calls.entry(call.procedure).or_default() += 1;
     }
     total_calls
 }
@@ -541,6 +548,10 @@ impl RecContifyFolder<'_> {
         // exit rules as the candidate and use exactly those returns for both rewrites.
         let cloned_body =
             self.arena.freshen_compu(cand.body, &HashMap::from([(cand.procedure, p_local)]));
+        if let Stack::Tag(Cons(entry, _)) = &self.arena.inner.stacks[&stack] {
+            let entry = entry.idx;
+            self.keep_reached_arms(p_local, cloned_body, entry);
+        }
         let exits = TailRecBody::analyze(&self.arena.inner, p_local, cloned_body)?;
         self.arena.admin.remark(site, Rule::ContinuationMoved);
         if cand.external_calls > 1 {
@@ -624,6 +635,31 @@ impl RecContifyFolder<'_> {
             self.arena.inner.compu_protocols.insert_new(wrapped, proto);
         }
         Some(wrapped)
+    }
+
+    /// Keep only the arms of a copied loop that a call of `entry` reaches, directly or through the
+    /// loop. The others may return another type than the continuation of that call takes.
+    fn keep_reached_arms(&mut self, procedure: DefId, body: CompuId, entry: usize) {
+        let arena = &mut self.arena.inner;
+        let Computation::CoCase(SCoMatch { scrut, mut arms }) = arena.compus[&body].clone() else {
+            unreachable!("only a codata case takes a destructor")
+        };
+        let mut reached = HashSet::from([entry]);
+        let mut work = vec![entry];
+        while let Some(idx) = work.pop() {
+            for arm in arms.iter().filter(|arm| arm.dtor.0.idx == idx) {
+                for call in reachable_proc_calls(arena, arm.tail) {
+                    if call.procedure == procedure
+                        && let Stack::Tag(Cons(dtor, _)) = &arena.stacks[&call.stack]
+                        && reached.insert(dtor.idx)
+                    {
+                        work.push(dtor.idx);
+                    }
+                }
+            }
+        }
+        arms.retain(|arm| reached.contains(&arm.dtor.0.idx));
+        arena.compus.replace_existing(body, SCoMatch { scrut, arms }.into());
     }
 
     fn try_contify_case_of_join(

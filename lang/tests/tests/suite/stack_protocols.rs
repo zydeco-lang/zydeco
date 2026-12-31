@@ -459,6 +459,22 @@ fn contified_loops_no_longer_declare_their_former_return() {
 }
 
 #[test]
+fn a_contified_loop_keeps_only_the_observations_its_call_reaches() {
+    for fragment in [SpsFragment::BranchJoin, SpsFragment::Duplicating] {
+        let compiler = CommandCompiler::default().with_sps_fragment(fragment);
+        let program = Fixture::lower("contified-observations.zy", compiler);
+        program.validate().unwrap();
+        // The copy also keeps what the call reaches through the loop, or it could not take over
+        // what follows the call.
+        let mut stacks = program.arena().inner.stacks.iter();
+        assert!(
+            !stacks.any(|(_, s)| matches!(s, Stack::Ext(StackExt::ContinuationPackage(_)))),
+            "{fragment}"
+        );
+    }
+}
+
+#[test]
 fn recursive_observations_check_tags_payloads_and_residual_protocols() {
     enum Corruption {
         Name,

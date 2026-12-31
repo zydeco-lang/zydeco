@@ -1,0 +1,31 @@
+-- `contify` moves what follows a call of a loop into a copy of that loop. Here the call observes
+-- `.odd`, which reaches `.even`, so the returns of both go to what follows. `.unit` is out of reach
+-- and returns something else, so the copy has to do without it.
+param (/process) : @(import("../../std/builtin.zy")) in
+let (/int) = @(import("../../std/primitive/package.zy")) in
+begin
+  def Parity : CType =
+    codata
+    | .even : Int -> Ret Int
+    | .odd : Int -> Ret Int
+    | .unit : Ret Unit
+    end
+  that
+  let fix parity : Parity =
+    comatch
+    | .even n =>
+      ! int/lt (Ret Int) n 1 { ret 1 } {
+        do m <- ! int/sub n 1;
+        ! parity .odd m
+      }
+    | .odd n =>
+      ! int/lt (Ret Int) n 1 { ret 0 } {
+        do m <- ! int/sub n 1;
+        ! parity .even m
+      }
+    | .unit => ret ()
+    end
+  in
+  do odd <- ! parity .odd 2;
+  ! process/exit odd
+end
