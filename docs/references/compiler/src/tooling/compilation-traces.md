@@ -37,6 +37,8 @@ The `result` of a pass takes one of four forms:
 | `"accepted"` | The source is correct but leaves nothing to run, as a type does |
 | `{"diagnostics": […]}` | The compiler rejects the program, and the trace ends here |
 
+The trace of a value, such as a library that exports functions, ends with its core program,
+because the compiler lowers only computations.
 A rejected program has a complete trace, so the command succeeds.
 It fails when it cannot read the source as text, a project file on the way is broken, or nobody takes the trace.
 The number in `format` increases when an older reader would misread the output;
@@ -59,7 +61,8 @@ A variable therefore keeps its number when a pass copies it or closure conversio
 A name that `binds` is where the variable gets its value, and the others mention it.
 
 Checked nodes of the source and the core program carry their `type`, which is a kind for a type of the source.
-A value or pattern of the core program also carries its `protocol`, as does a computation with destructors.
+Of the patterns in the source, only names have one.
+A value or pattern of the core program also carries its `protocol`, as do `fix` and a computation with destructors.
 An `…` ends a very long one. Later programs do not repeat them, because their nodes lead back to the core program.
 
 ## Origins

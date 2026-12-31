@@ -183,7 +183,14 @@ fn checked_nodes_know_their_type_and_protocol() {
     let ty = "Thk (Int -> Int -> Ret Int)";
     assert_eq!(known(0, "int/sub"), [ty, "unknown"]);
     assert_eq!(known(1, "@(intrinsic(int/sub))"), [ty, "Thk(Int :: Int :: cont(Int))"]);
-    assert_eq!(known(2, "‹int/sub›"), ["unknown", "unknown"]);
+    assert_eq!([known(0, "next"), known(1, "next")], [["Int", "unknown"], ["Int", "Int"]]);
+    let nodes = |program: usize| trace.programs[program]["nodes"].as_array().unwrap();
+    let recursion = |node: &usize| trace.node(1, *node).starts_with("fix loop");
+    let recursion = &nodes(1)[(0..nodes(1).len()).find(recursion).unwrap()];
+    assert_eq!([&recursion["type"], &recursion["protocol"]], ["Int -> SystemOS", "Int :: a0"]);
+    // Later nodes lead back to these.
+    let checked = |node: &&Value| node.get("type").or(node.get("protocol")).is_some();
+    assert_eq!((2..trace.programs.len()).flat_map(nodes).filter(checked).count(), 0);
 }
 
 #[test]
@@ -199,6 +206,13 @@ fn a_type_belongs_to_what_is_written() {
         // The function around a body gets the place of the body.
         ("let ! f (x : Int) = do y <- ret x; ret y in ! f 1", "do y <- ret x; ret y", "Ret Int"),
         ("let ! f (x : Int) = (ret x) in ! f 1", "(ret x)", "unknown"),
+        (
+            "let val f (x : Int) : Thk (Ret Int) = { ret x } in ! (f 1)",
+            "{ ret x }",
+            "Thk (Ret Int)",
+        ),
+        // Nobody wrote the thunk around this one.
+        ("let ! f = (ret 1) in ! f", "(ret 1)", "unknown"),
         // An arrow also has a pattern, and a thunk has types that nobody wrote.
         (pick, "Int -> Ret Int", "CType"),
         ("{ ! 1 }", "{ ! 1 }", "unknown"),
@@ -292,6 +306,19 @@ fn a_built_in_name_is_a_variable_of_its_own() {
     let names: BTreeSet<_> = trace.names(0).collect();
     let symbols: BTreeSet<_> = names.iter().map(|(_, symbol)| symbol).collect();
     assert_eq!((names.len(), symbols.len()), (4, 4), "{names:?}");
+    // This annotation is the place of every name that it brings in.
+    let prelude = r#"param (/process; builtin) : @(import("lib/std/builtin.zy")) in
+let closed = @(import("lib/std/prelude.zy")) in
+let prelude = (closed, pack (= OS as OS) where () end) in
+@[prelude(from(prelude))] let stop : Thk (Int -> OS) = process/exit in ! stop 0"#;
+    // Here, nothing brings in `OS`, but every program knows it.
+    let host = r#"param (/process) : @(import("lib/std/builtin.zy")) in
+let stop : Thk OS = { ! process/exit 1 } in ! stop"#;
+    for main in [prelude, host] {
+        let names: HashMap<_, _> = Trace::complete(main, &[]).names(0).collect();
+        let symbols = ["Thk", "OS", "process", "stop"].map(|name| names[name]);
+        assert_eq!(BTreeSet::from(symbols).len(), symbols.len(), "{names:?}");
+    }
 }
 
 #[test]
@@ -436,6 +463,16 @@ fn a_name_says_where_it_is_bound() {
             let [first, rest @ ..] = &binds(&trace, program, variable)[..] else { panic!() };
             assert!(*first && !rest.is_empty() && !rest.contains(&true), "{variable} in {program}");
         }
+    }
+    // The checker takes a tuple apart in steps of its own, but for variables of the author.
+    let parts =
+        "do t <- ret (0, 1, 2, 3, 4, 5, 6, 7); let (a, _, _, _, _, _, _, b) = t in ret (a, b)";
+    let trace = Trace::complete(parts, &[]);
+    let written: HashMap<_, _> = trace.names(0).collect();
+    let bound = trace.programs[1]["names"].as_array().unwrap().iter();
+    let bound: Vec<_> = bound.filter(|name| name.get("binds").is_some()).collect();
+    for variable in ["t", "a", "b"] {
+        assert!(bound.iter().any(|name| name["symbol"] == written[variable]), "{variable}");
     }
     // The text only names the pattern that takes the standard library apart.
     let main = r#"param (/stdio; /process) : @(import("lib/std/builtin.zy")) in

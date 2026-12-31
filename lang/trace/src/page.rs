@@ -77,16 +77,20 @@ impl Outline {
 
     /// Lay out the program without the code that its author did not write.
     pub fn page(
-        &self, document: &RcDoc<'_>, own: impl Fn(&Item) -> bool,
+        &self, document: &RcDoc<'_>, own: impl Fn(&Item) -> bool, binds: impl Fn(&Item) -> bool,
         place: impl Fn(&Item) -> Option<String>,
     ) -> Page {
         let mut wanted = vec![false; self.items.len()];
+        let mut binding = wanted.clone();
         for (index, item) in self.items.iter().enumerate().rev() {
-            wanted[index] = own(item) || item.children.iter().any(|child| wanted[*child]);
+            let has = |found: &[bool]| item.children.iter().any(|child| found[*child]);
+            wanted[index] = own(item) || has(&wanted);
+            binding[index] = item.mark.kind == MarkKind::Pattern && (binds(item) || has(&binding));
         }
         let mut excerpt = Excerpt {
             outline: self,
             wanted,
+            binding,
             used: FxHashSet::default(),
             left_out: vec![false; self.items.len()],
             shown: Vec::new(),
@@ -122,6 +126,8 @@ struct Excerpt<'a, F> {
     outline: &'a Outline,
     /// The author's items, and those around them.
     wanted: Vec<bool>,
+    /// Patterns that bind a variable of the author, although the compiler can have made them.
+    binding: Vec<bool>,
     /// The variables that the page mentions.
     used: FxHashSet<usize>,
     /// Bindings of which only the rest is shown.
@@ -161,7 +167,8 @@ impl<F: Fn(&Item) -> Option<String>> Excerpt<'_, F> {
 
     /// Whether the page only names an item that is no binding.
     fn is_named(&self, index: usize) -> bool {
-        !self.wanted[index] && self.outline.items[index].end - index > SMALL
+        let kept = self.wanted[index] || self.binding[index];
+        !kept && self.outline.items[index].end - index > SMALL
     }
 
     /// Copy a document whose first item is `next`.

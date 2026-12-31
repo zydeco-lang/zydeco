@@ -393,15 +393,15 @@ impl<E: FnMut(&Event) -> io::Result<()>> Follower<'_, E> {
         &self, document: &RcDoc<'_>, outline: &Outline, nodes: &FxHashMap<Mark, Option<Mark>>,
         host: impl Fn(Mark) -> Option<String>,
     ) -> Page {
+        let named = |item: &Item| {
+            item.names.iter().any(|name| self.core.source.binds(self.definitions[*name]))
+        };
         let own = |item: &Item| match nodes[&item.mark] {
             // The author names a host operation, but did not write what it does.
             | Some(core) => self.core.local(core).is_some() && host(item.mark).is_none(),
-            | None => {
-                let binds = |name: &usize| self.core.source.binds(self.definitions[*name]);
-                item.names.iter().any(binds)
-            }
+            | None => named(item),
         };
-        outline.page(document, own, |item| {
+        outline.page(document, own, named, |item| {
             let file = || {
                 let place = self.core.place(nodes[&item.mark]?)?;
                 Some(place.rsplit('/').next()?.to_owned())

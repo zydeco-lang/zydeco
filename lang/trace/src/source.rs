@@ -20,7 +20,7 @@ use zydeco_statics::{
 use zydeco_surface::{
     scoped::{
         arena::ScopedArena,
-        syntax::{DefId, PatId, Pattern, Term},
+        syntax::{DefId, Internal, PatId, Pattern, Term},
     },
     textual::{
         lexer::{LexicalRole, LexicalTokens},
@@ -139,19 +139,23 @@ enum Standing {
 }
 
 impl Standing {
-    fn of(form: &Term, scoped: &ScopedArena, is_there: &impl Fn(PatId) -> bool) -> Self {
+    fn of(
+        form: &Term, text: &str, scoped: &ScopedArena, is_there: &impl Fn(PatId) -> bool,
+    ) -> Self {
         let function = |parameter: PatId| {
             if is_there(parameter) { Self::Last } else { Self::Around }
         };
         match form {
             | Term::Hole(_) => Self::Instead,
+            // `let ! f = (body)` stands for a thunk of the body.
+            | Term::Thunk(_) if !text.starts_with('{') => Self::Around,
             | Term::Let(_) | Term::RecGroup(_) | Term::Pack(_) | Term::MoBlock(_) => Self::Last,
             | Term::Abs(Abs(parameters, _)) => function(parameters[0]),
             | Term::ValAbs(Abs(parameter, _)) => function(*parameter),
             // In `fn .run x => body` it belongs to the function inside.
             | Term::CoMatch(CoMatch { arms }) => {
                 match arms.first().map(|arm| &scoped.terms[&arm.tail]) {
-                    | Some(tail @ Term::Abs(_)) => Self::of(tail, scoped, is_there),
+                    | Some(tail @ Term::Abs(_)) => Self::of(tail, text, scoped, is_there),
                     | _ => Self::First,
                 }
             }
@@ -196,16 +200,24 @@ impl<'a> Source<'a> {
             }
         }
         let foreign = symbols.count;
-        let mut built_in = FxHashMap::default();
+        let (mut built_in, mut os) = (FxHashMap::default(), None);
         let (mut nodes, mut kept) = (FxHashMap::default(), Vec::new());
         for (term, form) in scoped.terms.iter() {
             let Some(entity) = scoped.origins.source(&term.into()) else { continue };
             let Some(range) = local(spans[&entity]) else { continue };
-            if let Term::Var(def) = form {
-                names.entry(range.clone()).or_insert_with(|| match binder(*def) {
-                    | Some(span) => (symbols.bound_at(span), false),
-                    | None => (*built_in.entry(*def).or_insert_with(|| symbols.fresh()), false),
-                });
+            match form {
+                | Term::Var(def) => {
+                    names.entry(range.clone()).or_insert_with(|| match binder(*def) {
+                        | Some(span) => (symbols.bound_at(span), false),
+                        | None => (*built_in.entry(*def).or_insert_with(|| symbols.fresh()), false),
+                    });
+                }
+                // A program can name this type even if nothing binds it.
+                | Term::Internal(Internal::OS) => {
+                    let symbol = *os.get_or_insert_with(|| symbols.fresh());
+                    names.insert(range.clone(), (symbol, false));
+                }
+                | _ => {}
             }
             let is_there = |pattern: PatId| {
                 let bound = scoped.origins.source(&pattern.into()).and_then(|at| local(spans[&at]));
@@ -216,7 +228,7 @@ impl<'a> Source<'a> {
                 | TermAnnId::Type(_, kind) => Some(AnnId::Kind(kind)),
                 | TermAnnId::Kind(_) | TermAnnId::Hole(_) => None,
             });
-            match Standing::of(form, scoped, &is_there) {
+            match Standing::of(form, &file.source()[range.clone()], scoped, &is_there) {
                 | Standing::First => {
                     nodes.entry(range).or_insert(ty);
                 }
