@@ -332,16 +332,6 @@ impl From<MoBlock> for Term {
     }
 }
 
-#[cfg(test)]
-mod term_layout_tests {
-    use super::*;
-
-    #[test]
-    fn rare_payloads_keep_term_slots_compact() {
-        assert!(std::mem::size_of::<Term>() <= 48);
-    }
-}
-
 /* --------------------------- Contextual program --------------------------- */
 
 /// The term site that contributed a binding to a contextual term.
@@ -437,3 +427,13 @@ pub type Context = zydeco_foundation::context::Context<DefId>;
 
 /// CoContext is what variables we *have used* at a given term site.
 pub type CoContext = zydeco_foundation::context::CoContext<DefId>;
+
+#[cfg(test)]
+mod term_layout_tests {
+    use super::*;
+
+    #[test]
+    fn rare_payloads_keep_term_slots_compact() {
+        assert!(std::mem::size_of::<Term>() <= 48);
+    }
+}

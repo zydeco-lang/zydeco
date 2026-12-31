@@ -615,19 +615,6 @@ mod impls_types {
     }
 }
 
-#[cfg(test)]
-mod type_layout_tests {
-    use super::*;
-
-    #[test]
-    fn rare_payloads_keep_type_slots_compact() {
-        assert_eq!(std::mem::size_of::<TypeBinder>(), 8);
-        assert_eq!(std::mem::size_of::<ManifestKind>(), 12);
-        assert!(std::mem::size_of::<Type>() <= 48);
-        assert!(std::mem::size_of::<Fillable<Type>>() <= 48);
-    }
-}
-
 /* ---------------------------------- Value --------------------------------- */
 
 #[derive(From, Clone, Debug)]
@@ -734,4 +721,17 @@ pub enum Computation {
     Match(Match<ValueId, VPatId, CompuId>),
     CoMatch(CoMatch<DtorName, CompuId>),
     Dtor(Dtor<CompuId, DtorName>),
+}
+
+#[cfg(test)]
+mod type_layout_tests {
+    use super::*;
+
+    #[test]
+    fn rare_payloads_keep_type_slots_compact() {
+        assert_eq!(std::mem::size_of::<TypeBinder>(), 8);
+        assert_eq!(std::mem::size_of::<ManifestKind>(), 12);
+        assert!(std::mem::size_of::<Type>() <= 48);
+        assert!(std::mem::size_of::<Fillable<Type>>() <= 48);
+    }
 }
