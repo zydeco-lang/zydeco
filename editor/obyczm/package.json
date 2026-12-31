@@ -1,0 +1,24 @@
+{
+  "name": "obyczm-zydeco",
+  "version": "0.3.0",
+  "description": "Zydeco compilation traces for Obyczm",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zydeco-lang/zydeco",
+    "directory": "editor/obyczm"
+  },
+  "exports": "./index.ts",
+  "scripts": {
+    "start": "obyczm .",
+    "check": "tsc && node --test"
+  },
+  "devDependencies": {
+    "@miorin/obyczm": "link:../../../obyczm",
+    "@types/node": "^26.4.0",
+    "typescript": "^7.0.2"
+  },
+  "packageManager": "pnpm@11.24.0"
+}

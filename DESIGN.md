@@ -936,6 +936,7 @@ into a standalone `.sps.wasm` binary whose only imports belong to `wasi_snapshot
 | `editor/cajun/` | Language server, included in the Rust workspace. |
 | `editor/tree-sitter-zydeco/` | Editor grammar and its conformance checks. |
 | `editor/vscode/`, `editor/zed/` | Client integrations with their own build workflows. |
+| `editor/obyczm/` | Reader of compilation traces for the Obyczm viewer, with its own checks. |
 | `docs/` | References, tutorials, executable literate chapters, proposals, ideas, and dated evaluations; see the [documentation index](docs/README.md). |
 
 ## Current Limitations

@@ -16,6 +16,7 @@ With `--run`, every program is evaluated as well.
 The [`zydeco-trace`](../../../../../lang/trace/src/lib.rs) crate records the trace,
 and its [events](../../../../../lang/trace/src/event.rs) declare the format.
 What a trace looks like on a screen is up to its reader.
+The reader in [`editor/obyczm`](../../../../../editor/obyczm/README.md) shows it in Obyczm, side by side on one canvas.
 
 ## Events
 

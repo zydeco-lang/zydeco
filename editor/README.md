@@ -26,6 +26,9 @@ Editor integrations live in:
 Both clients start the same `cajun` executable over standard input and output.
 The Zed integration can combine the Tree-sitter syntax tree with Cajun's semantic information.
 
+[obyczm](obyczm) is not an editor but a view into the compiler: it shows a program at every step of its compilation
+in [Obyczm](https://github.com/miorin-chan/obyczm).
+
 ## Symbol Rename
 
 Rename covers the symbols that name resolution binds: `let`, `def`, and `param` binders,
