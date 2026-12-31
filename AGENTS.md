@@ -43,6 +43,10 @@ These checks determine the validation scope for Zydeco.
 For documentation-only changes, verify the affected links and examples
 and follow the [documentation workflow](CONTRIBUTING.md#maintain-documentation).
 
+While a design is still being drafted, estimate a transformation's impact
+by reading the rules and reducing small examples by hand.
+Compiling and timing real programs is expensive, so save it for the end, and do it then only if needed.
+
 Run focused tests for the affected crate or test target while iterating.
 Run the full workspace suite (`cargo test-all`, including flag variants) only when the user explicitly requests it.
 It is CPU-intensive, and native end-to-end tests may fetch runtime dependencies from crates.io.
