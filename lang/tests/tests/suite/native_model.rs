@@ -2,7 +2,9 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
 };
-use zydeco_cli::{BuildOptions, CommandCompiler, NativeError, TargetArchitecture, TargetOs};
+use zydeco_cli::{
+    BuildLifetime, BuildOptions, CommandCompiler, NativeError, TargetArchitecture, TargetOs,
+};
 use zydeco_machine::clif::CLIF_ENTRY_SYMBOL;
 
 #[test]
@@ -63,12 +65,18 @@ fn packaged_model_links_and_a_mismatched_model_cannot_publish_an_executable() {
     .run()
     .unwrap()
     .object;
-    let error = options.link_native("mismatched", &incompatible, &libraries).unwrap_err();
-    let NativeError::ToolFailed { stderr, .. } = error else {
-        panic!("expected the linker to reject the model identity, got {error}");
-    };
-    assert!(stderr.contains(CLIF_ENTRY_SYMBOL), "{stderr}");
-    assert!(!directory.path().join("mismatched.exe").exists());
+    for lifetime in [BuildLifetime::Persistent, BuildLifetime::Disposable] {
+        let error = options
+            .clone()
+            .with_lifetime(lifetime)
+            .link_native("mismatched", &incompatible, &libraries)
+            .unwrap_err();
+        let NativeError::ToolFailed { stderr, .. } = error else {
+            panic!("expected the linker to reject the model identity, got {error}");
+        };
+        assert!(stderr.contains(CLIF_ENTRY_SYMBOL), "{lifetime:?}: {stderr}");
+        assert!(!directory.path().join("mismatched.exe").exists(), "{lifetime:?}");
+    }
     assert!(executable.path().exists(), "a failed build must preserve earlier executables");
 }
 

@@ -97,7 +97,7 @@ _zydeco() {
             return 0
             ;;
         zydeco__subcmd__build)
-            opts="-p -t -b -r -x -h --package --pkg --target-os --target-arch --target --representation --sps-passes --sps-fragment --trace-passes --verify-passes --dump-passes --build-dir --runtime-dir --link-library --execute --help"
+            opts="-p -t -b -r -x -h --package --pkg --target-os --target-arch --target --representation --sps-passes --sps-fragment --trace-passes --verify-passes --dump-passes --build-dir --runtime-dir --link-library --disposable --execute --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

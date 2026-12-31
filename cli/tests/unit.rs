@@ -302,6 +302,18 @@ do second <- ! add {argument};
         let output =
             Command::new(fixture.directory.path().join("client/client.exe")).output().unwrap();
         Fixture::success(&output);
+        // `run` links the same units through the disposable build, without `rustc`.
+        let output = Command::new(env!("CARGO_BIN_EXE_zydeco"))
+            .current_dir(fixture.directory.path())
+            .arg("run")
+            .arg(&client)
+            .args(["--target", "exe", "--runtime-dir"])
+            .arg(Fixture::runtime())
+            .arg("--link-library")
+            .arg(&middle_manifest)
+            .output()
+            .unwrap();
+        Fixture::success(&output);
 
         // A differently typed import must reject before another executable can be published.
         let wrong = fixture.write(

@@ -20,8 +20,9 @@ Remove resolved entries once their repair and durable rationale have reached the
   The [execution runner](../../cli/src/execution.rs) shares one lowering across targets,
   and [native linking](../../cli/src/native.rs) now caches `opt-level=2` native
   and WASI runtime builds (`ensure_cached_runtime`, `ensure_cached_wasm_runtime`),
-  while `BuildOptions::prepare` still stages runtime sources and embedded bundles
-  into `build_dir` before checking the cache.
+  while persistent builds still stage runtime sources and embedded bundles
+  into `build_dir` (`BuildOptions::prepare`) before checking the cache.
+  Disposable builds skip this staging once their launcher is cached.
   Measure warm-cache staging and link overhead before introducing further build-directory caching.
 - Evaluate long-running host-resource retention
   under the current [runtime-instance lifetime](../references/compiler/src/native-runtime.md#runtime-instances)

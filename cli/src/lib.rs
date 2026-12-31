@@ -24,7 +24,7 @@ pub use crate::{
     diagnostics::DiagnosticRenderer,
     execution::{ExecutionError, ExecutionRunner, PreparedExecution},
     format::{SourceFormatError, SourceFormatOutcome, SourceFormatter},
-    native::{BuildOptions, Executable, NativeError, WasmArtifact},
+    native::{BuildLifetime, BuildOptions, Executable, NativeError, WasmArtifact},
 };
 
 impl From<SpsFragmentChoice> for SpsFragment {

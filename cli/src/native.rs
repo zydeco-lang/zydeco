@@ -1,4 +1,4 @@
-use crate::{TargetArchitecture, TargetOs};
+use crate::{TargetArchitecture, TargetOs, library::LibraryPlatform};
 use std::{
     fmt::{Display, Formatter},
     path::{Path, PathBuf},
@@ -8,6 +8,16 @@ use std::{
 };
 use thiserror::Error;
 
+/// What a native executable build leaves in its build directory.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BuildLifetime {
+    /// Keep the program's object and archive beside a Cargo project that can link it again.
+    #[default]
+    Persistent,
+    /// Keep only the executable, linked by `cc` against a prelinked runtime.
+    Disposable,
+}
+
 /// Filesystem and target policy selected by the command-line frontend.
 #[derive(Clone, Debug)]
 pub struct BuildOptions {
@@ -15,6 +25,7 @@ pub struct BuildOptions {
     pub runtime_dir: PathBuf,
     pub architecture: TargetArchitecture,
     pub operating_system: TargetOs,
+    pub lifetime: BuildLifetime,
 }
 
 impl BuildOptions {
@@ -22,7 +33,22 @@ impl BuildOptions {
         build_dir: PathBuf, runtime_dir: PathBuf, architecture: TargetArchitecture,
         operating_system: TargetOs,
     ) -> Self {
-        Self { build_dir, runtime_dir, architecture, operating_system }
+        Self {
+            build_dir,
+            runtime_dir,
+            architecture,
+            operating_system,
+            lifetime: BuildLifetime::default(),
+        }
+    }
+
+    pub fn with_lifetime(mut self, lifetime: BuildLifetime) -> Self {
+        self.lifetime = lifetime;
+        self
+    }
+
+    fn platform(&self) -> LibraryPlatform {
+        LibraryPlatform::for_target(self.architecture, self.operating_system)
     }
 
     pub fn host(build_dir: PathBuf, runtime_dir: PathBuf) -> Result<Self, NativeError> {
@@ -123,14 +149,24 @@ impl BuildOptions {
         foreign_libraries: &[zydeco_syntax::ForeignLibraryName],
         libraries: &crate::library::LinkedLibraries,
     ) -> Result<Executable, NativeError> {
+        match self.lifetime {
+            | BuildLifetime::Persistent => {
+                self.link_persistent(artifact, object, foreign_libraries, libraries)
+            }
+            | BuildLifetime::Disposable => {
+                self.link_disposable(artifact, object, foreign_libraries, libraries)
+            }
+        }
+    }
+
+    fn link_persistent(
+        &self, artifact: &str, object: &[u8],
+        foreign_libraries: &[zydeco_syntax::ForeignLibraryName],
+        libraries: &crate::library::LinkedLibraries,
+    ) -> Result<Executable, NativeError> {
         self.prepare()?;
 
-        let cargo_target = match (self.architecture, self.operating_system) {
-            | (TargetArchitecture::X86_64, TargetOs::Linux) => "x86_64-unknown-linux-gnu",
-            | (TargetArchitecture::X86_64, TargetOs::Macos) => "x86_64-apple-darwin",
-            | (TargetArchitecture::Aarch64, TargetOs::Linux) => "aarch64-unknown-linux-gnu",
-            | (TargetArchitecture::Aarch64, TargetOs::Macos) => "aarch64-apple-darwin",
-        };
+        let cargo_target = self.platform().triple();
         let library = format!("zy{artifact}");
         let object_path = self.build_dir.join(format!("{artifact}.o"));
         let library_path =
@@ -174,8 +210,8 @@ impl BuildOptions {
         for foreign in foreign_libraries.iter().filter(|foreign| !libraries.contains(foreign)) {
             rustc.arg("-l").arg(format!("dylib={}", foreign.as_str()));
         }
-        for flag in libraries.rust_flags() {
-            rustc.arg(flag);
+        for argument in libraries.link_arguments() {
+            rustc.arg(format!("-Clink-arg={argument}"));
         }
         rustc.arg("-o").arg(&staged_executable);
         if let Err(error) = NativeTool::Rustc.run(&mut rustc) {
@@ -187,9 +223,40 @@ impl BuildOptions {
         Ok(Executable { path: executable_path })
     }
 
-    pub(crate) fn ensure_cached_runtime(
-        &self, prepared_dir: &Path, target_triple: &str,
-    ) -> Result<CachedRuntime, NativeError> {
+    fn link_disposable(
+        &self, artifact: &str, object: &[u8],
+        foreign_libraries: &[zydeco_syntax::ForeignLibraryName],
+        libraries: &crate::library::LinkedLibraries,
+    ) -> Result<Executable, NativeError> {
+        let platform = self.platform();
+        let launcher = self.ensure_cached_launcher()?;
+        std::fs::create_dir_all(&self.build_dir).map_err(NativeError::PrepareBuildDirectory)?;
+        let stage =
+            tempfile::tempdir_in(&self.build_dir).map_err(NativeError::PrepareBuildDirectory)?;
+        let object_path = stage.path().join("program.o");
+        std::fs::write(&object_path, object).map_err(NativeError::WriteBackendOutput)?;
+        libraries.bundle_raw(&object_path, self.architecture, self.operating_system)?;
+
+        let staged_executable = stage.path().join("program.exe");
+        let mut linker = platform.cc();
+        linker.arg(&object_path).arg(launcher).arg("-L").arg(&self.build_dir);
+        for foreign in foreign_libraries.iter().filter(|foreign| !libraries.contains(foreign)) {
+            linker.arg(format!("-l{}", foreign.as_str()));
+        }
+        linker
+            .args(libraries.link_arguments())
+            .args(platform.executable_link_arguments())
+            .arg("-o")
+            .arg(&staged_executable);
+        NativeTool::Linker.run(&mut linker)?;
+
+        let executable_path = self.build_dir.join(format!("{artifact}.exe"));
+        Self::publish_executable(&staged_executable, &executable_path)?;
+        Ok(Executable { path: executable_path })
+    }
+
+    /// Locate the cache entry for the selected runtime sources without filling it.
+    fn runtime_entry(&self, target_triple: &str) -> Result<CachedRuntime, NativeError> {
         let runtime_digest = crate::library::LibraryDigest::runtime(&self.runtime_dir)
             .map_err(NativeError::ReadRuntimeDirectory)?;
         let compiler_version = rustc_version()?;
@@ -197,7 +264,13 @@ impl BuildOptions {
         let cache_key = crate::library::LibraryDigest::bytes(
             format!("{runtime_digest}\0{target_triple}\0{compiler_version}\0{codegen}").as_bytes(),
         );
-        let cached = CachedRuntime::at(runtime_cache_root().join(cache_key));
+        Ok(CachedRuntime::at(runtime_cache_root().join(cache_key)))
+    }
+
+    pub(crate) fn ensure_cached_runtime(
+        &self, prepared_dir: &Path, target_triple: &str,
+    ) -> Result<CachedRuntime, NativeError> {
+        let cached = self.runtime_entry(target_triple)?;
 
         static LOCK: Mutex<()> = Mutex::new(());
         fill_cache_entry(
@@ -307,31 +380,93 @@ impl BuildOptions {
             |stage_dir| {
                 std::fs::create_dir_all(stage_dir).map_err(NativeError::PrepareBuildDirectory)?;
                 let staged = stage_dir.join("libzydeco_runtime.a");
-                let mut command = Self::rustc_runtime_command(
-                    &prepared_dir.join("stub.rs"),
-                    "zydeco_runtime",
-                    "staticlib",
-                    target_triple,
-                    &[],
-                    &[
-                        ("zydeco_machine", &cached.machine_rlib),
-                        ("zydeco_abi", &cached.abi_rlib),
-                        ("zydeco_host", &cached.host_rlib),
-                    ],
-                    None,
-                    Some(&cached.dir),
-                    Some("pic"),
-                    &staged,
-                );
-                command
-                    .arg("--remap-path-prefix")
-                    .arg(format!("{}=/zydeco-runtime", prepared_dir.display()));
-                NativeTool::Rustc.run(&mut command)?;
+                Self::compile_runtime_archive(prepared_dir, target_triple, &cached, &staged)?;
                 // The stage shares the cache's filesystem, so the archive appears complete.
                 std::fs::rename(&staged, &archive).map_err(NativeError::CopyRuntimeFile)
             },
         )?;
         Ok(archive)
+    }
+
+    fn compile_runtime_archive(
+        prepared_dir: &Path, target_triple: &str, cached: &CachedRuntime, output: &Path,
+    ) -> Result<(), NativeError> {
+        let mut command = Self::rustc_runtime_command(
+            &prepared_dir.join("stub.rs"),
+            "zydeco_runtime",
+            "staticlib",
+            target_triple,
+            &[],
+            &[
+                ("zydeco_machine", &cached.machine_rlib),
+                ("zydeco_abi", &cached.abi_rlib),
+                ("zydeco_host", &cached.host_rlib),
+            ],
+            None,
+            Some(&cached.dir),
+            Some("pic"),
+            output,
+        );
+        command
+            .arg("--remap-path-prefix")
+            .arg(format!("{}=/zydeco-runtime", prepared_dir.display()));
+        NativeTool::Rustc.run(&mut command)
+    }
+
+    /// Return one relocatable object with the process launcher, the runtime,
+    /// and the parts of the Rust standard library that they use.
+    ///
+    /// Only the entry of the generated program is missing, so `cc` can finish the link.
+    fn ensure_cached_launcher(&self) -> Result<PathBuf, NativeError> {
+        let platform = self.platform();
+        let triple = platform.triple();
+        let launcher = self.runtime_entry(triple)?.dir.join("launcher.o");
+
+        static LOCK: Mutex<()> = Mutex::new(());
+        fill_cache_entry(
+            &LOCK,
+            &launcher,
+            || launcher.is_file(),
+            |stage_dir| {
+                // Stage the sources here to keep them out of the program's build directory.
+                let sources = stage_dir.join("sources");
+                Self { build_dir: sources.clone(), ..self.clone() }.prepare()?;
+                let cached = self.ensure_cached_runtime(&sources, triple)?;
+
+                let main = stage_dir.join("main.o");
+                NativeTool::Rustc.run(
+                    Self::rustc_runtime_command(
+                        &sources.join("main.rs"),
+                        "main",
+                        "bin",
+                        triple,
+                        &[],
+                        &[("zydeco_runtime", &cached.rlib)],
+                        None,
+                        Some(&cached.dir),
+                        Some("pic"),
+                        &main,
+                    )
+                    .args(["--emit", "obj"]),
+                )?;
+                let archive = stage_dir.join("libzydeco_runtime.a");
+                Self::compile_runtime_archive(&sources, triple, &cached, &archive)?;
+
+                // The archive hides the Rust function that `main` calls, so the crate that
+                // defines it comes first and the archive supplies the standard library.
+                let staged = stage_dir.join("launcher.o");
+                NativeTool::Linker.run(
+                    platform
+                        .relocatable_linker()
+                        .arg("-Wl,-S")
+                        .args([&main, &cached.rlib, &archive])
+                        .arg("-o")
+                        .arg(&staged),
+                )?;
+                std::fs::rename(&staged, &launcher).map_err(NativeError::CopyRuntimeFile)
+            },
+        )?;
+        Ok(launcher)
     }
 
     pub(crate) fn ensure_cached_wasm_runtime(&self) -> Result<CachedWasmRuntime, NativeError> {

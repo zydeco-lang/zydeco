@@ -316,6 +316,20 @@ impl Fixture {
         command.output().unwrap()
     }
 
+    /// Run through the disposable build, which links the same dependencies without `rustc`.
+    fn run_native(&self, source: &Path, dependency: &Path) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_zydeco"))
+            .current_dir(self.directory.path())
+            .arg("run")
+            .arg(source)
+            .args(["--target", "exe", "--runtime-dir"])
+            .arg(Self::runtime())
+            .arg("--link-library")
+            .arg(dependency)
+            .output()
+            .unwrap()
+    }
+
     fn manifest(&self, directory: &str, package: &str, kind: &str) -> PathBuf {
         self.directory.path().join(directory).join(format!("{package}.{kind}.library.json"))
     }
@@ -573,6 +587,7 @@ do result <- ! identity -4611686018427387904;
                 base.join(&interface.bindings.path)
             ),
         );
+        Fixture::success(&fixture.run_native(&consumer, &outer_manifest));
         let client_dir = format!("client-{index}");
         Fixture::success(&fixture.build(&consumer, "exe", &client_dir, &[outer_manifest]));
         Fixture::success(&Fixture::run(

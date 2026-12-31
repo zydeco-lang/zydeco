@@ -11,8 +11,8 @@ use zydeco_dynamics::ProgKont;
 use zydeco_session::ExecutableProgram;
 
 use crate::{
-    BuildOptions, CommandCompiler, CompileError, Executable, ExecutionTarget, NativeError,
-    TargetArchitecture, TargetOs, TestInteraction,
+    BuildLifetime, BuildOptions, CommandCompiler, CompileError, Executable, ExecutionTarget,
+    NativeError, TargetArchitecture, TargetOs, TestInteraction,
 };
 
 const NODE_WASI_SCRIPT: &str = "\
@@ -244,7 +244,8 @@ impl<'a> ExecutionRunner<'a> {
                             self.runtime_dir.clone(),
                             architecture,
                             operating_system,
-                        );
+                        )
+                        .with_lifetime(BuildLifetime::Disposable);
                         let native = backend.emit_native(architecture, operating_system)?;
                         let executable = options.link_native_resolved(
                             "program",

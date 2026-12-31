@@ -90,7 +90,7 @@ impl LibraryPlatform {
         if self.is_linux() { "so" } else { "dylib" }
     }
 
-    fn cc(self) -> Command {
+    pub(crate) fn cc(self) -> Command {
         let mut command = Command::new("cc");
         match self {
             | Self::X86_64Macos => {
@@ -107,11 +107,20 @@ impl LibraryPlatform {
         command
     }
 
-    fn relocatable_linker(self) -> Command {
+    pub(crate) fn relocatable_linker(self) -> Command {
         let mut command = self.cc();
         // The driver must see -r itself to suppress its default PIE mode.
         command.args(["-nostdlib", "-r"]);
         command
+    }
+
+    /// Drop unused runtime code and supply what the Rust standard library expects.
+    pub(crate) fn executable_link_arguments(self) -> &'static [&'static str] {
+        if self.is_macos() {
+            &["-Wl,-dead_strip"]
+        } else {
+            &["-Wl,--gc-sections", "-ldl", "-lpthread", "-lm"]
+        }
     }
 }
 
@@ -758,17 +767,14 @@ impl LinkedLibraries {
         std::fs::rename(combined, object).map_err(NativeError::WriteBackendOutput)
     }
 
-    /// Final dependencies for rustc after raw units have joined its program archive.
-    pub(crate) fn rust_flags(&self) -> Vec<String> {
-        let mut flags = Vec::new();
+    /// Final linker arguments after raw units have joined the program's object.
+    pub(crate) fn link_arguments(&self) -> Vec<String> {
+        let mut arguments = Vec::new();
         for library in
             self.linked().filter(|entry| entry.manifest.kind == LibraryArtifactKind::Sharedlib)
         {
-            flags.push(format!("-Clink-arg={}", library.artifact.display()));
-            flags.push(format!(
-                "-Clink-arg=-Wl,-rpath,{}",
-                library.artifact.parent().unwrap().display()
-            ));
+            arguments.push(library.artifact.display().to_string());
+            arguments.push(format!("-Wl,-rpath,{}", library.artifact.parent().unwrap().display()));
         }
         for library in self
             .linked()
@@ -778,9 +784,9 @@ impl LinkedLibraries {
             .filter(|library| !self.entries.contains_key(*library))
             .collect::<BTreeSet<_>>()
         {
-            flags.push(format!("-Clink-arg=-l{library}"));
+            arguments.push(format!("-l{library}"));
         }
-        flags
+        arguments
     }
 
     pub fn contains(&self, library: &ForeignLibraryName) -> bool {

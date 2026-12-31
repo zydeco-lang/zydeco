@@ -138,6 +138,7 @@ dup\:"Copy the waiting stack into each arm without stack lets"))' \
 '--trace-passes[Trace each selected SPS pass and its execution time on stderr]' \
 '--verify-passes[Verify SPS invariants before and after each selected pass]' \
 '--dump-passes[Print SPS IR before and after each selected pass on stderr]' \
+'--disposable[Link faster and keep only the executable, for programs that are soon deleted]' \
 '-x[Run the program after building]' \
 '--execute[Run the program after building]' \
 '-h[Print help (see more with '\''--help'\'')]' \

@@ -323,6 +323,51 @@ fn build_execute_outside_exe_is_rejected_or_ignored_without_running() {
     assert!(!fixture.directory.path().join("build").exists());
 }
 
+/// Everything but the executable would be deleted unread, so nothing else may appear.
+#[test]
+fn disposable_builds_keep_only_an_equivalent_executable() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.zy",
+        &Fixture::program("! system/stdio/write_line \"disposable\" { ! process/exit 7 }"),
+    );
+    let run = |directory: &str, options: &[&str]| {
+        let output = fixture
+            .command(&["build", "main.zy", "--build-dir", directory, "--runtime-dir"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../runtime"))
+            .args(options)
+            .output()
+            .unwrap();
+        Fixture::stdout(&output, 0);
+        let executable = fixture.directory.path().join(directory).join("main.exe");
+        Fixture::stdout(&Command::new(executable).output().unwrap(), 7)
+    };
+    assert_eq!(run("disposable", &["--disposable"]), "disposable\n");
+    assert_eq!(run("persistent", &[]), "disposable\n");
+
+    let files = std::fs::read_dir(fixture.directory.path().join("disposable"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(files, ["main.exe"]);
+}
+
+#[test]
+fn disposable_builds_reject_targets_other_than_exe_before_compiling() {
+    let fixture = Fixture::new();
+    fixture.write("main.zy", &Fixture::file_effect());
+    for target in ["zir", "object", "staticlib", "sharedlib", "wasm-sps"] {
+        let output = fixture
+            .command(&["build", "main.zy", "-t", target, "--disposable", "-b", "build"])
+            .output()
+            .unwrap();
+        assert!(Fixture::stdout(&output, 1).is_empty(), "{target}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("build --disposable requires --target exe"), "{target}: {stderr}");
+    }
+    assert!(!fixture.directory.path().join("build").exists());
+}
+
 #[test]
 fn native_targets_accept_supported_architectures_and_reject_unknown_before_compiling() {
     let fixture = Fixture::new();

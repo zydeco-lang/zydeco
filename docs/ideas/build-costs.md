@@ -15,22 +15,11 @@ caches it, and links each program against the cached copy.
 For a small demo, the first native build took about 1.5 s
 and later ones 0.2 s. [`native.rs`](../../cli/src/native.rs) owns both steps.
 
-### Disposable builds for tests
-
-The test suite builds many programs, runs each once, and deletes them.
-Such a build needs neither the runtime sources copied into its directory nor the intermediate archive.
-A command-line option, with a matching field in `BuildOptions`, could select this policy: link directly,
-strip the result, and keep only the executable.
-
-Linking is the main cost to remove. Running `ar` and then `rustc` took about 143 ms,
-while calling `cc` on a prebuilt static runtime took 45 ms and produced a program with the same exit code.
-The estimated saving is 0.1 s for each native test build.
-Direct linking must still pass foreign libraries and platform link flags, which `rustc` currently supplies.
-
 ### Running native code from memory
 
-`zydeco run -t exe` writes an object, an archive, and an executable before starting the program.
-Cranelift's JIT could instead place the generated code in memory, with no `ar`, `rustc`, or linker.
+`zydeco run -t exe` writes an object and an executable before starting the program,
+even with a [disposable build](../../cli/README.md#native-executables).
+Cranelift's JIT could instead place the generated code in memory, without running a linker.
 The interpreter already runs programs without build files; this would extend that property to native code.
 
 The runtime has a suitable entry point: `run_process_with`
@@ -49,11 +38,10 @@ before measuring speed.
 
 ### A prebuilt runtime inside the compiler
 
-The compiler already embeds the source of its runtime crates.
-Embedding a compiled runtime for the host would remove the delay of the first build, and,
-combined with direct linking, native builds would no longer need a Rust toolchain.
-The costs are a larger compiler binary and a second path for custom runtimes and cross-compilation.
-Compressed, the full static runtime measured 4.5 MB.
+The compiler already embeds the source of its runtime crates. It could also embed `launcher.o`,
+the object that [disposable builds](../../cli/README.md#native-executables) link against, for the host.
+That would remove the delay of the first build, and native builds would no longer need a Rust toolchain.
+The costs are a compiler binary about 1.8 MB larger and a second path for custom runtimes and cross-compilation.
 
 ### Choosing the output directory
 

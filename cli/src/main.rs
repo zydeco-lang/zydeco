@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, path::PathBuf};
 use thiserror::Error;
 use zydeco_cli::library::{LibraryArtifactKind, LibraryBuilder, LibraryError, LinkedLibraries};
 use zydeco_cli::{
-    BuildOptions, BuildTarget, Cli, CommandCompiler, Commands, CompileError, DiagnosticRenderer,
-    Executable, ExecutionError, ExecutionRunner, ExecutionTarget, NativeError,
+    BuildLifetime, BuildOptions, BuildTarget, Cli, CommandCompiler, Commands, CompileError,
+    DiagnosticRenderer, Executable, ExecutionError, ExecutionRunner, ExecutionTarget, NativeError,
     RepresentationStrategy, SourceFormatError, SourceFormatOutcome, SourceFormatter,
     SourceSelection, SpsFragment, SpsInspection, SpsPass, SpsPlanError, SpsSelection,
     TargetArchitecture, TargetOs, TestTarget,
@@ -124,6 +124,7 @@ impl Application {
                 build_dir,
                 runtime_dir,
                 link_libraries,
+                disposable,
                 execute,
             } => {
                 self.compiler = self
@@ -148,7 +149,12 @@ impl Application {
                         target_os
                             .map_or_else(TargetOs::host, Ok)
                             .map_err(NativeError::UnsupportedHostOperatingSystem)?,
-                    ),
+                    )
+                    .with_lifetime(if disposable {
+                        BuildLifetime::Disposable
+                    } else {
+                        BuildLifetime::Persistent
+                    }),
                     execute,
                     representation.map(Into::into),
                     libraries,
@@ -361,6 +367,9 @@ impl Application {
         &self, sources: Vec<SourceReference>, target: BuildTarget, options: BuildOptions,
         execute: bool, representation: Option<RepresentationStrategy>, libraries: LinkedLibraries,
     ) -> Result<i32, ApplicationError> {
+        if options.lifetime == BuildLifetime::Disposable && target != BuildTarget::Exe {
+            return Err(ApplicationError::DisposableTarget);
+        }
         let kind = match target {
             | BuildTarget::Object => Some(LibraryArtifactKind::Object),
             | BuildTarget::Staticlib => Some(LibraryArtifactKind::Staticlib),
@@ -548,6 +557,8 @@ enum ApplicationError {
     LibraryExecution,
     #[error("--link-library requires --target exe, object, staticlib, or sharedlib")]
     LibraryLinkTarget,
+    #[error("build --disposable requires --target exe")]
+    DisposableTarget,
     #[error("run and build --execute require exactly one selected package")]
     SingleExecution,
     #[error("cannot read the working directory: {0}")]

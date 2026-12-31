@@ -114,6 +114,7 @@ set edit:completion:arg-completer[zydeco] = {|@words|
             cand --trace-passes 'Trace each selected SPS pass and its execution time on stderr'
             cand --verify-passes 'Verify SPS invariants before and after each selected pass'
             cand --dump-passes 'Print SPS IR before and after each selected pass on stderr'
+            cand --disposable 'Link faster and keep only the executable, for programs that are soon deleted'
             cand -x 'Run the program after building'
             cand --execute 'Run the program after building'
             cand -h 'Print help (see more with ''--help'')'

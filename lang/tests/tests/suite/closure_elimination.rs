@@ -25,8 +25,8 @@ use std::{
 };
 use zydeco_abi::BENCH_METRICS_ENV;
 use zydeco_cli::{
-    BuildOptions, CommandCompiler, RepresentationStrategy, SpsFragment, SpsPass, SpsPlan,
-    TargetArchitecture, TargetOs,
+    BuildLifetime, BuildOptions, CommandCompiler, RepresentationStrategy, SpsFragment, SpsPass,
+    SpsPlan, TargetArchitecture, TargetOs,
 };
 use zydeco_cranelift::{Emitter, NativeArch, NativeEntry, NativeOs, NativeTarget};
 use zydeco_machine::clif::CLIF_ALLOC_SLOW_SYMBOL;
@@ -108,7 +108,8 @@ impl Fixture {
             .unwrap_or_else(|error| panic!("lowering {name} ({plan:?}): {error}"));
         let artifact = backend.emit_native(arch, os).unwrap();
         let options =
-            BuildOptions::new(directory.path().to_path_buf(), Self::runtime_dir(), arch, os);
+            BuildOptions::new(directory.path().to_path_buf(), Self::runtime_dir(), arch, os)
+                .with_lifetime(BuildLifetime::Disposable);
         let executable =
             options.link_native("program", &artifact.object, &artifact.foreign_libraries).unwrap();
         let metrics_path = directory.path().join("metrics.json");

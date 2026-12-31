@@ -249,6 +249,9 @@ pub enum Commands {
         /// Resolve a compiled library through its checked artifact manifest (repeatable)
         #[arg(long = "link-library", value_name = "MANIFEST")]
         link_libraries: Vec<PathBuf>,
+        /// Link faster and keep only the executable, for programs that are soon deleted
+        #[arg(long, default_value_t = false)]
+        disposable: bool,
         /// Run the program after building
         #[arg(short = 'x', long, default_value_t = false)]
         execute: bool,

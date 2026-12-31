@@ -189,7 +189,7 @@ fn calls_the_installed_xxhash_library() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn native_c_boundary_executes_the_compositional_protocol() {
     use std::process::Command;
-    use zydeco_cli::BuildOptions;
+    use zydeco_cli::{BuildLifetime, BuildOptions};
 
     let directory = tempfile::tempdir().unwrap();
     let arch = TargetArchitecture::host().unwrap();
@@ -222,7 +222,8 @@ fn native_c_boundary_executes_the_compositional_protocol() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtime"),
         arch,
         operating_system,
-    );
+    )
+    .with_lifetime(BuildLifetime::Disposable);
     for fixture in ["boundary.zy", "static-layout.zy", "mutable-output.zy", "integers.zy"] {
         let backend = CommandCompiler::default().lower(&FfiCase::path(fixture)).unwrap();
         let native = backend.emit_native(arch, operating_system).unwrap();

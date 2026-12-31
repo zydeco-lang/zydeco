@@ -96,6 +96,7 @@ complete -c zydeco -n "__fish_zydeco_using_subcommand build" -l link-library -d 
 complete -c zydeco -n "__fish_zydeco_using_subcommand build" -l trace-passes -d 'Trace each selected SPS pass and its execution time on stderr'
 complete -c zydeco -n "__fish_zydeco_using_subcommand build" -l verify-passes -d 'Verify SPS invariants before and after each selected pass'
 complete -c zydeco -n "__fish_zydeco_using_subcommand build" -l dump-passes -d 'Print SPS IR before and after each selected pass on stderr'
+complete -c zydeco -n "__fish_zydeco_using_subcommand build" -l disposable -d 'Link faster and keep only the executable, for programs that are soon deleted'
 complete -c zydeco -n "__fish_zydeco_using_subcommand build" -s x -l execute -d 'Run the program after building'
 complete -c zydeco -n "__fish_zydeco_using_subcommand build" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c zydeco -n "__fish_zydeco_using_subcommand help; and not __fish_seen_subcommand_from show passes fmt run check test repl trace build help" -f -a "show" -d 'List the project\'s packages and relationships without checking or executing code'

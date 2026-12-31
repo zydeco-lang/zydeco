@@ -317,7 +317,9 @@ fn selected_sequences_preserve_sharing_effects_and_results_across_backends() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn continuation_preserves_capture_order_and_caller_suffix() {
-    use zydeco_cli::{BackendProgram, BuildOptions, RepresentationStrategy, SpsInspection};
+    use zydeco_cli::{
+        BackendProgram, BuildLifetime, BuildOptions, RepresentationStrategy, SpsInspection,
+    };
     use zydeco_stackir::low::{
         layout::CallLayout,
         syntax::{EntryParameters, EntryRole, Value, ValueExt, ValuePattern},
@@ -374,8 +376,9 @@ do answer <- ! combine r x y 1;
         (args, output)
     });
 
-    let options =
-        BuildOptions::host(fixture.build_dir(), fixture.workspace.join("runtime")).unwrap();
+    let options = BuildOptions::host(fixture.build_dir(), fixture.workspace.join("runtime"))
+        .unwrap()
+        .with_lifetime(BuildLifetime::Disposable);
     let check_outputs = |backend: &BackendProgram, case: &str| {
         let native = backend.emit_native(options.architecture, options.operating_system).unwrap();
         let exe =

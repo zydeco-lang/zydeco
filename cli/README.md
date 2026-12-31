@@ -124,6 +124,18 @@ The self-contained `libzydeco_runtime.a` includes the Rust standard library,
 which makes it far larger than the other cached files, so only [C library](#c-libraries) builds add it to the cache.
 The `native_model` module of `suite` checks cached and release runtime linking and execution.
 
+Add `--disposable` when a program runs once and is then deleted, as in tests:
+
+```sh
+zydeco build path/to/main.zy --disposable --build-dir build
+```
+
+The program behaves the same, but only the executable appears in the build directory.
+Instead of invoking `rustc`, the build links with `cc` against `launcher.o`, a cached object
+that combines the process launcher, the runtime, and the parts of the Rust standard library they use.
+`run -t exe` and `test -t exe` always build this way.
+Embedders select it with `BuildOptions::with_lifetime(BuildLifetime::Disposable)`.
+
 ### WebAssembly
 
 Build a module from first-order SPSLow:
