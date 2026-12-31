@@ -532,8 +532,8 @@ impl LibraryBuilder<'_> {
         let runtime_build = directory.join("runtime");
         let build = BuildOptions { build_dir: runtime_build.clone(), ..self.options.clone() };
         build.prepare()?;
-        let cached = build.ensure_cached_runtime(&runtime_build, platform.triple())?;
-        std::fs::copy(&cached.staticlib, directory.join(name))?;
+        let archive = build.ensure_cached_runtime_archive(&runtime_build, platform.triple())?;
+        std::fs::copy(archive, directory.join(name))?;
         Ok(())
     }
 }

@@ -504,7 +504,7 @@ fn wasm_random_integers_use_the_host_generator_and_wrap_to_payload_width() {
 }
 
 #[test]
-fn wasm_sps_linked_module_imports_only_wasi_snapshot_preview1() {
+fn wasm_sps_linked_module_imports_only_wasi_and_omits_debug_information() {
     let fixture = Fixture::new();
     fixture.write(
         "main.zy",
@@ -530,6 +530,18 @@ fn wasm_sps_linked_module_imports_only_wasi_snapshot_preview1() {
         .map(|import| import.unwrap().module.to_owned())
         .collect();
     assert_eq!(import_modules, ["wasi_snapshot_preview1".to_owned()].into_iter().collect());
+
+    // The Rust standard library's debug information would dwarf the program,
+    // while function names keep traps readable.
+    let custom_sections = wasmparser::Parser::new(0)
+        .parse_all(&bytes)
+        .filter_map(|payload| match payload.unwrap() {
+            | wasmparser::Payload::CustomSection(section) => Some(section.name().to_owned()),
+            | _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(custom_sections.iter().any(|name| name == "name"), "{custom_sections:?}");
+    assert!(!custom_sections.iter().any(|name| name.starts_with(".debug")), "{custom_sections:?}");
 }
 
 #[test]

@@ -193,30 +193,25 @@ impl BuildOptions {
         let runtime_digest = crate::library::LibraryDigest::runtime(&self.runtime_dir)
             .map_err(NativeError::ReadRuntimeDirectory)?;
         let compiler_version = rustc_version()?;
+        let codegen = RUNTIME_CODEGEN.join("\0");
         let cache_key = crate::library::LibraryDigest::bytes(
-            format!("{runtime_digest}\0{target_triple}\0{compiler_version}").as_bytes(),
+            format!("{runtime_digest}\0{target_triple}\0{compiler_version}\0{codegen}").as_bytes(),
         );
-        let cache_root = runtime_cache_root();
-        let entry_dir = cache_root.join(&cache_key);
-        let cached = CachedRuntime::at(entry_dir.clone());
-        if cached.is_ready() {
-            return Ok(cached);
-        }
+        let cached = CachedRuntime::at(runtime_cache_root().join(cache_key));
 
-        static RUNTIME_CACHE_LOCK: Mutex<()> = Mutex::new(());
-        let _thread_guard = RUNTIME_CACHE_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-        if cached.is_ready() {
-            return Ok(cached);
-        }
+        static LOCK: Mutex<()> = Mutex::new(());
+        fill_cache_entry(
+            &LOCK,
+            &cached.dir,
+            || cached.is_ready(),
+            |stage_dir| Self::build_runtime(prepared_dir, target_triple, stage_dir, &cached),
+        )?;
+        Ok(cached)
+    }
 
-        std::fs::create_dir_all(&cache_root).map_err(NativeError::PrepareBuildDirectory)?;
-        let lock_dir = cache_root.join(format!(".{cache_key}.lock"));
-        let _process_guard = acquire_cache_lock(&lock_dir, || cached.is_ready())?;
-        if cached.is_ready() {
-            return Ok(cached);
-        }
-
-        let stage_dir = lock_dir.join("stage");
+    fn build_runtime(
+        prepared_dir: &Path, target_triple: &str, stage_dir: &Path, cached: &CachedRuntime,
+    ) -> Result<(), NativeError> {
         let machine_out = stage_dir.join("machine_out");
         std::fs::create_dir_all(&machine_out).map_err(NativeError::PrepareBuildDirectory)?;
         Self::write_machine_contract(&machine_out)?;
@@ -277,45 +272,72 @@ impl BuildOptions {
             &["feature=\"process-entry\""],
             &runtime_externs,
             None,
-            Some(&stage_dir),
+            Some(stage_dir),
             Some("pic"),
             &runtime_rlib,
         )?;
 
-        let runtime_staticlib = stage_dir.join("libzydeco_runtime.a");
-        let mut staticlib_cmd = Self::rustc_runtime_command(
-            &prepared_dir.join("stub.rs"),
-            "zydeco_runtime",
-            "staticlib",
-            target_triple,
-            &[],
-            &runtime_externs,
-            None,
-            Some(&stage_dir),
-            Some("pic"),
-            &runtime_staticlib,
-        );
-        staticlib_cmd
-            .arg("--remap-path-prefix")
-            .arg(format!("{}=/zydeco-runtime", prepared_dir.display()));
-        NativeTool::Rustc.run(&mut staticlib_cmd)?;
-
-        std::fs::create_dir_all(&entry_dir).map_err(NativeError::PrepareBuildDirectory)?;
+        std::fs::create_dir_all(&cached.dir).map_err(NativeError::PrepareBuildDirectory)?;
         for (source, destination) in [
             (&machine_rlib, &cached.machine_rlib),
             (&abi_rlib, &cached.abi_rlib),
             (&host_rlib, &cached.host_rlib),
             (&runtime_rlib, &cached.rlib),
-            (&runtime_staticlib, &cached.staticlib),
         ] {
             std::fs::copy(source, destination).map_err(NativeError::CopyRuntimeFile)?;
         }
-        std::fs::write(&cached.ready_marker, b"ok").map_err(NativeError::PrepareBuildDirectory)?;
-        Ok(cached)
+        std::fs::write(&cached.ready_marker, b"ok").map_err(NativeError::PrepareBuildDirectory)
+    }
+
+    /// Return the self-contained runtime archive that published libraries carry.
+    ///
+    /// The archive includes the Rust standard library, which makes it many times larger
+    /// than the rest of the entry. Executables link the `rlib` files and never request it.
+    pub(crate) fn ensure_cached_runtime_archive(
+        &self, prepared_dir: &Path, target_triple: &str,
+    ) -> Result<PathBuf, NativeError> {
+        let cached = self.ensure_cached_runtime(prepared_dir, target_triple)?;
+        let archive = cached.dir.join("libzydeco_runtime.a");
+
+        static LOCK: Mutex<()> = Mutex::new(());
+        fill_cache_entry(
+            &LOCK,
+            &archive,
+            || archive.is_file(),
+            |stage_dir| {
+                std::fs::create_dir_all(stage_dir).map_err(NativeError::PrepareBuildDirectory)?;
+                let staged = stage_dir.join("libzydeco_runtime.a");
+                let mut command = Self::rustc_runtime_command(
+                    &prepared_dir.join("stub.rs"),
+                    "zydeco_runtime",
+                    "staticlib",
+                    target_triple,
+                    &[],
+                    &[
+                        ("zydeco_machine", &cached.machine_rlib),
+                        ("zydeco_abi", &cached.abi_rlib),
+                        ("zydeco_host", &cached.host_rlib),
+                    ],
+                    None,
+                    Some(&cached.dir),
+                    Some("pic"),
+                    &staged,
+                );
+                command
+                    .arg("--remap-path-prefix")
+                    .arg(format!("{}=/zydeco-runtime", prepared_dir.display()));
+                NativeTool::Rustc.run(&mut command)?;
+                // The stage shares the cache's filesystem, so the archive appears complete.
+                std::fs::rename(&staged, &archive).map_err(NativeError::CopyRuntimeFile)
+            },
+        )?;
+        Ok(archive)
     }
 
     pub(crate) fn ensure_cached_wasm_runtime(&self) -> Result<CachedWasmRuntime, NativeError> {
-        let mut digest_input = format!("wasm32-wasip1\0{}", rustc_version()?).into_bytes();
+        let codegen = RUNTIME_CODEGEN.join("\0");
+        let mut digest_input =
+            format!("wasm32-wasip1\0{}\0{codegen}", rustc_version()?).into_bytes();
         let mut record_bundle = |path: &str, contents: &str| {
             digest_input.extend_from_slice(path.as_bytes());
             digest_input.push(0);
@@ -332,27 +354,20 @@ impl BuildOptions {
             record_bundle(source.path, source.contents);
         }
         let cache_key = crate::library::LibraryDigest::bytes(&digest_input);
-        let cache_root = runtime_cache_root().join("wasm32-wasip1");
-        let entry_dir = cache_root.join(&cache_key);
-        let cached = CachedWasmRuntime::at(entry_dir.clone());
-        if cached.is_ready() {
-            return Ok(cached);
-        }
+        let cached =
+            CachedWasmRuntime::at(runtime_cache_root().join("wasm32-wasip1").join(cache_key));
 
-        static WASM_CACHE_LOCK: Mutex<()> = Mutex::new(());
-        let _thread_guard = WASM_CACHE_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-        if cached.is_ready() {
-            return Ok(cached);
-        }
+        static LOCK: Mutex<()> = Mutex::new(());
+        fill_cache_entry(
+            &LOCK,
+            &cached.dir,
+            || cached.is_ready(),
+            |stage_dir| Self::build_wasm_runtime(stage_dir, &cached),
+        )?;
+        Ok(cached)
+    }
 
-        std::fs::create_dir_all(&cache_root).map_err(NativeError::PrepareBuildDirectory)?;
-        let lock_dir = cache_root.join(format!(".{cache_key}.lock"));
-        let _process_guard = acquire_cache_lock(&lock_dir, || cached.is_ready())?;
-        if cached.is_ready() {
-            return Ok(cached);
-        }
-
-        let stage_dir = lock_dir.join("stage");
+    fn build_wasm_runtime(stage_dir: &Path, cached: &CachedWasmRuntime) -> Result<(), NativeError> {
         let src_dir = stage_dir.join("src");
         Self::unpack_bundle(
             &src_dir.join("machine"),
@@ -413,7 +428,7 @@ impl BuildOptions {
             &host_rlib,
         )?;
 
-        std::fs::create_dir_all(&entry_dir).map_err(NativeError::PrepareBuildDirectory)?;
+        std::fs::create_dir_all(&cached.dir).map_err(NativeError::PrepareBuildDirectory)?;
         for (source, destination) in [
             (&machine_rlib, &cached.machine_rlib),
             (&abi_rlib, &cached.abi_rlib),
@@ -421,8 +436,7 @@ impl BuildOptions {
         ] {
             std::fs::copy(source, destination).map_err(NativeError::CopyRuntimeFile)?;
         }
-        std::fs::write(&cached.ready_marker, b"ok").map_err(NativeError::PrepareBuildDirectory)?;
-        Ok(cached)
+        std::fs::write(&cached.ready_marker, b"ok").map_err(NativeError::PrepareBuildDirectory)
     }
 
     fn write_machine_contract(machine_out: &Path) -> Result<(), NativeError> {
@@ -453,15 +467,8 @@ impl BuildOptions {
             "2024",
             "--target",
             target_triple,
-            "-C",
-            "opt-level=2",
-            "-C",
-            "codegen-units=1",
-            "-C",
-            "panic=abort",
-            "-C",
-            "lto=off",
         ]);
+        command.args(RUNTIME_CODEGEN.iter().flat_map(|option| ["-C", option]));
         if let Some(model) = relocation_model {
             command.args(["-C", &format!("relocation-model={model}")]);
         }
@@ -547,6 +554,10 @@ impl BuildOptions {
                 "panic=abort",
                 "-C",
                 "lto=off",
+                // Debug information of the Rust standard library outweighs the program.
+                // Function names stay, so traps remain readable.
+                "-C",
+                "strip=debuginfo",
                 "-C",
                 "target-feature=+tail-call",
                 "-C",
@@ -575,7 +586,6 @@ pub(crate) struct CachedRuntime {
     pub(crate) abi_rlib: PathBuf,
     pub(crate) host_rlib: PathBuf,
     pub(crate) rlib: PathBuf,
-    pub(crate) staticlib: PathBuf,
     ready_marker: PathBuf,
 }
 
@@ -586,7 +596,6 @@ impl CachedRuntime {
             abi_rlib: dir.join("libzydeco_abi.rlib"),
             host_rlib: dir.join("libzydeco_host.rlib"),
             rlib: dir.join("libzydeco_runtime.rlib"),
-            staticlib: dir.join("libzydeco_runtime.a"),
             ready_marker: dir.join(".ready"),
             dir,
         }
@@ -598,7 +607,6 @@ impl CachedRuntime {
             && self.abi_rlib.is_file()
             && self.host_rlib.is_file()
             && self.rlib.is_file()
-            && self.staticlib.is_file()
     }
 }
 
@@ -637,6 +645,39 @@ impl Drop for CacheLockGuard {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+}
+
+/// Code generation options of every cached runtime crate, and part of each cache key.
+///
+/// `lto=off` keeps exports that only generated objects reference.
+/// Without LTO nothing reads LLVM bitcode, which `rustc` would otherwise embed.
+const RUNTIME_CODEGEN: [&str; 5] =
+    ["opt-level=2", "codegen-units=1", "panic=abort", "lto=off", "embed-bitcode=no"];
+
+/// Build the cache item at `path` unless it is ready, at most once across threads and processes.
+///
+/// `build` receives a staging path beside the item. The path does not exist yet,
+/// and it is removed afterwards even when the build fails.
+fn fill_cache_entry(
+    threads: &Mutex<()>, path: &Path, is_ready: impl Fn() -> bool,
+    build: impl FnOnce(&Path) -> Result<(), NativeError>,
+) -> Result<(), NativeError> {
+    if is_ready() {
+        return Ok(());
+    }
+    let _thread_guard = threads.lock().unwrap_or_else(|poison| poison.into_inner());
+    if is_ready() {
+        return Ok(());
+    }
+    let parent = path.parent().expect("cache items live below the cache root");
+    let name = path.file_name().expect("cache items are named").to_string_lossy();
+    std::fs::create_dir_all(parent).map_err(NativeError::PrepareBuildDirectory)?;
+    let lock_dir = parent.join(format!(".{name}.lock"));
+    let _process_guard = acquire_cache_lock(&lock_dir, &is_ready)?;
+    if is_ready() {
+        return Ok(());
+    }
+    build(&lock_dir.join("stage"))
 }
 
 fn runtime_cache_root() -> PathBuf {

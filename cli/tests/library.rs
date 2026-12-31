@@ -834,3 +834,34 @@ int main(void) {
     );
     Fixture::success(&Fixture::run(&executable));
 }
+
+/// The archive bundles the Rust standard library, which executables never link from it.
+#[test]
+fn only_library_builds_compile_the_runtime_archive() {
+    let fixture = Fixture::new();
+    let cache = fixture.directory.path().join("cache");
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let build = |source: &str, target: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_zydeco"))
+            .current_dir(fixture.directory.path())
+            .env("ZYDECO_RUNTIME_CACHE_DIR", &cache)
+            .arg("build")
+            .arg(workspace.join(source))
+            .args(["--target", target, "--build-dir", target, "--runtime-dir"])
+            .arg(Fixture::runtime())
+            .output()
+            .unwrap();
+        Fixture::success(&output);
+    };
+    let archives = || {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("libzydeco_runtime.a").is_file())
+            .collect::<Vec<_>>()
+    };
+
+    build("lib/tests/demos/abort.zy", "exe");
+    assert_eq!(archives(), [false], "one entry without the archive");
+    build("lib/ffi/arithmetic.zy", "staticlib");
+    assert_eq!(archives(), [true], "the same entry gains the archive");
+}

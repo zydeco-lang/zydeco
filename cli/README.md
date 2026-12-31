@@ -119,6 +119,9 @@ See the [shared model contract](../DESIGN.md#shared-rust-runtime-crates) for com
 Cached runtime compilation uses optimization level 2, single codegen-unit emission,
 PIC relocation, aborting panics, and `lto = "off"` to preserve exports referenced
 by generated object files while linking warm executables directly through `rustc`.
+Since nothing links with LTO, the cached crates omit LLVM bitcode.
+The self-contained `libzydeco_runtime.a` includes the Rust standard library,
+which makes it far larger than the other cached files, so only [C library](#c-libraries) builds add it to the cache.
 The `native_model` module of `suite` checks cached and release runtime linking and execution.
 
 ### WebAssembly
@@ -131,6 +134,7 @@ zydeco build path/to/main.zy --target wasm-sps --build-dir build
 
 The command links `build/main.sps.wasm`,
 a standalone WASI (`wasm32-wasip1`) module importing only `wasi_snapshot_preview1`.
+The module keeps function names for readable traps and omits debug information.
 Use `run -t wasm-sps` for compilation and execution, or run an existing module directly with `wasmtime`:
 
 ```sh

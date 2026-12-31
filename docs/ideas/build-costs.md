@@ -12,21 +12,8 @@ Anything not described as measured is an estimate.
 
 [Native linking](../../cli/README.md#native-executables) compiles the runtime once,
 caches it, and links each program against the cached copy.
-For a small demo, the first native build took about 1.7 s
+For a small demo, the first native build took about 1.5 s
 and later ones 0.2 s. [`native.rs`](../../cli/src/native.rs) owns both steps.
-
-### A slimmer runtime cache
-
-Each native cache entry measured 21.4 MB, and 19 MB of that is `libzydeco_runtime.a`.
-Only C libraries and Zydeco units need this archive; linking an executable uses the `.rlib` files.
-Build the archive when the first library build asks for it.
-
-The remaining `.rlib` files carry LLVM bitcode, which the `lto=off` link never reads.
-Passing `-C embed-bitcode=no` and omitting the archive reduced an entry to 1 MB,
-and the linked program still ran correctly.
-WebAssembly output has a similar surplus: `-C strip=debuginfo` reduced a minimal module from 2.36 MB to 0.2 MB,
-because the debug information of the Rust standard library dominated it.
-Decide first whether anyone debugs these modules with source locations.
 
 ### Disposable builds for tests
 
