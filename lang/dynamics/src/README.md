@@ -21,7 +21,7 @@ to compare them with the reference semantics.
 
 The crate is intentionally small and tightly scoped:
 
-- Public runtime modules: `env` (persistent radix-trie environments keyed by `zydeco_ir::VarId`),
+- Public runtime modules: `env` (persistent radix-trie environments keyed by the variables of one language),
   `syntax` (semantic values `SemValue`, `ThunkBody`, host continuations `ProgKont`, and `Runtime`),
   `host` (the `Host` of an evaluation with its streams, access, and limits, and host-owned values),
   `builtin` (registry for runtime builtin primitives), `foreign` (checked foreign call plans

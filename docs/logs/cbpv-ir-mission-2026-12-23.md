@@ -500,9 +500,9 @@ To keep conclusions honest, separate two independent variables in every report:
     `SplitCtor`) to eliminate the `50.3 MB` return-boxing residual in `tree_sum_i64(20)`.
   - [ ] **M8:** Implement `DirectCallRet` Bounded Stack Discipline inference, `SpsLowValidator` checking,
     and Cranelift/Wasm direct call/return emission with `GcWord`-only shadow-stack roots (`fib(34)`).
-  - [ ] **M9:** Add an executable `SPSLow` abstract-machine oracle to `m5_differential_cbpv.rs`,
-    evaluate `stage_dispatch_k` dynamic-arm dispatch options, and fold the four-axis decision framework plus M3
-    and M6–M8 evidence into the *Stack-Passing Style* paper.
+  - [ ] **M9:** Evaluate `stage_dispatch_k` dynamic-arm dispatch options,
+    and fold the four-axis decision framework plus M3 and M6–M8 evidence into the *Stack-Passing Style* paper.
+    `m5_differential_cbpv.rs` already has the executable `SPSLow` abstract-machine oracle.
 
 ## 6. Session Log
 

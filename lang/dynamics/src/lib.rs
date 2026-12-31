@@ -2,7 +2,7 @@
 
 pub use zydeco_ir as ir;
 
-/// Persistent radix-trie lexical environments keyed by [`zydeco_ir::VarId`].
+/// Persistent radix-trie lexical environments keyed by the variables of one language.
 pub mod env;
 /// Dynamic runtime values, host continuations, and state.
 pub mod syntax;

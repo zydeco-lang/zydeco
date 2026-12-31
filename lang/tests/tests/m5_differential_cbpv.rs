@@ -1,10 +1,11 @@
-//! 4-oracle deterministic differential property/fuzz test suite for Milestone M5.
+//! 5-oracle deterministic differential property/fuzz test suite for Milestone M5.
 //!
 //! Generates 84 closed, well-typed Zydeco programs (core CBPV and `@[cbv]`) via `SplitMix64`,
 //! validates SPS (`FragmentProgram::validate`) and SPSLow (`SpsLowProgram::validate`, including
 //! entry and protocol checks) across `br`, `dup`, and `full` with `none` and `default` plans,
-//! interprets all 84 with `zydeco-dynamics`, and executes 24 representative programs natively via
-//! Cranelift across `(br, none)`, `(br, default)`, `(dup, default)`, and `Boxed` vs `Local`.
+//! evaluates both on the stack machine of `zydeco-dynamics` and compares them with its reference
+//! interpreter, and executes 24 representative programs natively via Cranelift across `(br, none)`,
+//! `(br, default)`, `(dup, default)`, and `Boxed` vs `Local`.
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
