@@ -22,9 +22,13 @@ impl Fixture {
     }
 
     fn source_with_passes(name: &str, passes: SpsPlan) -> SpsLowProgram {
+        Self::lower(name, CommandCompiler::default().with_sps_passes(passes))
+    }
+
+    fn lower(name: &str, compiler: CommandCompiler) -> SpsLowProgram {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/tests/core").join(name);
-        CommandCompiler::default().with_sps_passes(passes).lower(&path).unwrap().sps_low
+        compiler.lower(&path).unwrap().sps_low
     }
 
     fn before_localization() -> SpsLowProgram {
@@ -443,6 +447,14 @@ fn source_protocols_survive_normalization_and_closure_conversion() {
             }
         };
         assert!(found, "missing {required}");
+    }
+}
+
+#[test]
+fn contified_loops_no_longer_declare_their_former_return() {
+    for fragment in [SpsFragment::BranchJoin, SpsFragment::Duplicating] {
+        let compiler = CommandCompiler::default().with_sps_fragment(fragment);
+        Fixture::lower("contified-loops.zy", compiler).validate().unwrap();
     }
 }
 

@@ -248,6 +248,9 @@ and spends at most `MAX_CONTIFIED_CLONES = 8` clones across the program.
 Single-site rewrites do not consume this budget.
 Every 1-arg join procedure records `StackProtocol::Argument(pat_proto, StackProtocol::Unknown)` in `compu_protocols`
 from the continuation binder's `pattern_protocols`, preserving source protocol evidence across closure conversion.
+The cloned loop runs on the stack below the removed `Kont` and no longer returns to it.
+Its nested helpers therefore keep only the arguments of their recorded protocols, above an unknown rest,
+and the interface of its `CoCase` becomes unknown.
 
 ## Consumer Demands
 

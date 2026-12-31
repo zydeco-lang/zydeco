@@ -1,0 +1,52 @@
+-- `contify` moves what follows a loop into the loop, which then runs on the stack of its caller.
+-- Both callers here return a `Unit`, so nothing in their loops may still declare a returned `Int`:
+-- neither the loop nested in the first one nor the codata interface of the second one.
+param (/process) : @(import("../../std/builtin.zy")) in
+let (/int) = @(import("../../std/primitive/package.zy")) in
+begin
+  def fix nested (n : Int) : Ret Unit =
+    ! int/lt (Ret Unit) n 1 { ret () } {
+      let fix outer (x : Int) : Ret Int =
+        ! int/lt (Ret Int) x 1 {
+          let fix inner (y : Int) : Ret Int =
+            ! int/lt (Ret Int) y 1 { ret y } {
+              do z <- ! int/sub y 1;
+              ! inner z
+            }
+          in
+          ! inner 2
+        } {
+          do y <- ! int/sub x 1;
+          ! outer y
+        }
+      in
+      do m <- ! outer n;
+      ! nested m
+    }
+  that
+
+  def Count : CType =
+    codata
+    | .down : Int -> Ret Int
+    end
+  that
+  def fix observed (n : Int) : Ret Unit =
+    ! int/lt (Ret Unit) n 1 { ret () } {
+      let fix count : Count =
+        comatch
+        | .down x =>
+          ! int/lt (Ret Int) x 1 { ret x } {
+            do y <- ! int/sub x 1;
+            ! count .down y
+          }
+        end
+      in
+      do m <- ! count .down n;
+      ! observed m
+    }
+  that
+
+  do _ <- ! nested 2;
+  do _ <- ! observed 2;
+  ! process/exit 0
+end

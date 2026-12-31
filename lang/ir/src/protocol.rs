@@ -255,6 +255,23 @@ impl StackProtocol {
             | (known, _) => known,
         })
     }
+
+    /// The same arguments above an unknown rest, for a consumer that moves onto another stack.
+    pub fn with_unknown_rest(self) -> Self {
+        zydeco_foundation::stack::maybe_grow(|| match self {
+            | Self::Forall(parameter, body) => {
+                Self::Forall(parameter, Box::new(body.with_unknown_rest()))
+            }
+            | Self::Argument(value, rest) => {
+                Self::Argument(value, Box::new(rest.with_unknown_rest()))
+            }
+            | Self::Tag(tag, rest) => Self::Tag(tag, Box::new(rest.with_unknown_rest())),
+            // The observations of an interface end in the former rest as well.
+            | Self::Unknown | Self::Parameter(_) | Self::Continuation(_) | Self::Codata(_) => {
+                Self::Unknown
+            }
+        })
+    }
 }
 
 impl fmt::Display for ValueProtocol {

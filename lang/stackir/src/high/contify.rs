@@ -300,11 +300,14 @@ struct TailRecBody {
     self_calls: usize,
     compu_count: usize,
     returns: Vec<(CompuId, ValueId)>,
+    /// The codata case and nested procedures, whose protocols end in the return of this body.
+    protocol_nodes: Vec<CompuId>,
 }
 
 impl TailRecBody {
     fn analyze(arena: &SpsInnerArena, procedure: DefId, body: CompuId) -> Option<Self> {
         let (arity, core) = peel_let_arg_arity(arena, body);
+        let mut protocol_nodes = Vec::new();
         let (prefix, mut work) = if arity > 0 {
             (CallPrefix::Plain(arity), vec![core])
         } else if let Computation::CoCase(SCoMatch { scrut, arms }) = &arena.compus[&core]
@@ -320,6 +323,7 @@ impl TailRecBody {
                 }
                 roots.push(arm_core);
             }
+            protocol_nodes.push(core);
             (CallPrefix::CoCase(arm_map), roots)
         } else {
             return None;
@@ -344,6 +348,7 @@ impl TailRecBody {
                     }
                     let (inner_arity, inner_core) = peel_let_arg_arity(arena, *inner_body);
                     inner_procs.insert(*inner_p, (inner_arity, 0));
+                    protocol_nodes.push(cid);
                     work.push(*inner_tail);
                     work.push(inner_core);
                 }
@@ -409,7 +414,7 @@ impl TailRecBody {
         {
             return None;
         }
-        Some(Self { prefix, self_calls, compu_count, returns })
+        Some(Self { prefix, self_calls, compu_count, returns, protocol_nodes })
     }
 }
 
@@ -540,6 +545,14 @@ impl RecContifyFolder<'_> {
         self.arena.admin.remark(site, Rule::ContinuationMoved);
         if cand.external_calls > 1 {
             self.clones_remaining -= 1;
+        }
+
+        // The copy runs on the stack below the continuation and passes its results to the join,
+        // so its protocols can no longer end in a return.
+        for id in exits.protocol_nodes {
+            if let Some(protocol) = self.arena.inner.compu_protocols.get_mut(id) {
+                *protocol = std::mem::take(protocol).with_unknown_rest();
+            }
         }
 
         let continuation_site = self.arena.admin.term_site(cur);
