@@ -357,11 +357,6 @@ impl<'a> FreshenCopy<'a> {
         self.subst.iter().rev().find_map(|&(old, new)| (old == def).then_some(new)).unwrap_or(def)
     }
 
-    fn alloc_like(&mut self, def: DefId) -> DefId {
-        let name = self.arena.admin.def_name(&def);
-        self.arena.admin.alloc_def(name)
-    }
-
     fn advance(&mut self, mut frame: FreshenFrame) -> Step<Self> {
         if let Some(slot) = frame.layer.slot(frame.position) {
             let input = slot.source();
@@ -385,7 +380,7 @@ impl Folder for FreshenCopy<'_> {
         let layer = match source {
             | EntityId::Pattern(id) => match self.arena.inner.vpats[&id].clone() {
                 | ValuePattern::Var(def) => {
-                    let fresh = self.alloc_like(def);
+                    let fresh = self.arena.admin.alloc_like(def);
                     self.subst.push((def, fresh));
                     Layer::Pattern(ValuePattern::Var(fresh))
                 }
@@ -402,7 +397,7 @@ impl Folder for FreshenCopy<'_> {
                 }
                 | Computation::Ext(CompuExt::LetProc(mut let_proc)) => {
                     let old = let_proc.procedure;
-                    let fresh = self.alloc_like(old);
+                    let fresh = self.arena.admin.alloc_like(old);
                     let_proc.procedure = fresh;
                     if let_proc.recursive {
                         self.subst.push((old, fresh));
@@ -413,7 +408,7 @@ impl Folder for FreshenCopy<'_> {
                 }
                 | Computation::Ext(CompuExt::Fix(mut fix)) => {
                     let old = fix.param;
-                    let fresh = self.alloc_like(old);
+                    let fresh = self.arena.admin.alloc_like(old);
                     fix.param = fresh;
                     pending_def = Some((old, fresh));
                     Layer::Computation(fix.into())

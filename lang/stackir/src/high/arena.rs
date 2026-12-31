@@ -121,14 +121,26 @@ impl SpsProgram {
     }
 }
 
+/// A frame to name, and the site of the stack let-binding that named it before.
+pub(crate) type NamedFrame = (StackId, Option<ir::TermId>);
+
 impl SpsArena {
     /// Wrap `tail` in stack let-bindings naming `frames`, the first outermost.
     pub(crate) fn name_frames(
-        &mut self, frames: Vec<StackId>, tail: CompuId, site: Option<ir::TermId>,
+        &mut self, frames: Vec<NamedFrame>, tail: CompuId, site: Option<ir::TermId>,
     ) -> CompuId {
-        frames.into_iter().rev().fold(tail, |tail, frame| {
-            Let { binder: StackVar, bindee: frame, tail }.build(self, site)
+        frames.into_iter().rev().fold(tail, |tail, (bindee, named)| {
+            Let { binder: StackVar, bindee, tail }.build(self, named.or(site))
         })
+    }
+
+    /// Another definition of the variable that a pattern binds, or a new one if it binds no single
+    /// variable.
+    pub(crate) fn variable_like(&mut self, pattern: VPatId, name: &str) -> DefId {
+        match self.inner.vpats[&pattern] {
+            | ValuePattern::Var(original) => self.admin.alloc_renamed(original, VarName::new(name)),
+            | _ => self.admin.alloc_def(VarName::new(name)),
+        }
     }
 }
 

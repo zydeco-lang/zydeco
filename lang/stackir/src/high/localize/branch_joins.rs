@@ -473,6 +473,7 @@ impl BranchJoinFolder<'_> {
                 } else {
                     Some(leaf.payload.expect("payload checked"))
                 };
+                let site = self.arena.admin.term_site(leaf.ret_compu);
                 let call =
                     build_call_proc(self.arena, self.fragment, factored.procedure, arg, site);
                 self.arena.inner.compus.replace_existing(leaf.ret_compu, call);
@@ -497,7 +498,9 @@ impl BranchJoinFolder<'_> {
         }
 
         if let Some(non_direct) = non_direct {
-            self.install_non_direct_dispatch(branch, non_direct, &kont_arms, &arm_procs, site);
+            self.install_non_direct_dispatch(
+                branch, non_direct, kont_pat, &kont_arms, &arm_procs, site,
+            );
         }
 
         let mut wrapped = guard_branch(self.arena, self.fragment, branch, site);
@@ -520,12 +523,14 @@ impl BranchJoinFolder<'_> {
     }
 
     fn install_non_direct_dispatch(
-        &mut self, branch: CompuId, non_direct: NonDirectArm, kont_arms: &[KontCtorArm],
-        arm_procs: &[Option<FactoredArm>], site: Option<crate::ir::TermId>,
+        &mut self, branch: CompuId, non_direct: NonDirectArm, kont_pat: VPatId,
+        kont_arms: &[KontCtorArm], arm_procs: &[Option<FactoredArm>],
+        site: Option<crate::ir::TermId>,
     ) {
         let NonDirectArm { arm_index, arm_tail, placement } = non_direct;
         match placement {
             | NonDirectPlacement::SingleDirectReturn(ret_compu, scrut) => {
+                let site = self.arena.admin.term_site(ret_compu);
                 let dispatch = build_dispatch_match(
                     self.arena,
                     self.fragment,
@@ -537,13 +542,25 @@ impl BranchJoinFolder<'_> {
                 self.arena.inner.compus.replace_existing(ret_compu, dispatch);
             }
             | NonDirectPlacement::SingleBareConsumer => {
-                let dispatch_kont =
-                    build_dispatch_kont(self.arena, self.fragment, kont_arms, arm_procs, site);
+                let dispatch_kont = build_dispatch_kont(
+                    self.arena,
+                    self.fragment,
+                    kont_pat,
+                    kont_arms,
+                    arm_procs,
+                    site,
+                );
                 replace_single_bare_ambient(self.arena, arm_tail, dispatch_kont);
             }
             | NonDirectPlacement::LeadingAmbientGuard => {
-                let dispatch_kont =
-                    build_dispatch_kont(self.arena, self.fragment, kont_arms, arm_procs, site);
+                let dispatch_kont = build_dispatch_kont(
+                    self.arena,
+                    self.fragment,
+                    kont_pat,
+                    kont_arms,
+                    arm_procs,
+                    site,
+                );
                 let Computation::LetStack(Let { tail: inner, .. }) =
                     self.arena.inner.compus[&arm_tail]
                 else {
@@ -555,8 +572,14 @@ impl BranchJoinFolder<'_> {
                 );
             }
             | NonDirectPlacement::FullWrap => {
-                let dispatch_kont =
-                    build_dispatch_kont(self.arena, self.fragment, kont_arms, arm_procs, site);
+                let dispatch_kont = build_dispatch_kont(
+                    self.arena,
+                    self.fragment,
+                    kont_pat,
+                    kont_arms,
+                    arm_procs,
+                    site,
+                );
                 let wrapped = Let { binder: StackVar, bindee: dispatch_kont, tail: arm_tail }
                     .build(self.arena, site);
                 set_branch_arm_tail(&mut self.arena.inner, branch, arm_index, wrapped);
@@ -646,6 +669,7 @@ impl BranchJoinFolder<'_> {
         let NonDirectArm { arm_index, arm_tail, placement } = non_direct;
         match placement {
             | NonDirectPlacement::SingleDirectReturn(ret_compu, thunk) => {
+                let site = self.arena.admin.term_site(ret_compu);
                 let stack = StackVar.build(self.arena, site);
                 self.arena.inner.compus.replace_existing(ret_compu, SForce { thunk, stack }.into());
             }
@@ -704,6 +728,7 @@ impl BranchJoinFolder<'_> {
         }
 
         for (ret_compu, items) in returns {
+            let site = self.arena.admin.term_site(ret_compu);
             let call = build_call_proc_args(self.arena, self.fragment, join_def, &items, site);
             self.arena.inner.compus.replace_existing(ret_compu, call);
         }
@@ -754,6 +779,7 @@ impl BranchJoinFolder<'_> {
         };
 
         for (ret_compu, ret_value) in returns {
+            let site = self.arena.admin.term_site(ret_compu);
             let arg = if zero_arg { None } else { Some(ret_value) };
             let call = build_call_proc(self.arena, self.fragment, join_def, arg, site);
             self.arena.inner.compus.replace_existing(ret_compu, call);
@@ -783,6 +809,7 @@ struct FactoredArm {
 }
 
 struct KontCtorArm {
+    binder: VPatId,
     ctor: CtorIdx,
     pay_pat: VPatId,
     tail: CompuId,
@@ -869,6 +896,7 @@ fn match_case_of_join(
         }
         let zero_arg = pay_pat.vars(arena).0.is_empty();
         parsed.push(KontCtorArm {
+            binder: arm.binder,
             ctor: ctor.clone(),
             pay_pat: *pay_pat,
             tail: arm.tail,
@@ -1295,23 +1323,25 @@ fn build_dispatch_match(
 ) -> Computation {
     let mut arms = Vec::with_capacity(kont_arms.len());
     for (kont_arm, proc_entry) in kont_arms.iter().zip(arm_procs) {
+        let arm_site = arena.admin.pattern_site(kont_arm.binder);
+        let pay_site = arena.admin.pattern_site(kont_arm.pay_pat);
         let (arm_binder, arm_tail) = match proc_entry {
             | Some(factored) => {
                 if factored.zero_arg {
-                    let hole: VPatId = Hole.build(arena, None);
-                    let pat: VPatId = Ctor(kont_arm.ctor.clone(), hole).build(arena, None);
+                    let hole: VPatId = Hole.build(arena, pay_site);
+                    let pat: VPatId = Ctor(kont_arm.ctor.clone(), hole).build(arena, arm_site);
                     let call = build_call_proc(arena, fragment, factored.procedure, None, site)
                         .build(arena, site);
                     (pat, call)
                 } else {
-                    let pay_def = arena.admin.alloc_def(VarName::new("payload"));
-                    let pay_pat: VPatId = pay_def.build(arena, None);
+                    let pay_def = arena.variable_like(kont_arm.pay_pat, "payload");
+                    let pay_pat: VPatId = pay_def.build(arena, pay_site);
                     if let Some(proto) =
                         arena.inner.pattern_protocols.get(kont_arm.pay_pat).cloned()
                     {
                         arena.inner.pattern_protocols.insert_new(pay_pat, proto);
                     }
-                    let pat: VPatId = Ctor(kont_arm.ctor.clone(), pay_pat).build(arena, None);
+                    let pat: VPatId = Ctor(kont_arm.ctor.clone(), pay_pat).build(arena, arm_site);
                     let pay_val: ValueId = pay_def.build(arena, site);
                     let call =
                         build_call_proc(arena, fragment, factored.procedure, Some(pay_val), site)
@@ -1320,7 +1350,8 @@ fn build_dispatch_match(
                 }
             }
             | None => {
-                let pat: VPatId = Ctor(kont_arm.ctor.clone(), kont_arm.pay_pat).build(arena, None);
+                let pat: VPatId =
+                    Ctor(kont_arm.ctor.clone(), kont_arm.pay_pat).build(arena, arm_site);
                 (pat, kont_arm.tail)
             }
         };
@@ -1337,10 +1368,10 @@ fn build_dispatch_match(
 }
 
 fn build_dispatch_kont(
-    arena: &mut SpsArena, fragment: SpsFragment, kont_arms: &[KontCtorArm],
+    arena: &mut SpsArena, fragment: SpsFragment, kont_pat: VPatId, kont_arms: &[KontCtorArm],
     arm_procs: &[Option<FactoredArm>], site: Option<crate::ir::TermId>,
 ) -> StackId {
-    let scrut_def = arena.admin.alloc_def(VarName::new("dispatch"));
+    let scrut_def = arena.variable_like(kont_pat, "dispatch");
     let binder: VPatId = scrut_def.build(arena, None);
     let scrut: ValueId = scrut_def.build(arena, site);
     let body =
@@ -1660,7 +1691,7 @@ fn wrap_hoisted_stack(
 fn build_force_kont(
     arena: &mut SpsArena, kont_pat: VPatId, site: Option<crate::ir::TermId>,
 ) -> StackId {
-    let z_fresh = arena.admin.alloc_def(VarName::new("force_fn"));
+    let z_fresh = arena.variable_like(kont_pat, "force_fn");
     let binder: VPatId = z_fresh.build(arena, None);
     if let Some(proto) = arena.inner.pattern_protocols.get(kont_pat).cloned() {
         arena.inner.pattern_protocols.insert_new(binder, proto);

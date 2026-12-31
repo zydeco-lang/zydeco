@@ -124,8 +124,10 @@ impl UncurryFolder<'_> {
         let m = shape.inner_args.len();
         let site = self.arena.admin.term_site(let_id);
         let f_name = self.arena.admin.def_name(&f_def);
-        let worker_def =
-            self.arena.admin.alloc_def(VarName::new(format!("{}_worker", f_name.as_str())));
+        let worker_def = self
+            .arena
+            .admin
+            .alloc_renamed(f_def, VarName::new(format!("{}_worker", f_name.as_str())));
 
         let outer_proto = match self.arena.inner.value_protocols.get(let_val.bindee) {
             | Some(ValueProtocol::Thunk(stack)) => Some((**stack).clone()),
@@ -201,8 +203,10 @@ impl UncurryFolder<'_> {
 
         let site = self.arena.admin.term_site(fix_id);
         let f_name = self.arena.admin.def_name(&fix.param);
-        let worker_def =
-            self.arena.admin.alloc_def(VarName::new(format!("{}_worker", f_name.as_str())));
+        let worker_def = self
+            .arena
+            .admin
+            .alloc_renamed(fix.param, VarName::new(format!("{}_worker", f_name.as_str())));
 
         let outer_proto = self.arena.inner.compu_protocols.get(fix_id).cloned();
         let inner_proto = match self.arena.inner.value_protocols.get(shape.inner_closure) {
@@ -242,7 +246,7 @@ impl UncurryFolder<'_> {
             let stack = rebuild_saturated_stack(&mut self.arena.inner, sat_init);
             CallProc { procedure: worker_def, stack }.build(self.arena, site)
         } else {
-            let wrap_def = self.arena.admin.alloc_def(f_name);
+            let wrap_def = self.arena.admin.alloc_like(fix.param);
             let wrap_pat: VPatId = wrap_def.build(self.arena, None);
             if let Some(proto) = self.arena.inner.value_protocols.get(wrapper).cloned() {
                 self.arena.inner.pattern_protocols.insert_new(wrap_pat, proto);
@@ -404,11 +408,10 @@ fn build_forwarding_wrapper(
     let mut fresh_defs = Vec::with_capacity(arg_pats.len());
     let mut fresh_pats = Vec::with_capacity(arg_pats.len());
     for &orig_pat in arg_pats {
-        let name = match arena.inner.vpats[&orig_pat] {
-            | ValuePattern::Var(def) => arena.admin.def_name(&def),
-            | _ => VarName::new("arg"),
+        let fresh = match arena.inner.vpats[&orig_pat] {
+            | ValuePattern::Var(def) => arena.admin.alloc_like(def),
+            | _ => arena.admin.alloc_def(VarName::new("arg")),
         };
-        let fresh = arena.admin.alloc_def(name);
         let pat: VPatId = fresh.build(arena, None);
         if let Some(proto) = arena.inner.pattern_protocols.get(orig_pat).cloned() {
             arena.inner.pattern_protocols.insert_new(pat, proto);

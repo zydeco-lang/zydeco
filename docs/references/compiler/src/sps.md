@@ -133,6 +133,8 @@ in evaluation order.
 Closures and coproduct branches receive fresh ambient-stack nodes.
 Definitions retain their identity, and generated patterns and terms retain their typed source sites
 and applicable protocols.
+Every value, stack, and computation that a later pass builds carries the site
+of the node it was made for; patterns that a pass invents have none.
 Erased witnesses and type applications produce no runtime nodes.
 Irrefutable constructor bindings left by static value elimination become explicit coproduct matches here,
 including when optional normalization is disabled.

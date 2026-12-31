@@ -159,6 +159,7 @@ enum CallPrefix {
 
 #[derive(Clone)]
 struct TailRecProc {
+    binding: CompuId,
     procedure: DefId,
     prefix: CallPrefix,
     body: CompuId,
@@ -178,28 +179,27 @@ fn peel_let_arg_arity(arena: &SpsInnerArena, mut body: CompuId) -> (usize, Compu
     (arity, body)
 }
 
+/// The frames of a call that belong to `prefix`, the first outermost, and the stack below them.
 fn match_prefix_stack(
     arena: &SpsInnerArena, stack: StackId, prefix: &CallPrefix,
-) -> Option<(Option<DtorIdx>, Vec<ValueId>, StackId)> {
-    let (entry_dtor, arity, mut cur) = match prefix {
-        | CallPrefix::Plain(k) => (None, *k, stack),
+) -> Option<(Vec<StackId>, StackId)> {
+    let (mut frames, arity, mut cur) = match prefix {
+        | CallPrefix::Plain(k) => (Vec::with_capacity(*k), *k, stack),
         | CallPrefix::CoCase(map) => {
             let Stack::Tag(Cons(dtor, rest)) = &arena.stacks[&stack] else {
                 return None;
             };
-            let &k = map.get(&dtor.idx)?;
-            (Some(dtor.clone()), k, *rest)
+            (vec![stack], *map.get(&dtor.idx)?, *rest)
         }
     };
-    let mut args = Vec::with_capacity(arity);
     for _ in 0..arity {
-        let Stack::Arg(Cons(val, rest)) = arena.stacks[&cur] else {
+        let Stack::Arg(Cons(_, rest)) = arena.stacks[&cur] else {
             return None;
         };
-        args.push(val);
+        frames.push(cur);
         cur = rest;
     }
-    Some((entry_dtor, args, cur))
+    Some((frames, cur))
 }
 
 fn count_reachable_proc_calls(arena: &SpsInnerArena, root: CompuId) -> HashMap<DefId, usize> {
@@ -276,7 +276,7 @@ fn collect_tail_rec_candidates(
         if external_calls == 1 || ((2..=4).contains(&external_calls) && small_closed_loop) {
             out.insert(
                 procedure,
-                TailRecProc { procedure, prefix: exits.prefix, body, external_calls },
+                TailRecProc { binding: id, procedure, prefix: exits.prefix, body, external_calls },
             );
         }
     }
@@ -340,7 +340,7 @@ impl TailRecBody {
                 }
                 | Computation::Ext(CompuExt::CallProc(CallProc { procedure: target, stack })) => {
                     if *target == procedure {
-                        let (_, _, tail_stack) = match_prefix_stack(arena, *stack, &prefix)?;
+                        let (_, tail_stack) = match_prefix_stack(arena, *stack, &prefix)?;
                         if !matches!(arena.stacks[&tail_stack], Stack::Var(StackVar)) {
                             return None;
                         }
@@ -491,7 +491,7 @@ impl RecContifyFolder<'_> {
         if let Computation::Ext(CompuExt::CallProc(CallProc { procedure, stack })) = compu {
             if !self.active_proc_bodies.contains(&procedure)
                 && let Some(cand) = self.candidates.get(&procedure).cloned()
-                && let Some(rewritten) = self.try_contify_call(&cand, stack)
+                && let Some(rewritten) = self.try_contify_call(&cand, stack, id)
             {
                 return rewritten;
             }
@@ -502,8 +502,11 @@ impl RecContifyFolder<'_> {
         id
     }
 
-    fn try_contify_call(&mut self, cand: &TailRecProc, stack: StackId) -> Option<CompuId> {
-        let (entry_dtor, args, cur) = match_prefix_stack(&self.arena.inner, stack, &cand.prefix)?;
+    fn try_contify_call(
+        &mut self, cand: &TailRecProc, stack: StackId, call: CompuId,
+    ) -> Option<CompuId> {
+        let site = self.arena.admin.term_site(call);
+        let (frames, cur) = match_prefix_stack(&self.arena.inner, stack, &cand.prefix)?;
         let Stack::Ext(StackExt::Kont(Kont { binder: kont_pat, body: kont_body })) =
             self.arena.inner.stacks[&cur]
         else {
@@ -514,8 +517,10 @@ impl RecContifyFolder<'_> {
         }
 
         let base_name = self.arena.admin.def_name(&cand.procedure);
-        let p_local =
-            self.arena.admin.alloc_def(VarName::new(format!("{}_local", base_name.as_str())));
+        let p_local = self
+            .arena
+            .admin
+            .alloc_renamed(cand.procedure, VarName::new(format!("{}_local", base_name.as_str())));
 
         // Nested bodies have already been visited. Check the fresh copy with the same
         // exit rules as the candidate and use exactly those returns for both rewrites.
@@ -526,14 +531,19 @@ impl RecContifyFolder<'_> {
             self.clones_remaining -= 1;
         }
 
-        let mut call_stack = StackVar.build(self.arena, None);
-        for &arg in args.iter().rev() {
-            call_stack = Cons(arg, call_stack).build(self.arena, None);
-        }
-        if let Some(dtor) = entry_dtor {
-            call_stack = Cons(dtor, call_stack).build(self.arena, None);
-        }
-        let entry_call = CallProc { procedure: p_local, stack: call_stack }.build(self.arena, None);
+        let continuation_site = self.arena.admin.term_site(cur);
+        let ambient = StackVar.build(self.arena, continuation_site);
+        let call_stack = frames.into_iter().rev().fold(ambient, |rest, frame| {
+            let site = self.arena.admin.term_site(frame);
+            match self.arena.inner.stacks[&frame].clone() {
+                | Stack::Arg(Cons(value, _)) => Cons(value, rest).build(self.arena, site),
+                | Stack::Tag(Cons(dtor, _)) => Cons(dtor, rest).build(self.arena, site),
+                | Stack::Var(_) | Stack::Ext(_) => {
+                    unreachable!("a prefix consists of a destructor and arguments")
+                }
+            }
+        });
+        let entry_call = CallProc { procedure: p_local, stack: call_stack }.build(self.arena, site);
         let local_lp = LetProc {
             procedure: p_local,
             recursive: true,
@@ -541,10 +551,10 @@ impl RecContifyFolder<'_> {
             body: cloned_body,
             tail: entry_call,
         }
-        .build(self.arena, None);
+        .build(self.arena, self.arena.admin.term_site(cand.binding));
 
         if let Some(wrapped) =
-            self.try_contify_case_of_join(local_lp, &exits.returns, kont_pat, kont_body)
+            self.try_contify_case_of_join(local_lp, &exits.returns, kont_pat, kont_body, site)
         {
             return Some(wrapped);
         }
@@ -565,13 +575,14 @@ impl RecContifyFolder<'_> {
         let join_body = if zero_arg {
             kont_body
         } else {
-            let s = StackVar.build(self.arena, None);
+            let s = StackVar.build(self.arena, site);
             Let { binder: Cons(kont_pat, StackVar), bindee: s, tail: kont_body }
-                .build(self.arena, None)
+                .build(self.arena, site)
         };
         for (ret_id, val) in exits.returns {
-            let s = StackVar.build(self.arena, None);
-            let call_stack = if zero_arg { s } else { Cons(val, s).build(self.arena, None) };
+            let site = self.arena.admin.term_site(ret_id);
+            let s = StackVar.build(self.arena, site);
+            let call_stack = if zero_arg { s } else { Cons(val, s).build(self.arena, site) };
             self.arena.inner.compus.replace_existing(
                 ret_id,
                 CallProc { procedure: join_proc, stack: call_stack }.into(),
@@ -584,7 +595,7 @@ impl RecContifyFolder<'_> {
             body: join_body,
             tail: local_lp,
         }
-        .build(self.arena, None);
+        .build(self.arena, site);
         if let Some(proto) = join_proto {
             self.arena.inner.compu_protocols.insert_new(wrapped, proto);
         }
@@ -593,7 +604,7 @@ impl RecContifyFolder<'_> {
 
     fn try_contify_case_of_join(
         &mut self, mut wrapped: CompuId, returns: &[(CompuId, ValueId)], kont_pat: VPatId,
-        kont_body: CompuId,
+        kont_body: CompuId, site: Option<crate::ir::TermId>,
     ) -> Option<CompuId> {
         let coj = match_case_of_join(&self.arena.inner, kont_pat, kont_body)?;
         let leading_procs = coj.leading_procs;
@@ -628,9 +639,9 @@ impl RecContifyFolder<'_> {
             let body = if *zero_arg {
                 *arm_tail
             } else {
-                let s = StackVar.build(self.arena, None);
+                let s = StackVar.build(self.arena, site);
                 Let { binder: Cons(*pay_pat, StackVar), bindee: s, tail: *arm_tail }
-                    .build(self.arena, None)
+                    .build(self.arena, site)
             };
             let proto =
                 if *zero_arg {
@@ -648,8 +659,9 @@ impl RecContifyFolder<'_> {
             };
             let idx = kont_arms.iter().position(|(kc, _, _, _)| kc.idx == c.idx).unwrap();
             let (proc_def, _, zero_arg, _) = &arm_procs[idx];
-            let s = StackVar.build(self.arena, None);
-            let call_stack = if *zero_arg { s } else { Cons(pay, s).build(self.arena, None) };
+            let site = self.arena.admin.term_site(ret_id);
+            let s = StackVar.build(self.arena, site);
+            let call_stack = if *zero_arg { s } else { Cons(pay, s).build(self.arena, site) };
             self.arena.inner.compus.replace_existing(
                 ret_id,
                 CallProc { procedure: *proc_def, stack: call_stack }.into(),
@@ -663,7 +675,7 @@ impl RecContifyFolder<'_> {
                 body,
                 tail: wrapped,
             }
-            .build(self.arena, None);
+            .build(self.arena, site);
             if let Some(proto) = proto {
                 self.arena.inner.compu_protocols.insert_new(wrapped, proto);
             }

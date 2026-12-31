@@ -217,12 +217,11 @@ pub(super) enum Work {
         case: ConstructorCase,
         data: ir::DataId,
         tag: CtorIdx,
-        argument: ir::VPatId,
-        success: MatchPlanId,
+        written: ConstructorPattern,
     },
     ConstructorArm {
         tag: CtorIdx,
-        payload: Option<(ir::VPatId, MatchPlanId)>,
+        written: Option<ConstructorPattern>,
         failure: MatchPlanId,
         stack: StackId,
         site: Option<ir::TermId>,
@@ -266,9 +265,17 @@ pub(super) struct ConstructorCase {
     site: Option<ir::TermId>,
 }
 
+/// A constructor pattern of the source with its payload, and what follows once both match.
+#[derive(Clone, Copy)]
+pub(super) struct ConstructorPattern {
+    pattern: ir::VPatId,
+    payload: ir::VPatId,
+    success: MatchPlanId,
+}
+
 pub(super) struct ConstructorBranch {
     tag: CtorIdx,
-    payload: Option<(ir::VPatId, MatchPlanId)>,
+    written: Option<ConstructorPattern>,
 }
 
 pub(super) struct LoweringFolder<'lo, 'source> {
@@ -324,7 +331,7 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
     ) -> Step<Self> {
         if self.lo.pattern_needs_match_plan(binder) {
             let scrutinee = self.lo.alloc_admin_def(role);
-            self.patterns.push(scrutinee.build(self.lo, None));
+            self.patterns.push(scrutinee.build(self.lo, Some(binder)));
             let success = self.plan(MatchPlan::Tail(body));
             let failure = self.plan(MatchPlan::Fail);
             let plan =
@@ -372,8 +379,11 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                 return Step::Return(());
             }
             | ir::Value::IntrinsicOp(op) => {
-                let value = ExternalFunction::Host(HostOp::Intrinsic(*op))
-                    .make_function(self.lo.fragment, self.lo);
+                let value = ExternalFunction::Host(HostOp::Intrinsic(*op)).make_function(
+                    self.lo.fragment,
+                    site,
+                    self.lo,
+                );
                 if let Some(protocol) = self.lo.core.value_protocols.get(source) {
                     self.lo.arena.inner.value_protocols.insert_new(value, protocol.clone());
                 }
@@ -532,7 +542,7 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
             }
             | ir::ValuePattern::Var(var) => {
                 let bindee = scrutinee.build(self.lo, site);
-                let binder = self.lo.def(var).build(self.lo, None);
+                let binder = self.lo.def(var).build(self.lo, Some(pattern));
                 Step::Call {
                     input: Work::MatchPlan { plan: success, stack, site },
                     frame: Work::Bind(ValueBinding { binder, bindee, site }),
@@ -549,8 +559,12 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                     .iter()
                     .map(|_| self.lo.alloc_admin_def("__match_component__"))
                     .collect::<Vec<_>>();
-                let fields = components.iter().map(|def| def.build(self.lo, None)).collect();
-                let binder = VCons::new(fields).build(self.lo, None);
+                let fields = components
+                    .iter()
+                    .zip(&items)
+                    .map(|(def, &item)| def.build(self.lo, Some(item)))
+                    .collect();
+                let binder = VCons::new(fields).build(self.lo, Some(pattern));
                 let plan = items.into_iter().zip(components).rev().fold(
                     success,
                     |success, (pattern, scrutinee)| {
@@ -573,8 +587,7 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                         case: ConstructorCase { scrutinee, continuation, stack, site },
                         data,
                         tag,
-                        argument: payload,
-                        success,
+                        written: ConstructorPattern { pattern, payload, success },
                     },
                 }
             }
@@ -589,7 +602,8 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
                     integer_type,
                     zydeco_syntax::IntegerIntrinsicOp::Eq,
                 ));
-                let operator = ExternalFunction::Host(op).make_function(self.lo.fragment, self.lo);
+                let operator =
+                    ExternalFunction::Host(op).make_function(self.lo.fragment, site, self.lo);
                 let success_stack = StackVar.build(self.lo, site);
                 Step::Call {
                     input: Work::MatchPlan { plan: success, stack: success_stack, site },
@@ -756,7 +770,7 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
         &mut self, frame: StackId, steps: Vec<ValueStep>, site: Option<ir::TermId>,
     ) -> Step<Self> {
         let tail = self.computation();
-        let named = self.lo.arena.name_frames(vec![frame], tail, site);
+        let named = self.lo.arena.name_frames(vec![(frame, site)], tail, site);
         self.computations.push(ValuePlan { steps, value: () }.bind(self.lo, named));
         Step::Return(())
     }
@@ -1012,8 +1026,8 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
     }
 
     fn resume_constructor_fallback(
-        &mut self, case: ConstructorCase, data: ir::DataId, tag: CtorIdx, argument: ir::VPatId,
-        success: MatchPlanId,
+        &mut self, case: ConstructorCase, data: ir::DataId, tag: CtorIdx,
+        written: ConstructorPattern,
     ) -> Step<Self> {
         let body = self.computation();
         let fallback = Closure { stack: StackVar, body }.build(self.lo, case.site);
@@ -1025,7 +1039,7 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
             .enumerate()
             .map(|(idx, &candidate)| ConstructorBranch {
                 tag: CtorIdx { idx, name: candidate },
-                payload: (idx == tag.idx).then_some((argument, success)),
+                written: (idx == tag.idx).then_some(written),
             })
             .collect::<Vec<_>>()
             .into_iter();
@@ -1034,18 +1048,20 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
     }
 
     fn resume_constructor_arm(
-        &mut self, tag: CtorIdx, payload: Option<(ir::VPatId, MatchPlanId)>, failure: MatchPlanId,
+        &mut self, tag: CtorIdx, written: Option<ConstructorPattern>, failure: MatchPlanId,
         stack: StackId, site: Option<ir::TermId>,
     ) -> Step<Self> {
-        let (binder, plan) = if let Some((pattern, success)) = payload {
+        let (binder, plan) = if let Some(ConstructorPattern { payload, success, .. }) = written {
             let scrutinee = self.lo.alloc_admin_def("__match_payload__");
-            let binder = scrutinee.build(self.lo, None);
-            let plan = self.plan(MatchPlan::Pattern { scrutinee, pattern, success, failure });
+            let binder = scrutinee.build(self.lo, Some(payload));
+            let plan =
+                self.plan(MatchPlan::Pattern { scrutinee, pattern: payload, success, failure });
             (binder, plan)
         } else {
             (Hole.build(self.lo, None), failure)
         };
-        self.patterns.push(Ctor(tag, binder).build(self.lo, None));
+        let pattern = written.map(|written| written.pattern);
+        self.patterns.push(Ctor(tag, binder).build(self.lo, pattern));
         Step::TailCall(Work::MatchPlan { plan, stack, site })
     }
 
@@ -1054,11 +1070,11 @@ impl<'lo, 'source> LoweringFolder<'lo, 'source> {
         fallback: ValueId, failure: MatchPlanId, count: usize,
     ) -> Step<Self> {
         match remaining.next() {
-            | Some(ConstructorBranch { tag, payload }) => {
+            | Some(ConstructorBranch { tag, written }) => {
                 let ConstructorCase { stack, site, .. } = case;
                 let arm = self.lo.arm_stack(stack, remaining.len() == 0, site);
                 Step::Call {
-                    input: Work::ConstructorArm { tag, payload, failure, stack: arm, site },
+                    input: Work::ConstructorArm { tag, written, failure, stack: arm, site },
                     frame: Work::ConstructorArms { case, remaining, fallback, failure, count },
                 }
             }
@@ -1183,11 +1199,11 @@ impl Folder for LoweringFolder<'_, '_> {
             | Work::PlannedProduct { scrutinee, binder, site } => {
                 self.resume_planned_product(scrutinee, binder, site)
             }
-            | Work::ConstructorFallback { case, data, tag, argument, success } => {
-                self.resume_constructor_fallback(case, data, tag, argument, success)
+            | Work::ConstructorFallback { case, data, tag, written } => {
+                self.resume_constructor_fallback(case, data, tag, written)
             }
-            | Work::ConstructorArm { tag, payload, failure, stack, site } => {
-                self.resume_constructor_arm(tag, payload, failure, stack, site)
+            | Work::ConstructorArm { tag, written, failure, stack, site } => {
+                self.resume_constructor_arm(tag, written, failure, stack, site)
             }
             | Work::ConstructorArms { case, remaining, fallback, failure, count } => {
                 self.resume_constructor_arms(case, remaining, fallback, failure, count)

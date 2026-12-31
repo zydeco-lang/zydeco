@@ -106,6 +106,8 @@ impl<'a> Lowerer<'a> {
         let mut var_map = SecondaryMap::with_capacity(core.vars.len());
         for (var, &name) in core.vars.iter() {
             let def = arena.admin.alloc_def(name);
+            // Whoever follows a variable from core on finds its definition at the same index.
+            debug_assert_eq!(def.index(), var.index());
             var_map.insert_new(var, def);
         }
         arena.inner.protocols = core.protocols.clone();
@@ -203,12 +205,12 @@ impl<'a> Lowerer<'a> {
 
     /// Collect named frames and return the stack consumed by the next computation.
     fn push_onto(
-        &mut self, frame: StackId, named: &mut Vec<StackId>, site: Option<ir::TermId>,
+        &mut self, frame: StackId, named: &mut Vec<NamedFrame>, site: Option<ir::TermId>,
     ) -> StackId {
         match self.push(frame, site) {
             | Pushed::Extended(stack) => stack,
             | Pushed::Named { frame, ambient } => {
-                named.push(frame);
+                named.push((frame, site));
                 ambient
             }
         }

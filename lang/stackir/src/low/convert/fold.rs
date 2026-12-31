@@ -617,7 +617,7 @@ impl<'a> ConversionFolder<'a> {
                     // No call reaches the procedure, so its body is dead.
                     return Step::TailCall(Work::Computation(tail, env));
                 };
-                let label = self.conversion.alloc_like(procedure);
+                let label = self.conversion.arena.admin.alloc_like(procedure);
                 let (variables, parameters) = match kind {
                     | low::LabelKind::Local => (Vec::new(), Vec::new()),
                     | low::LabelKind::Closed => {
@@ -626,7 +626,9 @@ impl<'a> ConversionFolder<'a> {
                         let variables = self.conversion.sorted_free_vars(body, excluded, env);
                         let parameters = variables
                             .iter()
-                            .map(|variable| (*variable, self.conversion.alloc_like(*variable)))
+                            .map(|variable| {
+                                (*variable, self.conversion.arena.admin.alloc_like(*variable))
+                            })
                             .collect::<Vec<_>>();
                         (variables, parameters)
                     }
@@ -919,7 +921,7 @@ impl<'a> ConversionFolder<'a> {
         &mut self, source: high::CompuId, env: RenameEnvId, param: high::DefId, body: high::CompuId,
     ) -> Step<Self> {
         let captures = self.captures(body, Context::singleton(param), env);
-        let recursive = self.conversion.alloc_like(param);
+        let recursive = self.conversion.arena.admin.alloc_like(param);
         let label = self.conversion.alloc_label("fix");
         let env = self
             .conversion

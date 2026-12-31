@@ -65,7 +65,7 @@ mod tests {
 
         fn primitive(&mut self, op: HostOp) -> ValueId {
             assert_eq!(op.call_mode(), HostCallMode::Returning);
-            ExternalFunction::Host(op).make_function(SpsFragment::BranchJoin, &mut self.arena)
+            ExternalFunction::Host(op).make_function(SpsFragment::BranchJoin, None, &mut self.arena)
         }
 
         fn literal(op: HostOp, value: u8) -> Literal {

@@ -73,14 +73,17 @@ pub(super) enum Work {
     Stack(ScopedStack),
     FinishStack {
         source: StackId,
+        sites: FrameSites,
         parent: StackParent,
     },
     StackRest {
         source: StackId,
+        sites: FrameSites,
         stack: ScopedStack,
     },
     ContinuationBody {
         source: StackId,
+        sites: FrameSites,
         binder: VPatId,
         renamings: HashMap<DefId, DefId>,
     },
@@ -263,13 +266,13 @@ impl<'a> NormalizationFolder<'a> {
     /// The stack a consumer or a pushed frame receives, the frames to name above it, and the
     /// stack's demands. Under the full fragment a consumer receives the ambient stack, so a rebuilt
     /// frame moves onto the spine.
-    fn consumed(&mut self, stack: StackResidual) -> (StackId, Vec<StackId>, Demands) {
-        let StackResidual { node, mut spine, demands } = stack;
+    fn consumed(&mut self, stack: StackResidual) -> (StackId, Vec<NamedFrame>, Demands) {
+        let StackResidual { node, sites, mut spine, demands } = stack;
         if self.norm.fragment == SpsFragment::Full
             && !matches!(self.norm.arena.inner.stacks[&node], Stack::Var(_))
         {
-            spine.push(node);
-            (StackVar.build(self.norm, None), spine, demands)
+            spine.push((node, sites.name));
+            (StackVar.build(self.norm, sites.mention), spine, demands)
         } else {
             (node, spine, demands)
         }
@@ -277,10 +280,10 @@ impl<'a> NormalizationFolder<'a> {
 
     /// Every frame of a rebuilt stack, deepest first, for naming above a computation that keeps
     /// consuming the ambient stack.
-    fn spine_of(&self, stack: StackResidual) -> (Vec<StackId>, Demands) {
-        let StackResidual { node, mut spine, demands } = stack;
+    fn spine_of(&self, stack: StackResidual) -> (Vec<NamedFrame>, Demands) {
+        let StackResidual { node, sites, mut spine, demands } = stack;
         if !matches!(self.norm.arena.inner.stacks[&node], Stack::Var(_)) {
-            spine.push(node);
+            spine.push((node, sites.name));
         }
         (spine, demands)
     }
@@ -291,7 +294,7 @@ impl<'a> NormalizationFolder<'a> {
 
     /// Finish a rebuilt computation at its source site, naming `spine` above it.
     fn finish_computation(
-        &mut self, source: CompuId, compu: impl Into<Computation>, spine: Vec<StackId>,
+        &mut self, source: CompuId, compu: impl Into<Computation>, spine: Vec<NamedFrame>,
         demands: Demands,
     ) {
         let site = self.norm.source.admin.term_site(source);
@@ -401,12 +404,15 @@ impl<'a> NormalizationFolder<'a> {
     }
 
     fn visit_stack(&mut self, stack: ScopedStack) -> Step<Self> {
+        let mention = self.norm.source.admin.term_site(stack.node);
         let ScopedStack { node: id, scope } = self.norm.resolve_stack(stack);
+        let sites = FrameSites { name: self.norm.frame_names.get(&id).copied(), mention };
         match self.norm.source.inner.stacks[&id].clone() {
             | Stack::Var(stack_var) => {
                 let site = self.norm.source.admin.term_site(id);
                 self.stacks.push(StackResidual {
                     node: stack_var.build(self.norm, site),
+                    sites,
                     spine: Vec::new(),
                     demands: Demands::default(),
                 });
@@ -414,13 +420,17 @@ impl<'a> NormalizationFolder<'a> {
             | Stack::Arg(Cons(value, rest)) => {
                 return Step::Call {
                     input: Work::Value(value, scope.values, Demand::Used),
-                    frame: Work::StackRest { source: id, stack: ScopedStack { node: rest, scope } },
+                    frame: Work::StackRest {
+                        source: id,
+                        sites,
+                        stack: ScopedStack { node: rest, scope },
+                    },
                 };
             }
             | Stack::Tag(Cons(tag, rest)) => {
                 return Step::Call {
                     input: Work::Stack(ScopedStack { node: rest, scope }),
-                    frame: Work::FinishStack { source: id, parent: StackParent::Tag(tag) },
+                    frame: Work::FinishStack { source: id, sites, parent: StackParent::Tag(tag) },
                 };
             }
             | Stack::Ext(StackExt::Kont(Kont { binder, body })) => {
@@ -436,7 +446,7 @@ impl<'a> NormalizationFolder<'a> {
                     self.norm.bind_pattern(scope.values, binder, Rc::default());
                 return Step::Call {
                     input: Work::Computation(body, Scope { values, ..scope }),
-                    frame: Work::ContinuationBody { source: id, binder, renamings },
+                    frame: Work::ContinuationBody { source: id, sites, binder, renamings },
                 };
             }
         }
@@ -803,6 +813,7 @@ impl<'a> NormalizationFolder<'a> {
     ) -> Step<Self> {
         let bindee = ScopedStack { node: bindee, scope: scope.clone() };
         if self.norm.movable_stack(bindee.node) {
+            self.norm.frame_names.extend(site.map(|site| (bindee.node, site)));
             let stack = Some(self.norm.delay_stack(bindee));
             return Step::TailCall(Work::Computation(tail, Scope { stack, ..scope }));
         }
@@ -950,14 +961,18 @@ impl<'a> NormalizationFolder<'a> {
 
     // Stacks
 
-    fn resume_stack_rest(&mut self, source: StackId, stack: ScopedStack) -> Step<Self> {
+    fn resume_stack_rest(
+        &mut self, source: StackId, sites: FrameSites, stack: ScopedStack,
+    ) -> Step<Self> {
         Step::Call {
             input: Work::Stack(stack),
-            frame: Work::FinishStack { source, parent: StackParent::Arg },
+            frame: Work::FinishStack { source, sites, parent: StackParent::Arg },
         }
     }
 
-    fn resume_finish_stack(&mut self, source: StackId, parent: StackParent) -> Step<Self> {
+    fn resume_finish_stack(
+        &mut self, source: StackId, sites: FrameSites, parent: StackParent,
+    ) -> Step<Self> {
         let site = self.norm.source.admin.term_site(source);
         let tail = self.stack();
         let (rest, spine, rest_demands) = self.consumed(tail);
@@ -969,12 +984,13 @@ impl<'a> NormalizationFolder<'a> {
             | StackParent::Tag(tag) => (Cons(tag, rest).into(), rest_demands),
         };
         let node = stack.build(self.norm, site);
-        self.stacks.push(StackResidual { node, spine, demands });
+        self.stacks.push(StackResidual { node, sites, spine, demands });
         Step::Return(())
     }
 
     fn resume_continuation_body(
-        &mut self, source: StackId, binder: VPatId, renamings: HashMap<DefId, DefId>,
+        &mut self, source: StackId, sites: FrameSites, binder: VPatId,
+        renamings: HashMap<DefId, DefId>,
     ) -> Step<Self> {
         let mut body = self.computation();
         for def in binder.vars(&self.norm.source) {
@@ -984,7 +1000,7 @@ impl<'a> NormalizationFolder<'a> {
         let binder = self.norm.pattern_with(binder, &renamings);
         let site = self.norm.source.admin.term_site(source);
         let node = Kont { binder, body: body.node }.build(self.norm, site);
-        self.stacks.push(StackResidual { node, spine: Vec::new(), demands: body.demands });
+        self.stacks.push(StackResidual { node, sites, spine: Vec::new(), demands: body.demands });
         Step::Return(())
     }
 
@@ -1536,10 +1552,14 @@ impl Folder for NormalizationFolder<'_> {
             | Work::ValueChildren { source, position, env, demand, protocol } => {
                 self.resume_value_children(source, position, env, demand, protocol)
             }
-            | Work::FinishStack { source, parent } => self.resume_finish_stack(source, parent),
-            | Work::StackRest { source, stack } => self.resume_stack_rest(source, stack),
-            | Work::ContinuationBody { source, binder, renamings } => {
-                self.resume_continuation_body(source, binder, renamings)
+            | Work::FinishStack { source, sites, parent } => {
+                self.resume_finish_stack(source, sites, parent)
+            }
+            | Work::StackRest { source, sites, stack } => {
+                self.resume_stack_rest(source, sites, stack)
+            }
+            | Work::ContinuationBody { source, sites, binder, renamings } => {
+                self.resume_continuation_body(source, sites, binder, renamings)
             }
             | Work::MemoryAddress(frame) => self.resume_memory_address(frame),
             | Work::MemoryValue(frame) => self.resume_memory_value(frame),

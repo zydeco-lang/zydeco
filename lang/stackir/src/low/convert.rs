@@ -131,13 +131,10 @@ impl ClosureConversion {
         self.arena.admin.alloc_def(name)
     }
 
-    fn alloc_like(&mut self, original: high::DefId) -> high::DefId {
-        self.alloc_def(self.arena.admin.def_name(&original))
-    }
-
     fn alloc_capture(&mut self, captured: high::DefId) -> high::DefId {
         let name = self.arena.admin.def_name(&captured);
-        self.alloc_def(VarName::new(format!("{}#cap", name.as_str())))
+        let name = VarName::new(format!("{}#cap", name.as_str()));
+        self.arena.admin.alloc_renamed(captured, name)
     }
 
     fn alloc_label(&mut self, role: &str) -> high::DefId {

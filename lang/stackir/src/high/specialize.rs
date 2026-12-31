@@ -541,6 +541,8 @@ struct ProcEntry {
     letproc_id: CompuId,
     procedure: DefId,
     params: Vec<DefId>,
+    /// The argument lets that bind the parameters.
+    param_lets: Vec<CompuId>,
     core: CompuId,
     scope_depth: usize,
     producer_arms: HashMap<usize, ProducerArm>,
@@ -562,8 +564,11 @@ struct Opportunity {
     rest_stack: StackId,
 }
 
-fn peel_var_params(arena: &SpsInnerArena, mut body: CompuId) -> (Vec<DefId>, CompuId) {
+fn peel_var_params(
+    arena: &SpsInnerArena, mut body: CompuId,
+) -> (Vec<DefId>, Vec<CompuId>, CompuId) {
     let mut params = Vec::new();
+    let mut lets = Vec::new();
     while params.len() < MAX_SPEC_PARAMS
         && let Computation::LetArg(Let { binder: Cons(pat, StackVar), bindee, tail }) =
             arena.compus[&body]
@@ -571,9 +576,36 @@ fn peel_var_params(arena: &SpsInnerArena, mut body: CompuId) -> (Vec<DefId>, Com
         && let ValuePattern::Var(def) = arena.vpats[&pat]
     {
         params.push(def);
+        lets.push(body);
         body = tail;
     }
-    (params, body)
+    (params, lets, body)
+}
+
+/// Bind copied parameters around `core`, each the way its argument let binds the original.
+fn bind_params(arena: &mut SpsArena, params: Vec<(DefId, CompuId)>, core: CompuId) -> CompuId {
+    params.into_iter().rev().fold(core, |tail, (param, original)| {
+        let Computation::LetArg(Let { bindee, .. }) = arena.inner.compus[&original] else {
+            unreachable!("an argument let binds each parameter")
+        };
+        let binder: VPatId = param.build(arena, None);
+        let bindee = StackVar.build(arena, arena.admin.term_site(bindee));
+        Let { binder: Cons(binder, StackVar), bindee, tail }
+            .build(arena, arena.admin.term_site(original))
+    })
+}
+
+impl SpsArena {
+    /// The sites of the first `count` argument frames of a stack.
+    fn frame_sites(&self, stack: StackId, count: usize) -> Vec<Option<crate::ir::TermId>> {
+        std::iter::successors(Some(stack), |frame| match self.inner.stacks[frame] {
+            | Stack::Arg(Cons(_, rest)) => Some(rest),
+            | Stack::Var(_) | Stack::Tag(_) | Stack::Ext(_) => None,
+        })
+        .take(count)
+        .map(|frame| self.admin.term_site(frame))
+        .collect()
+    }
 }
 
 fn peel_stack_args(
@@ -683,7 +715,7 @@ fn validate_producer_arm(
                 tail: inner_tail,
                 ..
             })) => {
-                let (inner_params, inner_core) = peel_var_params(arena, *inner_body);
+                let (inner_params, _, inner_core) = peel_var_params(arena, *inner_body);
                 nested_procs.insert(*procedure, inner_params.len());
                 work.push(*inner_tail);
                 work.push(inner_core);
@@ -947,7 +979,7 @@ fn find_opportunity(arena: &SpsInnerArena, root: CompuId) -> Option<Opportunity>
                     ..
                 })) => {
                     if *recursive {
-                        let (params, core) = peel_var_params(arena, *body);
+                        let (params, param_lets, core) = peel_var_params(arena, *body);
                         if !params.is_empty() {
                             let producer_arms =
                                 analyze_producer_arms(arena, *procedure, params.len(), core);
@@ -955,6 +987,7 @@ fn find_opportunity(arena: &SpsInnerArena, root: CompuId) -> Option<Opportunity>
                                 letproc_id: id,
                                 procedure: *procedure,
                                 params,
+                                param_lets,
                                 core,
                                 scope_depth: proc_depth,
                                 producer_arms,
@@ -1090,32 +1123,35 @@ fn push_stack_bodies<F: FnMut(CompuId)>(arena: &SpsInnerArena, mut stack: StackI
 // ============================================================================
 
 fn apply_specialization(arena: &mut SpsArena, root: CompuId, opp: Opportunity) -> CompuId {
-    let base_name = arena.admin.def_name(&opp.consumer.procedure);
-    let p_spec = arena.admin.alloc_def(VarName::new(format!("{}_spec", base_name.as_str())));
+    let site = arena.admin.term_site(opp.call_compu);
+    let consumer_site = arena.admin.term_site(opp.consumer.letproc_id);
+    let consumer = opp.consumer.procedure;
+    let base_name = arena.admin.def_name(&consumer);
+    let p_spec =
+        arena.admin.alloc_renamed(consumer, VarName::new(format!("{}_spec", base_name.as_str())));
 
     let mut new_params =
         Vec::with_capacity(opp.consumer.params.len() + opp.producer.params.len() - 1);
     let mut subst = HashMap::new();
     let mut expanded_q_vars = Vec::with_capacity(opp.producer.params.len());
 
-    for (idx, &w) in opp.consumer.params.iter().enumerate() {
+    for (idx, (&w, &w_let)) in opp.consumer.params.iter().zip(&opp.consumer.param_lets).enumerate()
+    {
         if idx == opp.slot {
-            for &u in &opp.producer.params {
-                let u_name = arena.admin.def_name(&u);
-                let u_fresh = arena.admin.alloc_def(u_name);
-                new_params.push(u_fresh);
+            for (&u, &u_let) in opp.producer.params.iter().zip(&opp.producer.param_lets) {
+                let u_fresh = arena.admin.alloc_like(u);
+                new_params.push((u_fresh, u_let));
                 expanded_q_vars.push(u_fresh);
             }
         } else {
-            let w_name = arena.admin.def_name(&w);
-            let w_fresh = arena.admin.alloc_def(w_name);
-            new_params.push(w_fresh);
+            let w_fresh = arena.admin.alloc_like(w);
+            new_params.push((w_fresh, w_let));
             subst.insert(w, w_fresh);
         }
     }
 
     let q_template_vals: Vec<ValueId> =
-        expanded_q_vars.iter().map(|&def| Value::Var(def).build(arena, None)).collect();
+        expanded_q_vars.iter().map(|&def| Value::Var(def).build(arena, site)).collect();
     let mut wrapper_vars: HashMap<DefId, Vec<ValueId>> = HashMap::new();
     wrapper_vars.insert(opp.consumer.params[opp.slot], q_template_vals);
 
@@ -1130,24 +1166,24 @@ fn apply_specialization(arena: &mut SpsArena, root: CompuId, opp: Opportunity) -
         &wrapper_vars,
     );
 
-    let mut spec_body = spec_core;
-    for &param in new_params.iter().rev() {
-        let binder: VPatId = param.build(arena, None);
-        let bindee = StackVar.build(arena, None);
-        spec_body =
-            Let { binder: Cons(binder, StackVar), bindee, tail: spec_body }.build(arena, None);
-    }
+    let spec_body = bind_params(arena, new_params, spec_core);
 
     // Rewrite the triggering CallProc in place to call `p_spec` with spliced wrapper args.
+    let Computation::Ext(CompuExt::CallProc(CallProc { stack: call_stack, .. })) =
+        arena.inner.compus[&opp.call_compu]
+    else {
+        unreachable!("an opportunity is a procedure call")
+    };
+    let sites = arena.frame_sites(call_stack, opp.call_args.len());
     let mut new_stack = opp.rest_stack;
-    for (idx, &arg) in opp.call_args.iter().enumerate().rev() {
+    for (idx, (&arg, site)) in opp.call_args.iter().zip(sites).enumerate().rev() {
         if idx == opp.slot {
             for &w_arg in opp.wrapper_args.iter().rev() {
                 let copied = arena.freshen_value(w_arg, &HashMap::new());
-                new_stack = Cons(copied, new_stack).build(arena, None);
+                new_stack = Cons(copied, new_stack).build(arena, site);
             }
         } else {
-            new_stack = Cons(arg, new_stack).build(arena, None);
+            new_stack = Cons(arg, new_stack).build(arena, site);
         }
     }
     arena
@@ -1168,7 +1204,7 @@ fn apply_specialization(arena: &mut SpsArena, root: CompuId, opp: Opportunity) -
         body: spec_body,
         tail: consumer_lp.tail,
     }
-    .build(arena, None);
+    .build(arena, consumer_site);
     consumer_lp.tail = spec_lp;
     arena.inner.compus.replace_existing(opp.consumer.letproc_id, consumer_lp.into());
 
@@ -1228,11 +1264,6 @@ impl SpecRewriter<'_> {
         self.subst.iter().rev().find_map(|&(o, n)| (o == def).then_some(n)).unwrap_or(def)
     }
 
-    fn alloc_like(&mut self, def: DefId) -> DefId {
-        let name = self.arena.admin.def_name(&def);
-        self.arena.admin.alloc_def(name)
-    }
-
     fn current_subst_map(&self) -> HashMap<DefId, DefId> {
         let mut map = HashMap::with_capacity(self.subst.len());
         for &(old, new) in &self.subst {
@@ -1241,18 +1272,19 @@ impl SpecRewriter<'_> {
         map
     }
 
-    fn emit_pull(&mut self, info: PullSiteInfo) -> CompuId {
+    fn emit_pull(&mut self, info: PullSiteInfo, site: Option<crate::ir::TermId>) -> CompuId {
         let prod_arm = self.producer.producer_arms[&info.dtor_idx].clone();
         let w_k = self.consumer.params[self.slot];
         let cur_args = self.wrapper_vars[&w_k].clone();
         let outer_subst = self.current_subst_map();
         if prod_arm.has_self_pull {
-            let q_pull = self.arena.admin.alloc_def(VarName::new("pull"));
+            let admin = &mut self.arena.admin;
+            let q_pull = admin.alloc_renamed(self.producer.procedure, VarName::new("pull"));
             let mut pull_params = Vec::with_capacity(self.producer.params.len());
             let mut prod_subst = outer_subst.clone();
-            for &u in &self.producer.params {
-                let fresh = self.alloc_like(u);
-                pull_params.push(fresh);
+            for (&u, &u_let) in self.producer.params.iter().zip(&self.producer.param_lets) {
+                let fresh = self.arena.admin.alloc_like(u);
+                pull_params.push((fresh, u_let));
                 prod_subst.insert(u, fresh);
             }
             let fused_core = fuse_producer_arm(
@@ -1268,19 +1300,13 @@ impl SpecRewriter<'_> {
                 &outer_subst,
                 &self.wrapper_vars,
             );
-            let mut pull_body = fused_core;
-            for &param in pull_params.iter().rev() {
-                let binder: VPatId = param.build(self.arena, None);
-                let bindee = StackVar.build(self.arena, None);
-                pull_body = Let { binder: Cons(binder, StackVar), bindee, tail: pull_body }
-                    .build(self.arena, None);
-            }
-            let mut call_stack = StackVar.build(self.arena, None);
+            let pull_body = bind_params(self.arena, pull_params, fused_core);
+            let mut call_stack = StackVar.build(self.arena, site);
             for &arg in cur_args.iter().rev() {
                 let copied = self.arena.freshen_value(arg, &HashMap::new());
-                call_stack = Cons(copied, call_stack).build(self.arena, None);
+                call_stack = Cons(copied, call_stack).build(self.arena, site);
             }
-            let call = CallProc { procedure: q_pull, stack: call_stack }.build(self.arena, None);
+            let call = CallProc { procedure: q_pull, stack: call_stack }.build(self.arena, site);
             LetProc {
                 procedure: q_pull,
                 recursive: true,
@@ -1288,7 +1314,7 @@ impl SpecRewriter<'_> {
                 body: pull_body,
                 tail: call,
             }
-            .build(self.arena, None)
+            .build(self.arena, self.arena.admin.term_site(self.producer.letproc_id))
         } else {
             let mut prod_subst = outer_subst.clone();
             let mut param_lets = Vec::new();
@@ -1296,7 +1322,7 @@ impl SpecRewriter<'_> {
                 if let Value::Var(v) = self.arena.inner.values[&arg] {
                     prod_subst.insert(u, v);
                 } else {
-                    let fresh = self.alloc_like(u);
+                    let fresh = self.arena.admin.alloc_like(u);
                     prod_subst.insert(u, fresh);
                     param_lets.push((fresh, arg));
                 }
@@ -1317,13 +1343,13 @@ impl SpecRewriter<'_> {
             for (fresh, arg) in param_lets.into_iter().rev() {
                 let copied = self.arena.freshen_value(arg, &HashMap::new());
                 let binder: VPatId = fresh.build(self.arena, None);
-                fused = Let { binder, bindee: copied, tail: fused }.build(self.arena, None);
+                fused = Let { binder, bindee: copied, tail: fused }.build(self.arena, site);
             }
             fused
         }
     }
 
-    fn emit_recursive_call(&mut self, stack: StackId) -> CompuId {
+    fn emit_recursive_call(&mut self, stack: StackId, site: Option<crate::ir::TermId>) -> CompuId {
         let (args, rest_stack) =
             peel_stack_args(&self.arena.inner, stack, self.consumer.params.len())
                 .expect("validated recursive call has consumer arity");
@@ -1332,19 +1358,20 @@ impl SpecRewriter<'_> {
         };
         let expanded = self.wrapper_vars[&slot_def].clone();
         let subst_map = self.current_subst_map();
+        let sites = self.arena.frame_sites(stack, args.len());
         let mut rebuilt = self.arena.freshen_stack(rest_stack, &subst_map);
-        for (idx, &arg) in args.iter().enumerate().rev() {
+        for (idx, (&arg, site)) in args.iter().zip(sites).enumerate().rev() {
             if idx == self.slot {
                 for &exp_val in expanded.iter().rev() {
                     let copied = self.arena.freshen_value(exp_val, &HashMap::new());
-                    rebuilt = Cons(copied, rebuilt).build(self.arena, None);
+                    rebuilt = Cons(copied, rebuilt).build(self.arena, site);
                 }
             } else {
                 let copied = self.arena.freshen_value(arg, &subst_map);
-                rebuilt = Cons(copied, rebuilt).build(self.arena, None);
+                rebuilt = Cons(copied, rebuilt).build(self.arena, site);
             }
         }
-        CallProc { procedure: self.p_spec, stack: rebuilt }.build(self.arena, None)
+        CallProc { procedure: self.p_spec, stack: rebuilt }.build(self.arena, site)
     }
 
     fn advance(&mut self, frame: SpecFrame) -> Step<Self> {
@@ -1403,7 +1430,7 @@ impl Folder for SpecRewriter<'_> {
         let layer = match source {
             | EntityId::Pattern(id) => match self.arena.inner.vpats[&id].clone() {
                 | ValuePattern::Var(def) => {
-                    let fresh = self.alloc_like(def);
+                    let fresh = self.arena.admin.alloc_like(def);
                     self.subst.push((def, fresh));
                     SpecLayer::Pattern(ValuePattern::Var(fresh))
                 }
@@ -1417,14 +1444,14 @@ impl Folder for SpecRewriter<'_> {
             | EntityId::Computation(id) => {
                 let w_k = self.consumer.params[self.slot];
                 if let Some(info) = match_pull_site(&self.arena.inner, id, w_k, self.producer) {
-                    let out = self.emit_pull(info);
+                    let out = self.emit_pull(info, self.arena.admin.term_site(id));
                     return Step::Return(out.into());
                 }
                 match self.arena.inner.compus[&id].clone() {
                     | Computation::Ext(CompuExt::CallProc(CallProc { procedure, stack }))
                         if procedure == self.consumer.procedure =>
                     {
-                        let out = self.emit_recursive_call(stack);
+                        let out = self.emit_recursive_call(stack, self.arena.admin.term_site(id));
                         return Step::Return(out.into());
                     }
                     | Computation::Ext(CompuExt::CallProc(CallProc { procedure, stack })) => {
@@ -1434,7 +1461,7 @@ impl Folder for SpecRewriter<'_> {
                     }
                     | Computation::Ext(CompuExt::LetProc(mut lp)) => {
                         let old = lp.procedure;
-                        let fresh = self.alloc_like(old);
+                        let fresh = self.arena.admin.alloc_like(old);
                         lp.procedure = fresh;
                         if lp.recursive {
                             self.subst.push((old, fresh));
@@ -1445,7 +1472,7 @@ impl Folder for SpecRewriter<'_> {
                     }
                     | Computation::Ext(CompuExt::Fix(mut fix)) => {
                         let old = fix.param;
-                        let fresh = self.alloc_like(old);
+                        let fresh = self.arena.admin.alloc_like(old);
                         fix.param = fresh;
                         pending_def = Some((old, fresh));
                         SpecLayer::Computation(fix.into())
@@ -1545,11 +1572,6 @@ impl ArmFuser<'_> {
         self.subst.iter().rev().find_map(|&(o, n)| (o == def).then_some(n)).unwrap_or(def)
     }
 
-    fn alloc_like(&mut self, def: DefId) -> DefId {
-        let name = self.arena.admin.def_name(&def);
-        self.arena.admin.alloc_def(name)
-    }
-
     fn current_subst_map(&self) -> HashMap<DefId, DefId> {
         let mut map = HashMap::with_capacity(self.subst.len());
         for &(old, new) in &self.subst {
@@ -1558,7 +1580,7 @@ impl ArmFuser<'_> {
         map
     }
 
-    fn fuse_return(&mut self, value: ValueId) -> CompuId {
+    fn fuse_return(&mut self, value: ValueId, site: Option<crate::ir::TermId>) -> CompuId {
         let Value::Ctor(Ctor(tag, payload)) = self.arena.inner.values[&value].clone() else {
             unreachable!("validated producer return is a constructor")
         };
@@ -1621,7 +1643,7 @@ impl ArmFuser<'_> {
                     &next_consumer_subst,
                     &next_wrappers,
                 );
-                Let { binder: x_pat, bindee: elem_val, tail }.build(self.arena, None)
+                Let { binder: x_pat, bindee: elem_val, tail }.build(self.arena, site)
             }
             | _ => unreachable!("validated producer payload is Triv or 2-tuple"),
         }
@@ -1685,7 +1707,7 @@ impl Folder for ArmFuser<'_> {
         let layer = match source {
             | EntityId::Pattern(id) => match self.arena.inner.vpats[&id].clone() {
                 | ValuePattern::Var(def) => {
-                    let fresh = self.alloc_like(def);
+                    let fresh = self.arena.admin.alloc_like(def);
                     self.subst.push((def, fresh));
                     SpecLayer::Pattern(ValuePattern::Var(fresh))
                 }
@@ -1711,7 +1733,7 @@ impl Folder for ArmFuser<'_> {
                     if self.ambient_depth == 0
                         && matches!(self.arena.inner.stacks[&stack], Stack::Var(StackVar)) =>
                 {
-                    let out = self.fuse_return(value);
+                    let out = self.fuse_return(value, self.arena.admin.term_site(id));
                     return Step::Return(out.into());
                 }
                 | Computation::Ext(CompuExt::CallProc(CallProc { procedure, stack }))
@@ -1730,14 +1752,16 @@ impl Folder for ArmFuser<'_> {
                         self.arena.inner.stacks[after_tag],
                         Stack::Var(StackVar)
                     ));
+                    let ambient_site = self.arena.admin.term_site(*after_tag);
                     let subst_map = self.current_subst_map();
-                    let mut new_stack = StackVar.build(self.arena, None);
-                    for &arg in args.iter().rev() {
+                    let sites = self.arena.frame_sites(stack, args.len());
+                    let mut new_stack = StackVar.build(self.arena, ambient_site);
+                    for (&arg, site) in args.iter().zip(sites).rev() {
                         let copied = self.arena.freshen_value(arg, &subst_map);
-                        new_stack = Cons(copied, new_stack).build(self.arena, None);
+                        new_stack = Cons(copied, new_stack).build(self.arena, site);
                     }
-                    let call =
-                        CallProc { procedure: q_pull, stack: new_stack }.build(self.arena, None);
+                    let call = CallProc { procedure: q_pull, stack: new_stack }
+                        .build(self.arena, self.arena.admin.term_site(id));
                     return Step::Return(call.into());
                 }
                 | Computation::Ext(CompuExt::CallProc(CallProc { procedure, stack })) => {
@@ -1747,7 +1771,7 @@ impl Folder for ArmFuser<'_> {
                 }
                 | Computation::Ext(CompuExt::LetProc(mut lp)) => {
                     let old = lp.procedure;
-                    let fresh = self.alloc_like(old);
+                    let fresh = self.arena.admin.alloc_like(old);
                     lp.procedure = fresh;
                     if lp.recursive {
                         self.subst.push((old, fresh));
@@ -1758,7 +1782,7 @@ impl Folder for ArmFuser<'_> {
                 }
                 | Computation::Ext(CompuExt::Fix(mut fix)) => {
                     let old = fix.param;
-                    let fresh = self.alloc_like(old);
+                    let fresh = self.arena.admin.alloc_like(old);
                     fix.param = fresh;
                     pending_def = Some((old, fresh));
                     self.ambient_depth += 1;

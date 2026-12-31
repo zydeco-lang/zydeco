@@ -1,34 +1,42 @@
-use crate::SpsFragment;
 use crate::high::syntax::*;
+use crate::{SpsFragment, ir};
 pub use zydeco_abi::HostCallMode;
 
 impl ExternalFunction {
-    /// Wrap an external call in an SPS closure compiled under `fragment`.
-    pub fn make_function<Arena>(self, fragment: SpsFragment, arena: &mut Arena) -> ValueId
+    /// Wrap an external call in an SPS closure compiled under `fragment`, for the core term at
+    /// `site`.
+    pub fn make_function<Arena>(
+        self, fragment: SpsFragment, site: Option<ir::TermId>, arena: &mut Arena,
+    ) -> ValueId
     where
         Arena: AsMut<SpsArena>,
     {
-        if let ExternalFunction::Host(op) = self
-            && let Some(operation) = PrimitiveOp::from_host(op)
-        {
-            return Primitive::make_function(arena, operation);
+        let Some(function) = self.expand(fragment, arena) else {
+            let stack = StackVar.build(arena, site);
+            let body = ExternCall { function: self, stack }.build(arena, site);
+            return Closure { stack: StackVar, body }.build(arena, site);
+        };
+        if let Some(site) = site {
+            arena.as_mut().admin.value_sites.insert_new(function, site);
         }
-        if let ExternalFunction::Host(op) = self
-            && let Some(operation) = ComparisonOp::from_host(op)
-        {
-            return CompareBranch::make_function(arena, operation, fragment);
+        function
+    }
+
+    /// Spell out a function that needs no call. Core only names it, so its body has no site.
+    fn expand<Arena: AsMut<SpsArena>>(
+        &self, fragment: SpsFragment, arena: &mut Arena,
+    ) -> Option<ValueId> {
+        let ExternalFunction::Host(op) = *self else { return None };
+        if let Some(operation) = PrimitiveOp::from_host(op) {
+            Some(Primitive::make_function(arena, operation))
+        } else if let Some(operation) = ComparisonOp::from_host(op) {
+            Some(CompareBranch::make_function(arena, operation, fragment))
+        } else if op == HostOp::Builtin(BuiltinValueRole::MemoryOffset) {
+            Some(AddrOffset::make_function(arena))
+        } else {
+            let access = memory::MemoryAccess::from_host(op)?;
+            Some(MemoryStep::make_function(arena, access, fragment))
         }
-        if matches!(self, ExternalFunction::Host(HostOp::Builtin(BuiltinValueRole::MemoryOffset))) {
-            return AddrOffset::make_function(arena);
-        }
-        if let ExternalFunction::Host(op) = self
-            && let Some(access) = memory::MemoryAccess::from_host(op)
-        {
-            return MemoryStep::make_function(arena, access, fragment);
-        }
-        let stack = StackVar.build(arena, None);
-        let body = ExternCall { function: self, stack }.build(arena, None);
-        Closure { stack: StackVar, body }.build(arena, None)
     }
 }
 

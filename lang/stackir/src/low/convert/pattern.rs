@@ -38,7 +38,7 @@ impl Folder for PatternFolder<'_> {
             },
             | high::ValuePattern::Var(def) => {
                 let def = *def;
-                let translated = self.conversion.alloc_like(def);
+                let translated = self.conversion.arena.admin.alloc_like(def);
                 PatternTranslation {
                     pattern: translated.build(self.conversion, site),
                     bindings: vec![(def, translated)],

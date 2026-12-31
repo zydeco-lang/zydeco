@@ -27,6 +27,7 @@ impl Fixture {
                 value_sites: source.admin.value_sites.clone(),
                 stack_sites: source.admin.stack_sites.clone(),
                 compu_sites: source.admin.compu_sites.clone(),
+                renamed: source.admin.renamed.clone(),
             },
             inner: SpsInnerArena {
                 protocols: source.inner.protocols.clone(),

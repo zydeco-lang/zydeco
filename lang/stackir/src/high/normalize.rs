@@ -128,8 +128,18 @@ struct Residual<T> {
 /// computation names with stack let-bindings; the other fragments keep `spine` empty.
 struct StackResidual {
     node: StackId,
-    spine: Vec<StackId>,
+    sites: FrameSites,
+    spine: Vec<NamedFrame>,
     demands: Demands,
+}
+
+/// Where the source names a frame. Only the full fragment names every frame.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FrameSites {
+    /// The stack let.
+    name: Option<crate::ir::TermId>,
+    /// The `•` in place of the frame, or else the frame itself.
+    mention: Option<crate::ir::TermId>,
 }
 
 /// Count the current tree, excluding nodes abandoned by earlier in-place rewrites.
@@ -167,6 +177,8 @@ struct Normalization {
     root: CompuId,
     envs: Vec<Environment>,
     delayed_stacks: Vec<ScopedStack>,
+    /// The site of the stack let behind each delayed frame, under the full fragment.
+    frame_names: HashMap<StackId, crate::ir::TermId>,
     /// Whether each delayed stack and every frame beneath it already freshens its binders.
     delayed_stacks_freshened: Vec<bool>,
     counts: InputCounts,
@@ -195,6 +207,7 @@ impl Normalization {
             root,
             envs,
             delayed_stacks: Vec::new(),
+            frame_names: HashMap::new(),
             delayed_stacks_freshened: Vec::new(),
             counts,
             inlined_nodes_remaining,
@@ -241,13 +254,8 @@ impl Normalization {
         self.lookup_binding(env, def).1
     }
 
-    fn alloc_like(&mut self, original: DefId) -> DefId {
-        let name = self.arena.admin.def_name(&original);
-        self.arena.admin.alloc_def(name)
-    }
-
     fn freshen_def(&mut self, env: EnvId, original: DefId) -> DefId {
-        if self.envs[env.0].freshen { self.alloc_like(original) } else { original }
+        if self.envs[env.0].freshen { self.arena.admin.alloc_like(original) } else { original }
     }
 
     fn freshen_env(&mut self, parent: EnvId) -> EnvId {
@@ -286,7 +294,7 @@ impl Normalization {
         let mut bindings = HashMap::with_capacity(facts.len());
         for (def, known) in facts {
             let output = if freshen {
-                *renamings.entry(def).or_insert_with(|| self.alloc_like(def))
+                *renamings.entry(def).or_insert_with(|| self.arena.admin.alloc_like(def))
             } else {
                 def
             };
@@ -817,13 +825,18 @@ impl Normalization {
 
     /// A builtin body can be expanded repeatedly inside one continuation. Each
     /// load must bind a distinct observation, including while older observations
-    /// remain live across a later store and load.
+    /// remain live across a later store and load. A load that only moves is still the same one.
     fn load_pattern(&mut self, result: VPatId, env: EnvId) -> (VPatId, EnvId) {
         let renamings: HashMap<_, _> = result
             .vars(&self.source)
             .into_iter()
             .map(|original| {
-                let fresh = self.arena.admin.alloc_def(VarName::new("__memory_read__"));
+                // Every unfolded operation reads a value of its own.
+                let fresh = if self.envs[env.0].freshen {
+                    self.arena.admin.alloc_def(VarName::new("__memory_read__"))
+                } else {
+                    original
+                };
                 (original, fresh)
             })
             .collect();
@@ -999,7 +1012,7 @@ mod tests {
                 IntegerType::Int,
                 IntegerIntrinsicOp::Add,
             )))
-            .make_function(self.fragment, &mut self.arena)
+            .make_function(self.fragment, None, &mut self.arena)
         }
 
         fn force(&mut self, thunk: ValueId) -> CompuId {
@@ -1189,8 +1202,11 @@ mod tests {
         ] {
             let mut fixture = Fixture::default();
             let role = PrimitiveOp::Integer(IntegerType::Int, arithmetic).host();
-            let thunk = ExternalFunction::Host(role)
-                .make_function(SpsFragment::BranchJoin, &mut fixture.arena);
+            let thunk = ExternalFunction::Host(role).make_function(
+                SpsFragment::BranchJoin,
+                None,
+                &mut fixture.arena,
+            );
             let first = if trapping_operand {
                 fixture.trap("operand")
             } else {

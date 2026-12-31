@@ -32,6 +32,8 @@ pub struct AdminArena<P: Phase> {
     pub stack_sites: SecondaryMap<P::StackId, ir::TermId>,
     /// Core term provenance per generated computation, when recorded.
     pub compu_sites: SecondaryMap<P::CompuId, ir::TermId>,
+    /// The definition that a step renamed to make this one.
+    pub renamed: SecondaryMap<DefId, DefId>,
 }
 
 impl<P: Phase> AdminArena<P> {
@@ -42,17 +44,30 @@ impl<P: Phase> AdminArena<P> {
             value_sites: SecondaryMap::new(),
             stack_sites: SecondaryMap::new(),
             compu_sites: SecondaryMap::new(),
+            renamed: SecondaryMap::new(),
         }
     }
 
     /// Continue the definitions of an earlier phase with fresh node provenance.
     pub(crate) fn continuing<Q: Phase>(earlier: AdminArena<Q>) -> Self {
-        let AdminArena { defs, .. } = earlier;
-        Self { defs, ..Self::new() }
+        let AdminArena { defs, renamed, .. } = earlier;
+        Self { defs, renamed, ..Self::new() }
     }
 
     pub fn alloc_def(&mut self, name: VarName) -> DefId {
         self.defs.alloc(name)
+    }
+
+    /// Allocate another definition of the same variable, with the same name.
+    pub(crate) fn alloc_like(&mut self, original: DefId) -> DefId {
+        self.alloc_renamed(original, self.def_name(&original))
+    }
+
+    /// Allocate another definition of the same variable under another name.
+    pub(crate) fn alloc_renamed(&mut self, original: DefId, name: VarName) -> DefId {
+        let id = self.alloc_def(name);
+        self.renamed.insert_new(id, original);
+        id
     }
 
     pub fn fresh_def(&mut self) -> DefId {
