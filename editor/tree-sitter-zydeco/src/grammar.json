@@ -2820,20 +2820,15 @@
             "members": [
               {
                 "type": "PATTERN",
-                "value": "[ -~]"
+                "value": "[^\\\\\\r\\n]"
               },
               {
-                "type": "SEQ",
-                "members": [
-                  {
-                    "type": "STRING",
-                    "value": "\\"
-                  },
-                  {
-                    "type": "PATTERN",
-                    "value": "[nrt'\\\\]"
-                  }
-                ]
+                "type": "PATTERN",
+                "value": "\\\\[^\\r\\n]"
+              },
+              {
+                "type": "PATTERN",
+                "value": "\\\\u\\{[^'\\r\\n]*\\}"
               }
             ]
           },

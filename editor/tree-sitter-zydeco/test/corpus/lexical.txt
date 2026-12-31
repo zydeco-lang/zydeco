@@ -71,6 +71,31 @@ Float64 literals
     (float_literal)))
 
 ==================
+Character literals
+==================
+
+('🙂', 'é', '\0', '\'', '\u{1f642}')
+
+---
+
+(source_file
+  body: (parenthesized_term
+    (character_literal)
+    (character_literal)
+    (character_literal)
+    (character_literal)
+    (character_literal)))
+
+==================
+Character literals hold one character
+:error
+==================
+
+('🙂🙂')
+
+---
+
+==================
 Nested and unfinished comments
 ==================
 

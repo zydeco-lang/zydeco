@@ -622,11 +622,14 @@ module.exports = grammar({
       '"',
     )),
 
+    // Match the compiler lexer, which accepts any single Unicode scalar and
+    // leaves unknown escapes to its literal decoder.
     character_literal: _ => token(seq(
       "'",
       choice(
-        /[ -~]/,
-        seq('\\', /[nrt'\\]/),
+        /[^\\\r\n]/,
+        /\\[^\r\n]/,
+        /\\u\{[^'\r\n]*\}/,
       ),
       "'",
     )),
