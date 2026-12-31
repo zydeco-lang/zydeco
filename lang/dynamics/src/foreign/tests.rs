@@ -1,15 +1,27 @@
 use super::*;
+use crate::{
+    host::Host,
+    stack::{Executable, StackRuntime},
+};
 use std::{path::PathBuf, process::Command};
+use zydeco_foundation::pass::CompilerPass;
+use zydeco_ir::{self as ir, CoreArena, CoreProgram, CoreRoot};
 use zydeco_machine::memory::{Address, MemoryLayout, RetainedMemory};
-use zydeco_syntax::{ForeignParameter, ForeignTarget};
+use zydeco_stackir::{
+    RootLowerer, SpsFragment, SpsLowConverter, high::syntax::Sps, low::syntax::SpsLow,
+};
+use zydeco_syntax::{App, CheckedImport, Force, ForeignParameter, ForeignTarget};
 
 struct ForeignFixture {
     runtime: ForeignRuntime,
     memory: RetainedMemory,
+    library: PathBuf,
     _directory: tempfile::TempDir,
 }
 
 impl ForeignFixture {
+    const NONE: Vec<ds::SemValue> = Vec::new();
+
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let library = directory.path().join(if cfg!(target_os = "macos") {
@@ -34,10 +46,22 @@ impl ForeignFixture {
         let name = ForeignLibraryName::parse("zyffi_boundary").unwrap();
         use std::os::unix::ffi::OsStrExt;
         let filename = CString::new(library.as_os_str().as_bytes()).unwrap();
-        let library = DynamicLibrary::open_filename(&name, &filename).unwrap();
         let mut runtime = ForeignRuntime::new();
-        runtime.libraries.insert(name, library);
-        Self { runtime, memory: RetainedMemory::default(), _directory: directory }
+        let opened = DynamicLibrary::open_filename(&name, &filename).unwrap();
+        runtime.libraries.insert(name, opened);
+        Self { runtime, memory: RetainedMemory::default(), library, _directory: directory }
+    }
+
+    /// Run a stack program that can find the library, and hand back the value that it returns.
+    fn evaluate<P: Executable>(&self, nodes: &P::Nodes, root: P::CompuId) -> Literal {
+        let (mut input, mut output, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
+        let name = ForeignLibraryName::parse("zyffi_boundary").unwrap();
+        let host = Host::new(&mut input, &mut output, &mut stderr, &[])
+            .with_foreign_libraries([(name, self.library.clone())].into());
+        match StackRuntime::<P>::new(host, nodes, root).run() {
+            | ds::ProgKont::Ret(ds::SemValue::Literal(ref value)) => value.clone(),
+            | end => panic!("the call must return: {end:?}"),
+        }
     }
 
     fn import(symbol: &str, parameters: Vec<ForeignParameter>) -> ForeignImport {
@@ -274,6 +298,30 @@ fn rejects_invalid_runtime_arguments_before_loading_or_calling() {
 }
 
 #[test]
+fn the_stack_machine_calls_foreign_functions() {
+    let fixture = ForeignFixture::new();
+    let parameters = vec![ForeignParameter::Integer(IntegerType::UInt); 6];
+    let import = ForeignFixture::import("zyffi_six", parameters);
+    let expected = Literal::Integer(IntegerLiteral::UInt(183));
+    let mut arena = CoreArena::default();
+    let function = arena.values.alloc(ir::syntax::Value::Foreign(CheckedImport::C(import)));
+    let function = arena.compus.alloc(ir::syntax::Computation::Force(Force(function)));
+    // The function weighs its arguments, so their order matters.
+    let root = (1..=6).fold(function, |function, argument| {
+        let argument = Literal::Integer(IntegerLiteral::UInt(argument));
+        let argument = arena.values.alloc(ir::syntax::Value::Lit(argument));
+        arena.compus.alloc(ir::syntax::Computation::VApp(App(function, argument)))
+    });
+    let program = CoreProgram::new(arena, CoreRoot::Compu(root));
+    let mut lowerer = RootLowerer { fragment: SpsFragment::BranchJoin };
+    let sps = lowerer.run_with_builtin(&program, None);
+    let (nodes, root) = (&sps.as_program().arena().inner, sps.as_program().root());
+    assert_eq!(fixture.evaluate::<Sps>(nodes, root), expected);
+    let low = SpsLowConverter.run_infallible(sps);
+    assert_eq!(fixture.evaluate::<SpsLow>(&low.arena().inner, low.root()), expected);
+}
+
+#[test]
 fn missing_library_is_a_recoverable_loader_error() {
     let mut runtime = ForeignRuntime::new();
     let mut import = ForeignFixture::import("zyffi_zero", vec![]);
@@ -281,7 +329,7 @@ fn missing_library_is_a_recoverable_loader_error() {
         ForeignLibraryName::parse("zydeco_ffi_missing_library_83710a6f").unwrap();
     for _ in 0..2 {
         assert!(
-            matches!(runtime.invoke(&import, vec![]), Err(ForeignRuntimeError::OpenLibrary { library, .. }) if library == import.target.library)
+            matches!(runtime.invoke(&import, ForeignFixture::NONE), Err(ForeignRuntimeError::OpenLibrary { library, .. }) if library == import.target.library)
         );
         assert!(runtime.libraries.is_empty());
         assert!(runtime.functions.is_empty());
@@ -293,7 +341,7 @@ fn missing_symbol_does_not_poison_subsequent_calls() {
     let mut fixture = ForeignFixture::new();
     let import = ForeignFixture::import("zyffi_missing_symbol", vec![]);
     assert!(
-        matches!(fixture.runtime.invoke(&import, vec![]), Err(ForeignRuntimeError::MissingSymbol { library, symbol, .. })
+        matches!(fixture.runtime.invoke(&import, ForeignFixture::NONE), Err(ForeignRuntimeError::MissingSymbol { library, symbol, .. })
         if library == import.target.library && symbol == import.target.symbol)
     );
     assert!(fixture.runtime.functions.is_empty());
@@ -381,7 +429,7 @@ fn rejects_foreign_integers_outside_the_payload_before_resuming() {
     ] {
         let mut import = ForeignFixture::import(symbol, vec![]);
         import.signature = ForeignSignature::new(vec![], ForeignResult::Integer(integer)).unwrap();
-        assert!(matches!(fixture.runtime.invoke(&import, vec![]),
+        assert!(matches!(fixture.runtime.invoke(&import, ForeignFixture::NONE),
             Err(ForeignRuntimeError::InvalidResult(name)) if name == import.target.symbol));
     }
     // An invalid argument fails before trying to load even a nonexistent symbol.
@@ -394,7 +442,9 @@ fn rejects_foreign_integers_outside_the_payload_before_resuming() {
         let import =
             ForeignFixture::import("must_not_load", vec![ForeignParameter::Integer(integer)]);
         assert!(matches!(
-            fixture.runtime.invoke(&import, vec![ds::SemValue::Literal(Literal::Integer(literal))]),
+            fixture
+                .runtime
+                .invoke(&import, vec![<ds::SemValue>::Literal(Literal::Integer(literal))]),
             Err(ForeignRuntimeError::InvalidArguments(_))
         ));
     }

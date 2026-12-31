@@ -10,7 +10,7 @@ an IR snapshot alone does not prove effect order.
 | Grammar or formatting | Surface parser agreement, recovery contracts, semantic/comment preservation, idempotence |
 | Typing, scope, or a source rejection | [Source fixtures](../../../../lang/tests/cases) or the relevant Rust integration target, with exact diagnostic codes |
 | Typed-arena invariant | A seeded mutation and a clean counterpart in [arena invariant tests](../../../../lang/tests/tests/suite/arena_invariants.rs) |
-| SPS reduction or representation | SPS and SPSLow invariant checks, blocked-rewrite cases, and runtime observations |
+| SPS reduction or representation | SPS and SPSLow invariant checks, blocked-rewrite cases, and runtime observations, also of [the stack programs themselves](reference-interpreter.md#stack-programs) |
 | Native layout or allocation | Preparation/model unit tests and targeted native-model or GC integration tests |
 | Host or FFI operation | Signature rejection tests, adapter tests, declared I/O, and target-specific execution |
 | Tooling | Current and failed revisions, exact cursor/site identity, and stale-result rejection |

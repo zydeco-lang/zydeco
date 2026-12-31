@@ -459,6 +459,26 @@ pub enum BuiltinComputationClassifier {
     ForallCType(Box<BuiltinComputationClassifier>),
 }
 
+impl BuiltinValueClassifier {
+    fn mentions(&self, atom: BuiltinValueAtom) -> bool {
+        match self {
+            | Self::Atom(found) => *found == atom,
+            | Self::Thunk(body) => body.mentions(atom),
+        }
+    }
+}
+
+impl BuiltinComputationClassifier {
+    fn mentions(&self, atom: BuiltinValueAtom) -> bool {
+        match self {
+            | Self::OS | Self::Bound(_) => false,
+            | Self::Return(value) => value.mentions(atom),
+            | Self::Arrow(input, output) => input.mentions(atom) || output.mentions(atom),
+            | Self::ForallCType(body) => body.mentions(atom),
+        }
+    }
+}
+
 impl Display for BuiltinComputationClassifier {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -789,6 +809,13 @@ impl BuiltinValueRole {
             | Self::Integer(..) | Self::Float(..) => None,
             | role => role.named_spec().spare_box,
         }
+    }
+
+    /// Whether the operation reaches what the process owns and not the program: a file, or raw
+    /// memory, which every operation touches that takes or gives an address.
+    pub fn leaves_program(self) -> bool {
+        matches!(self, Self::FsOpenReader | Self::FsCreateWriter | Self::FsAppendWriter)
+            || BuiltinOperationAbi::for_role(self).classifier.mentions(BuiltinValueAtom::Addr)
     }
 }
 
@@ -1268,6 +1295,13 @@ impl HostOp {
         match self {
             | Self::Intrinsic(op) => op.spare_box(),
             | Self::Builtin(role) => role.spare_box(),
+        }
+    }
+
+    pub fn leaves_program(self) -> bool {
+        match self {
+            | Self::Intrinsic(_) => false,
+            | Self::Builtin(role) => role.leaves_program(),
         }
     }
 }

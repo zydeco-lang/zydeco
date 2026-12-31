@@ -292,9 +292,11 @@ implementation proceeds in four self-contained milestones:
   to measure `fib(34)` and `tree_sum_i64(20)` against `zydeco-cbv-anf`,
   and verify [`nested-return.zy`](../../lib/tests/core/nested-return.zy)
   and [`stack_protocols.rs`](../../lang/tests/tests/suite/stack_protocols.rs) remain conservatively on `TailSps`.
-- **M9 — `SPSLow` abstract-machine oracle, dynamic-dispatch tuning, and paper synthesis.** Add a
-  compact `SPSLow` (`zir`) interpreter that verifies `SlotKind` and GC root invariants at every step
-  as an additional oracle in [`m5_differential_cbpv.rs`](../../lang/tests/tests/m5_differential_cbpv.rs);
+- **M9 — `SPSLow` abstract-machine invariants, dynamic-dispatch tuning, and paper synthesis.** Verify `SlotKind`
+  and GC root invariants at every step
+  of the [stack machine](../references/compiler/src/reference-interpreter.md#stack-programs),
+  which already evaluates `SPSLow` as an oracle
+  in [`m5_differential_cbpv.rs`](../../lang/tests/tests/m5_differential_cbpv.rs);
   evaluate `PinnedTail` continuation wrappers and dual-entry closures on `stage_dispatch_k`;
   and fold the four-axis decision framework plus reproducible M3 and M6–M8 measurements
   into the *Stack-Passing Style* paper.

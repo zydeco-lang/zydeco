@@ -3,28 +3,34 @@ use crate::{
     syntax::*,
 };
 use std::io::{self, BufRead, Write};
-use zydeco_host::{io::LineInput, random::random_signed_int, string as host_str};
+use zydeco_host::{io::LineInput, string as host_str};
 
-type ZValue = SemValue;
+type ZValue<T> = SemValue<T>;
+/// An operation that acts, or the exit code of one that ends the program.
+type HostResult<T, E = i32> = Result<HostAction<T>, E>;
 
-fn ret<E>(value: ZValue) -> Result<HostAction, E> {
+fn ret<T: Clone, E>(value: ZValue<T>) -> HostResult<T, E> {
     Ok(HostAction::Return(value))
 }
 
-fn resume<E>(continuation: &ZValue, arguments: impl Into<Vec<ZValue>>) -> Result<HostAction, E> {
+fn resume<T: Clone, E>(
+    continuation: &ZValue<T>, arguments: impl Into<Vec<ZValue<T>>>,
+) -> HostResult<T, E> {
     Ok(HostAction::Resume { continuation: continuation.clone(), arguments: arguments.into() })
 }
 
 pub(crate) struct Branch;
 
 impl Branch {
-    fn select(condition: bool, when_true: &ZValue, when_false: &ZValue) -> Result<HostAction, i32> {
+    fn select<T: Clone>(
+        condition: bool, when_true: &ZValue<T>, when_false: &ZValue<T>,
+    ) -> HostResult<T> {
         let selected = if condition { when_true } else { when_false };
         resume(selected, [])
     }
 
     /// Select one continuation using the same typed semantics as constant folding.
-    pub(crate) fn scalar(operation: ComparisonOp, args: Vec<ZValue>) -> Result<HostAction, i32> {
+    pub(crate) fn scalar<T: Clone>(operation: ComparisonOp, args: Vec<ZValue<T>>) -> HostResult<T> {
         let [
             ZValue::Literal(first),
             ZValue::Literal(second),
@@ -41,7 +47,9 @@ impl Branch {
     }
 }
 
-pub fn integer_to_string(integer_type: IntegerType, args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn integer_to_string<T: Clone>(
+    integer_type: IntegerType, args: Vec<ZValue<T>>,
+) -> HostResult<T> {
     match args.as_slice() {
         | [ZValue::Literal(Literal::Integer(value))]
             if value.integer_type() == Some(integer_type) =>
@@ -53,7 +61,7 @@ pub fn integer_to_string(integer_type: IntegerType, args: Vec<ZValue>) -> Result
 }
 
 /// Convert a floating-point literal to its shortest round-trippable decimal form.
-pub fn float_to_string(float_type: FloatType, args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn float_to_string<T: Clone>(float_type: FloatType, args: Vec<ZValue<T>>) -> HostResult<T> {
     let rendered = match (float_type, args.as_slice()) {
         | (FloatType::Float32, [ZValue::Literal(Literal::Float(FloatLiteral::Float32(bits)))]) => {
             f32::from_bits(*bits).to_string()
@@ -68,7 +76,7 @@ pub fn float_to_string(float_type: FloatType, args: Vec<ZValue>) -> Result<HostA
 
 // /* Strings */
 /// Return the number of bytes in a string's UTF-8 encoding.
-pub fn str_byte_length(args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn str_byte_length<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
     match args.as_slice() {
         | [ZValue::Literal(Literal::String(string))] => {
             ret(Literal::Integer((string.byte_len() as i64).into()).into())
@@ -80,9 +88,9 @@ pub fn str_byte_length(args: Vec<ZValue>) -> Result<HostAction, i32> {
 struct OptionalValueBranch;
 
 impl OptionalValueBranch {
-    fn select(
-        value: Option<ZValue>, when_none: &ZValue, when_some: &ZValue,
-    ) -> Result<HostAction, i32> {
+    fn select<T: Clone>(
+        value: Option<ZValue<T>>, when_none: &ZValue<T>, when_some: &ZValue<T>,
+    ) -> HostResult<T> {
         match value {
             | None => resume(when_none, []),
             | Some(value) => resume(when_some, vec![value]),
@@ -93,14 +101,14 @@ impl OptionalValueBranch {
 pub(crate) struct ByteArray;
 
 impl ByteArray {
-    pub(crate) fn from_string(args: Vec<ZValue>) -> Result<HostAction, i32> {
+    pub(crate) fn from_string<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
         let [ZValue::Literal(Literal::String(text))] = args.as_slice() else {
             unreachable!("checked String as_byte_array arguments")
         };
         ret(HostValue::ByteArray(text.shared_bytes()).into())
     }
 
-    pub(crate) fn to_string(args: Vec<ZValue>) -> Result<HostAction, i32> {
+    pub(crate) fn to_string<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
         let [
             ZValue::Host(HostValue::ByteArray(bytes)),
             when_none @ ZValue::Thunk(_),
@@ -113,14 +121,14 @@ impl ByteArray {
         OptionalValueBranch::select(text, when_none, when_some)
     }
 
-    pub(crate) fn length(args: Vec<ZValue>) -> Result<HostAction, i32> {
+    pub(crate) fn length<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
         let [ZValue::Host(HostValue::ByteArray(bytes))] = args.as_slice() else {
             unreachable!("checked ByteArray length arguments")
         };
         ret(Literal::Integer(IntegerLiteral::Int(bytes.len() as i64)).into())
     }
 
-    pub(crate) fn get(args: Vec<ZValue>) -> Result<HostAction, i32> {
+    pub(crate) fn get<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
         let [
             ZValue::Host(HostValue::ByteArray(bytes)),
             ZValue::Literal(Literal::Integer(IntegerLiteral::Int(index))),
@@ -137,7 +145,7 @@ impl ByteArray {
 }
 
 /// Convert a character literal to its integer codepoint.
-pub fn char_codepoint(args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn char_codepoint<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
     match args.as_slice() {
         | [ZValue::Literal(Literal::Char(a))] => {
             ret(Literal::Integer((*a as u32 as i64).into()).into())
@@ -147,7 +155,7 @@ pub fn char_codepoint(args: Vec<ZValue>) -> Result<HostAction, i32> {
 }
 
 /// Validate an integer as a Unicode scalar value and select a continuation.
-pub fn char_from_codepoint_branch(args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn char_from_codepoint_branch<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
     match args.as_slice() {
         | [
             ZValue::Literal(Literal::Integer(IntegerLiteral::Int(codepoint))),
@@ -166,9 +174,9 @@ pub fn char_from_codepoint_branch(args: Vec<ZValue>) -> Result<HostAction, i32> 
 struct HostContinuation;
 
 impl HostContinuation {
-    fn memory(
-        host: &mut HostRuntime, bytes: Vec<u8>, error: &ZValue, success: &ZValue,
-    ) -> Result<HostAction, i32> {
+    fn memory<T: Clone>(
+        host: &mut HostRuntime, bytes: Vec<u8>, error: &ZValue<T>, success: &ZValue<T>,
+    ) -> HostResult<T> {
         match host.import_memory(&bytes) {
             | Ok(access) => Ok(crate::memory::MemoryRuntime::resume(
                 success,
@@ -181,19 +189,21 @@ impl HostContinuation {
         }
     }
 
-    fn force(continuation: &ZValue) -> HostAction {
+    fn force<T: Clone>(continuation: &ZValue<T>) -> HostAction<T> {
         HostAction::Resume { continuation: continuation.clone(), arguments: Vec::new() }
     }
 
-    fn one(continuation: &ZValue, argument: ZValue) -> HostAction {
+    fn one<T: Clone>(continuation: &ZValue<T>, argument: ZValue<T>) -> HostAction<T> {
         HostAction::Resume { continuation: continuation.clone(), arguments: vec![argument] }
     }
 
-    fn two(continuation: &ZValue, first: ZValue, second: ZValue) -> HostAction {
+    fn two<T: Clone>(
+        continuation: &ZValue<T>, first: ZValue<T>, second: ZValue<T>,
+    ) -> HostAction<T> {
         HostAction::Resume { continuation: continuation.clone(), arguments: vec![first, second] }
     }
 
-    fn io_error(continuation: &ZValue, error: io::Error) -> Result<HostAction, i32> {
+    fn io_error<T: Clone>(continuation: &ZValue<T>, error: io::Error) -> HostResult<T> {
         let kind = Literal::Integer((HostIoErrorKind::from_io_error(&error) as i64).into()).into();
         let message = Literal::String(error.to_string().into()).into();
         Ok(Self::two(continuation, kind, message))
@@ -201,7 +211,7 @@ impl HostContinuation {
 }
 
 /// Return the interpreter's injected standard-input capability.
-pub fn stdin(args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn stdin<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
     match args.as_slice() {
         | [] => ret(HostValue::Reader(ReaderHandle::STDIN).into()),
         | _ => unreachable!(""),
@@ -209,7 +219,7 @@ pub fn stdin(args: Vec<ZValue>) -> Result<HostAction, i32> {
 }
 
 /// Return the interpreter's injected standard-output capability.
-pub fn stdout(args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn stdout<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
     match args.as_slice() {
         | [] => ret(HostValue::Writer(WriterHandle::STDOUT).into()),
         | _ => unreachable!(""),
@@ -217,7 +227,7 @@ pub fn stdout(args: Vec<ZValue>) -> Result<HostAction, i32> {
 }
 
 /// Return the interpreter's injected standard-error capability.
-pub fn stderr(args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn stderr<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
     match args.as_slice() {
         | [] => ret(HostValue::Writer(WriterHandle::STDERR).into()),
         | _ => unreachable!(""),
@@ -225,9 +235,9 @@ pub fn stderr(args: Vec<ZValue>) -> Result<HostAction, i32> {
 }
 
 /// Read at most the requested number of bytes from a capability.
-pub fn io_read(
-    args: Vec<ZValue>, input: &mut dyn BufRead, host: &mut HostRuntime,
-) -> Result<HostAction, i32> {
+pub fn io_read<T: Clone>(
+    args: Vec<ZValue<T>>, input: &mut dyn BufRead, host: &mut HostRuntime,
+) -> HostResult<T> {
     match args.as_slice() {
         | [
             ZValue::Host(HostValue::Reader(reader)),
@@ -246,9 +256,9 @@ pub fn io_read(
 }
 
 /// Read one byte line, distinguishing EOF from failure.
-pub fn io_read_line(
-    args: Vec<ZValue>, input: &mut dyn BufRead, host: &mut HostRuntime,
-) -> Result<HostAction, i32> {
+pub fn io_read_line<T: Clone>(
+    args: Vec<ZValue<T>>, input: &mut dyn BufRead, host: &mut HostRuntime,
+) -> HostResult<T> {
     match args.as_slice() {
         | [
             ZValue::Host(HostValue::Reader(reader)),
@@ -265,9 +275,9 @@ pub fn io_read_line(
 }
 
 /// Read all remaining bytes from a capability.
-pub fn io_read_all(
-    args: Vec<ZValue>, input: &mut dyn BufRead, host: &mut HostRuntime,
-) -> Result<HostAction, i32> {
+pub fn io_read_all<T: Clone>(
+    args: Vec<ZValue<T>>, input: &mut dyn BufRead, host: &mut HostRuntime,
+) -> HostResult<T> {
     match args.as_slice() {
         | [
             ZValue::Host(HostValue::Reader(reader)),
@@ -282,9 +292,9 @@ pub fn io_read_all(
 }
 
 /// Write an entire byte buffer to a capability.
-pub fn io_write_all(
-    args: Vec<ZValue>, output: &mut dyn Write, stderr: &mut dyn Write, host: &mut HostRuntime,
-) -> Result<HostAction, i32> {
+pub fn io_write_all<T: Clone>(
+    args: Vec<ZValue<T>>, output: &mut dyn Write, stderr: &mut dyn Write, host: &mut HostRuntime,
+) -> HostResult<T> {
     match args.as_slice() {
         | [
             ZValue::Host(HostValue::Writer(writer)),
@@ -301,9 +311,9 @@ pub fn io_write_all(
 }
 
 /// Flush buffered data through a writable capability.
-pub fn io_flush(
-    args: Vec<ZValue>, output: &mut dyn Write, stderr: &mut dyn Write, host: &mut HostRuntime,
-) -> Result<HostAction, i32> {
+pub fn io_flush<T: Clone>(
+    args: Vec<ZValue<T>>, output: &mut dyn Write, stderr: &mut dyn Write, host: &mut HostRuntime,
+) -> HostResult<T> {
     match args.as_slice() {
         | [
             ZValue::Host(HostValue::Writer(writer)),
@@ -318,7 +328,7 @@ pub fn io_flush(
 }
 
 /// Close a readable capability, preserving standard input as a process resource.
-pub fn io_close_reader(args: Vec<ZValue>, host: &mut HostRuntime) -> Result<HostAction, i32> {
+pub fn io_close_reader<T: Clone>(args: Vec<ZValue<T>>, host: &mut HostRuntime) -> HostResult<T> {
     match args.as_slice() {
         | [
             ZValue::Host(HostValue::Reader(reader)),
@@ -333,9 +343,9 @@ pub fn io_close_reader(args: Vec<ZValue>, host: &mut HostRuntime) -> Result<Host
 }
 
 /// Close a writable capability after flushing it.
-pub fn io_close_writer(
-    args: Vec<ZValue>, output: &mut dyn Write, stderr: &mut dyn Write, host: &mut HostRuntime,
-) -> Result<HostAction, i32> {
+pub fn io_close_writer<T: Clone>(
+    args: Vec<ZValue<T>>, output: &mut dyn Write, stderr: &mut dyn Write, host: &mut HostRuntime,
+) -> HostResult<T> {
     match args.as_slice() {
         | [
             ZValue::Host(HostValue::Writer(writer)),
@@ -352,10 +362,11 @@ pub fn io_close_writer(
 struct FileIo;
 
 impl FileIo {
-    fn open(
-        args: &[ZValue], operation: impl FnOnce(&mut HostRuntime, &str) -> io::Result<ZValue>,
+    fn open<T: Clone>(
+        args: &[ZValue<T>],
+        operation: impl FnOnce(&mut HostRuntime, &str) -> io::Result<ZValue<T>>,
         host: &mut HostRuntime,
-    ) -> Result<HostAction, i32> {
+    ) -> HostResult<T> {
         match args {
             | [
                 ZValue::Literal(Literal::String(path)),
@@ -371,7 +382,7 @@ impl FileIo {
 }
 
 /// Open an existing file for buffered reading.
-pub fn fs_open_reader(args: Vec<ZValue>, host: &mut HostRuntime) -> Result<HostAction, i32> {
+pub fn fs_open_reader<T: Clone>(args: Vec<ZValue<T>>, host: &mut HostRuntime) -> HostResult<T> {
     FileIo::open(
         &args,
         |host, path| host.open_reader(path).map(|handle| HostValue::Reader(handle).into()),
@@ -380,7 +391,7 @@ pub fn fs_open_reader(args: Vec<ZValue>, host: &mut HostRuntime) -> Result<HostA
 }
 
 /// Create or truncate a file for writing.
-pub fn fs_create_writer(args: Vec<ZValue>, host: &mut HostRuntime) -> Result<HostAction, i32> {
+pub fn fs_create_writer<T: Clone>(args: Vec<ZValue<T>>, host: &mut HostRuntime) -> HostResult<T> {
     FileIo::open(
         &args,
         |host, path| host.create_writer(path).map(|handle| HostValue::Writer(handle).into()),
@@ -389,7 +400,7 @@ pub fn fs_create_writer(args: Vec<ZValue>, host: &mut HostRuntime) -> Result<Hos
 }
 
 /// Create or open a file for appending.
-pub fn fs_append_writer(args: Vec<ZValue>, host: &mut HostRuntime) -> Result<HostAction, i32> {
+pub fn fs_append_writer<T: Clone>(args: Vec<ZValue<T>>, host: &mut HostRuntime) -> HostResult<T> {
     FileIo::open(
         &args,
         |host, path| host.append_writer(path).map(|handle| HostValue::Writer(handle).into()),
@@ -398,7 +409,7 @@ pub fn fs_append_writer(args: Vec<ZValue>, host: &mut HostRuntime) -> Result<Hos
 }
 
 /// Write a string to output and then force the provided continuation.
-pub fn write_str(args: Vec<ZValue>, output: &mut dyn Write) -> Result<HostAction, i32> {
+pub fn write_str<T: Clone>(args: Vec<ZValue<T>>, output: &mut dyn Write) -> HostResult<T> {
     match args.as_slice() {
         | [ZValue::Literal(Literal::String(s)), e @ ZValue::Thunk(..)] => {
             output
@@ -412,7 +423,7 @@ pub fn write_str(args: Vec<ZValue>, output: &mut dyn Write) -> Result<HostAction
 }
 
 /// Write an integer to output and then force the provided continuation.
-pub fn write_int(args: Vec<ZValue>, output: &mut dyn Write) -> Result<HostAction, i32> {
+pub fn write_int<T: Clone>(args: Vec<ZValue<T>>, output: &mut dyn Write) -> HostResult<T> {
     match args.as_slice() {
         | [ZValue::Literal(Literal::Integer(IntegerLiteral::Int(i))), e @ ZValue::Thunk(..)] => {
             write!(output, "{i}")
@@ -425,7 +436,7 @@ pub fn write_int(args: Vec<ZValue>, output: &mut dyn Write) -> Result<HostAction
 }
 
 /// Write a string and newline to output, then force the continuation.
-pub fn write_line(args: Vec<ZValue>, output: &mut dyn Write) -> Result<HostAction, i32> {
+pub fn write_line<T: Clone>(args: Vec<ZValue<T>>, output: &mut dyn Write) -> HostResult<T> {
     match args.as_slice() {
         | [ZValue::Literal(Literal::String(line)), e @ ZValue::Thunk(..)] => {
             writeln!(output, "{line}")
@@ -438,9 +449,9 @@ pub fn write_line(args: Vec<ZValue>, output: &mut dyn Write) -> Result<HostActio
 }
 
 /// Read a line from input and pass it to the continuation.
-pub fn read_line(
-    args: Vec<ZValue>, input: &mut dyn BufRead, host: &mut HostRuntime,
-) -> Result<HostAction, i32> {
+pub fn read_line<T: Clone>(
+    args: Vec<ZValue<T>>, input: &mut dyn BufRead, host: &mut HostRuntime,
+) -> HostResult<T> {
     match args.as_slice() {
         | [e @ ZValue::Thunk(_)] => {
             let line = host
@@ -455,9 +466,9 @@ pub fn read_line(
 
 /// Read a line and select either the failure continuation or the successful
 /// integer continuation without constructing a library-defined option value.
-pub fn read_line_as_int_branch(
-    args: Vec<ZValue>, input: &mut dyn BufRead, host: &mut HostRuntime,
-) -> Result<HostAction, i32> {
+pub fn read_line_as_int_branch<T: Clone>(
+    args: Vec<ZValue<T>>, input: &mut dyn BufRead, host: &mut HostRuntime,
+) -> HostResult<T> {
     match args.as_slice() {
         | [failure @ ZValue::Thunk(_), success @ ZValue::Thunk(_)] => {
             let line = host
@@ -476,9 +487,9 @@ pub fn read_line_as_int_branch(
 }
 
 /// Read all remaining input and pass it to the continuation.
-pub fn read_till_eof(
-    args: Vec<ZValue>, input: &mut dyn BufRead, host: &mut HostRuntime,
-) -> Result<HostAction, i32> {
+pub fn read_till_eof<T: Clone>(
+    args: Vec<ZValue<T>>, input: &mut dyn BufRead, host: &mut HostRuntime,
+) -> HostResult<T> {
     match args.as_slice() {
         | [e @ ZValue::Thunk(_)] => {
             let line = host
@@ -492,7 +503,7 @@ pub fn read_till_eof(
 }
 
 /// Lookup in the invocation's stable argument sequence; tails are ordinary library computations.
-pub fn arg_at(args: Vec<ZValue>, argv: &[String]) -> Result<HostAction, i32> {
+pub fn arg_at<T: Clone>(args: Vec<ZValue<T>>, argv: &[String]) -> HostResult<T> {
     match args.as_slice() {
         | [ZValue::Literal(Literal::Integer(IntegerLiteral::Int(index))), when_none, when_some] => {
             let argument = usize::try_from(*index).ok().and_then(|index| argv.get(index));
@@ -508,10 +519,10 @@ pub fn arg_at(args: Vec<ZValue>, argv: &[String]) -> Result<HostAction, i32> {
 }
 
 /// Produce a random integer literal and pass it to the continuation.
-pub fn random_int(args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn random_int<T: Clone>(args: Vec<ZValue<T>>, host: &mut HostRuntime) -> HostResult<T> {
     match args.as_slice() {
         | [k] => {
-            let integer = random_signed_int().expect("cannot read random source");
+            let integer = host.random_int().expect("cannot read random source");
             let i = Literal::Integer(integer.into());
             resume(k, [i.into()])
         }
@@ -520,7 +531,7 @@ pub fn random_int(args: Vec<ZValue>) -> Result<HostAction, i32> {
 }
 
 /// Exit evaluation with the provided integer exit code.
-pub fn exit(args: Vec<ZValue>) -> Result<HostAction, i32> {
+pub fn exit<T: Clone>(args: Vec<ZValue<T>>) -> HostResult<T> {
     match args.as_slice() {
         | [ZValue::Literal(Literal::Integer(IntegerLiteral::Int(a)))] => Err(*a as i32),
         | _ => unreachable!(""),
@@ -531,14 +542,14 @@ pub fn exit(args: Vec<ZValue>) -> Result<HostAction, i32> {
 pub(crate) struct IntegerConversion;
 
 impl IntegerConversion {
-    pub(crate) fn widen(target: IntegerType, args: Vec<ZValue>) -> Result<HostAction, i32> {
+    pub(crate) fn widen<T: Clone>(target: IntegerType, args: Vec<ZValue<T>>) -> HostResult<T> {
         let [ZValue::Literal(Literal::Integer(value))] = args.as_slice() else {
             unreachable!("checked integer widening receives one integer")
         };
         ret(Literal::Integer(value.with_type(target).expect("widening preserves the value")).into())
     }
 
-    pub(crate) fn narrow(target: IntegerType, args: Vec<ZValue>) -> Result<HostAction, i32> {
+    pub(crate) fn narrow<T: Clone>(target: IntegerType, args: Vec<ZValue<T>>) -> HostResult<T> {
         let [ZValue::Literal(Literal::Integer(value)), when_none, when_some] = args.as_slice()
         else {
             unreachable!("checked integer narrowing receives an integer and two continuations")

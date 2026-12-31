@@ -60,9 +60,9 @@ impl ForeignRuntime {
     }
 
     #[cfg(unix)]
-    pub(crate) fn invoke(
-        &mut self, import: &ForeignImport, arguments: Vec<ds::SemValue>,
-    ) -> Result<ds::SemValue, ForeignRuntimeError> {
+    pub(crate) fn invoke<T>(
+        &mut self, import: &ForeignImport, arguments: Vec<ds::SemValue<T>>,
+    ) -> Result<ds::SemValue<T>, ForeignRuntimeError> {
         if import.target.abi != ForeignAbi::C {
             return Err(ForeignRuntimeError::NativeUnit);
         }
@@ -76,9 +76,9 @@ impl ForeignRuntime {
     }
 
     #[cfg(not(unix))]
-    pub(crate) fn invoke(
-        &mut self, _import: &ForeignImport, _arguments: Vec<ds::SemValue>,
-    ) -> Result<ds::SemValue, ForeignRuntimeError> {
+    pub(crate) fn invoke<T>(
+        &mut self, _import: &ForeignImport, _arguments: Vec<ds::SemValue<T>>,
+    ) -> Result<ds::SemValue<T>, ForeignRuntimeError> {
         Err(ForeignRuntimeError::UnsupportedPlatform)
     }
 
@@ -153,7 +153,7 @@ impl ForeignFunction {
         }
     }
 
-    fn invoke(&self, arguments: &ForeignArguments) -> Option<ds::SemValue> {
+    fn invoke<T>(&self, arguments: &ForeignArguments) -> Option<ds::SemValue<T>> {
         let arguments = arguments.scalars.iter().map(ForeignScalar::as_arg).collect::<Vec<_>>();
         // SAFETY: the call interface and scalar storage follow the same checked signature.
         // The declaration author must ensure that the external symbol actually obeys that
@@ -214,8 +214,8 @@ struct ForeignArguments {
 
 #[cfg(unix)]
 impl ForeignArguments {
-    fn new(
-        signature: &ForeignSignature, source: &[ds::SemValue],
+    fn new<T>(
+        signature: &ForeignSignature, source: &[ds::SemValue<T>],
     ) -> Result<Self, ForeignArgumentError> {
         if signature.parameters().len() != source.len() {
             return Err(ForeignArgumentError::InvalidValue);
@@ -241,8 +241,8 @@ enum ForeignScalar {
 
 #[cfg(unix)]
 impl ForeignScalar {
-    fn new(
-        component: ForeignComponent, value: &ds::SemValue,
+    fn new<T>(
+        component: ForeignComponent, value: &ds::SemValue<T>,
     ) -> Result<Self, ForeignArgumentError> {
         match (component, value) {
             | (

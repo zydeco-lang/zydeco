@@ -17,6 +17,7 @@ zydeco-foundation = { workspace = true }
 zydeco-derive = { workspace = true }
 zydeco-syntax = { workspace = true }
 zydeco-ir = { workspace = true }
+zydeco-stackir = { workspace = true }
 derive_more = { workspace = true }
 thiserror = { workspace = true }
 

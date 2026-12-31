@@ -16,6 +16,20 @@ pub fn random_signed_int() -> io::Result<i64> {
     Ok(RuntimeWord::wrap_signed(i64::from_ne_bytes(bytes)))
 }
 
+/// A reproducible sequence of random numbers (SplitMix64), as the seed of its rest.
+#[derive(Debug)]
+pub struct RandomSequence(pub u64);
+
+impl RandomSequence {
+    pub fn next_signed_int(&mut self) -> i64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut bits = self.0;
+        bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        RuntimeWord::wrap_signed((bits ^ (bits >> 31)) as i64)
+    }
+}
+
 #[cfg(target_os = "wasi")]
 fn fill_random_bytes(bytes: &mut [u8]) -> io::Result<()> {
     #[link(wasm_import_module = "wasi_snapshot_preview1")]

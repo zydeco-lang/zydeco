@@ -1,3 +1,4 @@
+pub mod evaluation;
 pub mod invariants;
 mod template;
 
@@ -155,6 +156,18 @@ pub mod utils {
                 [ExecutionTarget::Interpreter, ExecutionTarget::Exe, ExecutionTarget::WasmSps],
                 None,
             );
+        }
+
+        /// Evaluate SPS and SPSLow, requiring the behavior of the reference interpreter.
+        pub fn test_stack_ir(self) {
+            Self::with_compiler(|compiler| {
+                let program = compiler.executable(&self.path).unwrap();
+                let reference = crate::evaluation::Evaluation::core(&program);
+                for plan in [SpsPlan::None, SpsPlan::Default] {
+                    let selection = SpsSelection { plan, ..self.sps.clone() };
+                    reference.assert_preserved(&program, &selection);
+                }
+            });
         }
 
         /// Run the program across the requested backends in one shared compilation pass.

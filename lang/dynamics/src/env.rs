@@ -1,6 +1,6 @@
 //! Persistent 32-way bitmap-indexed radix trie keyed by dense variable IDs.
 
-use std::rc::Rc;
+use std::{marker::PhantomData, rc::Rc};
 use zydeco_ir::{DenseId, VarId};
 
 const BITS: u32 = 5;
@@ -12,18 +12,26 @@ enum Node<V: Clone> {
     Branch { bitmap: u32, children: Vec<Rc<Node<V>>> },
 }
 
-/// Persistent lexical environment mapping [`VarId`] to runtime [`SemValue`](crate::syntax::SemValue).
+/// Persistent lexical environment mapping the variables `K` of one language to runtime values,
+/// such as [`SemValue`](crate::syntax::SemValue).
 ///
 /// Capturing the environment is O(1) via structural sharing, while updates reuse
 /// uniquely owned nodes in place via [`Rc::make_mut`].
-#[derive(Clone, Debug, Default)]
-pub struct EvalEnv<V: Clone> {
+#[derive(Clone, Debug)]
+pub struct EvalEnv<V: Clone, K: DenseId = VarId> {
     root: Option<Rc<Node<V>>>,
+    keys: PhantomData<K>,
+}
+
+impl<V: Clone, K: DenseId> Default for EvalEnv<V, K> {
+    fn default() -> Self {
+        Self { root: None, keys: PhantomData }
+    }
 }
 
 /// Values reach further environments through the closures they hold, so releasing the last owner of
 /// one environment can release a chain of them as long as the program ran.
-impl<V: Clone> Drop for EvalEnv<V> {
+impl<V: Clone, K: DenseId> Drop for EvalEnv<V, K> {
     fn drop(&mut self) {
         if let Some(root) = self.root.take().and_then(Rc::into_inner) {
             zydeco_foundation::stack::maybe_grow(|| drop(root));
@@ -31,13 +39,13 @@ impl<V: Clone> Drop for EvalEnv<V> {
     }
 }
 
-impl<V: Clone> EvalEnv<V> {
+impl<V: Clone, K: DenseId> EvalEnv<V, K> {
     pub fn new() -> Self {
-        Self { root: None }
+        Self::default()
     }
 
-    pub fn get(&self, var: VarId) -> Option<&V> {
-        let key = u32::try_from(var.index()).expect("VarId index fits in u32");
+    pub fn get(&self, var: K) -> Option<&V> {
+        let key = u32::try_from(var.index()).expect("a dense index fits in u32");
         let mut node = self.root.as_deref()?;
         let mut shift = 0u32;
         loop {
@@ -58,8 +66,8 @@ impl<V: Clone> EvalEnv<V> {
         }
     }
 
-    pub fn insert(&mut self, var: VarId, value: V) {
-        let key = u32::try_from(var.index()).expect("VarId index fits in u32");
+    pub fn insert(&mut self, var: K, value: V) {
+        let key = u32::try_from(var.index()).expect("a dense index fits in u32");
         let Some(mut cursor) = self.root.as_mut() else {
             self.root = Some(Rc::new(Node::Leaf { key, value }));
             return;

@@ -2926,6 +2926,7 @@ dependencies = [
  "zydeco-host",
  "zydeco-ir",
  "zydeco-machine",
+ "zydeco-stackir",
  "zydeco-syntax",
 ]
 
@@ -3089,6 +3090,7 @@ dependencies = [
  "zydeco-abi",
  "zydeco-cli",
  "zydeco-cranelift",
+ "zydeco-dynamics",
  "zydeco-foundation",
  "zydeco-host",
  "zydeco-ir",

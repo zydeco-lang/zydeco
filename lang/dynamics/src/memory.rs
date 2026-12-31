@@ -7,11 +7,11 @@ use zydeco_machine::memory::{Address, MemoryError, MemoryLayout};
 
 pub(crate) struct MemoryRuntime;
 impl MemoryRuntime {
-    pub(crate) fn invoke(
-        role: BuiltinValueRole, args: Vec<SemValue>, host: &mut HostRuntime,
-    ) -> Result<HostAction, i32> {
+    pub(crate) fn invoke<T: Clone>(
+        role: BuiltinValueRole, args: Vec<SemValue<T>>, host: &mut HostRuntime,
+    ) -> Result<HostAction<T>, i32> {
         use BuiltinValueRole as Role;
-        let result: Result<Vec<SemValue>, MemoryError> = match role {
+        let result: Result<Vec<SemValue<T>>, MemoryError> = match role {
             | Role::MemoryNull => {
                 return Ok(HostAction::Return(SemValue::Host(HostValue::Address(Address::NULL))));
             }
@@ -61,14 +61,6 @@ impl MemoryRuntime {
                 unsafe { zydeco_host::bytes::checked_bytes(address, count) }
                     .map(|bytes| vec![HostValue::ByteArray(bytes.into()).into()])
             }
-            | Role::MemoryLoadAddr => {
-                let address = unsafe { Self::address(&args[0]).load_address() };
-                return Ok(Self::resume(&args[1], [HostValue::Address(address).into()]));
-            }
-            | Role::MemoryStoreAddr => {
-                unsafe { Self::address(&args[0]).store_address(Self::address(&args[1])) };
-                return Ok(Self::resume(&args[2], []));
-            }
             | Role::MemoryCopyFromByteArray => {
                 let SemValue::Host(HostValue::ByteArray(bytes)) = &args[0] else {
                     unreachable!("typed ByteArray")
@@ -115,27 +107,27 @@ impl MemoryRuntime {
         })
     }
 
-    pub(crate) fn resume(
-        success: &SemValue, arguments: impl IntoIterator<Item = SemValue>,
-    ) -> HostAction {
+    pub(crate) fn resume<T: Clone>(
+        success: &SemValue<T>, arguments: impl IntoIterator<Item = SemValue<T>>,
+    ) -> HostAction<T> {
         HostAction::Resume {
             continuation: success.clone(),
             arguments: arguments.into_iter().collect(),
         }
     }
 
-    pub(crate) fn int_value(value: i64) -> SemValue {
+    pub(crate) fn int_value<T>(value: i64) -> SemValue<T> {
         Literal::Integer(IntegerLiteral::Int(value)).into()
     }
 
-    fn integer(value: &SemValue) -> i64 {
+    fn integer<T>(value: &SemValue<T>) -> i64 {
         let SemValue::Literal(Literal::Integer(IntegerLiteral::Int(value))) = value else {
             unreachable!("typed Int")
         };
         *value
     }
 
-    pub(crate) fn address(value: &SemValue) -> Address {
+    pub(crate) fn address<T>(value: &SemValue<T>) -> Address {
         let SemValue::Host(HostValue::Address(value)) = value else { unreachable!("typed Addr") };
         *value
     }

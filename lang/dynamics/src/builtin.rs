@@ -8,7 +8,7 @@ use std::{
 };
 use zydeco_syntax::{
     BuiltinValueRole, ComparisonOp, FloatIntrinsicOp, HostOp, IntegerIntrinsicOp, IntegerType,
-    IntrinsicOp, PrimitiveError, PrimitiveOp, PrimitiveType, ScalarMemoryOp,
+    IntrinsicOp, PrimitiveOp, memory::MemoryAccess,
 };
 
 /// Typed access to host operations used to construct the Builtin package and intrinsic thunks.
@@ -28,10 +28,10 @@ impl BuiltinRuntime {
         SemValue::Thunk(Rc::new(ThunkBody::Host(HostOp::Intrinsic(op))))
     }
 
-    pub fn invoke(
-        op: HostOp, args: Vec<SemValue>, input: &mut dyn BufRead, output: &mut dyn Write,
+    pub fn invoke<T: Clone>(
+        op: HostOp, args: Vec<SemValue<T>>, input: &mut dyn BufRead, output: &mut dyn Write,
         error_output: &mut dyn Write, argv: &[String], host: &mut HostRuntime,
-    ) -> Result<HostAction, BuiltinFailure> {
+    ) -> Result<HostAction<T>, BuiltinFailure> {
         use crate::impls::*;
         use crate::representation::ScalarMemory;
         use BuiltinValueRole as Role;
@@ -42,6 +42,10 @@ impl BuiltinRuntime {
 
         if let Some(operation) = ComparisonOp::from_host(op) {
             return Branch::scalar(operation, args).map_err(BuiltinFailure::Exit);
+        }
+
+        if let Some(access) = MemoryAccess::from_host(op) {
+            return ScalarMemory::invoke(access, &args).map_err(BuiltinFailure::Runtime);
         }
 
         match op {
@@ -94,20 +98,12 @@ impl BuiltinRuntime {
                 | IntrinsicOp::ByteArrayToString => ByteArray::to_string(args),
             },
             | HostOp::Builtin(role) => match role {
-                | Role::Integer(integer, operation) => match operation {
-                    | ScalarMemoryOp::StoreLe => ScalarMemory::store(args),
-                    | ScalarMemoryOp::LoadLe => {
-                        return ScalarMemory::load(PrimitiveType::Integer(integer), args)
-                            .map_err(BuiltinFailure::Runtime);
-                    }
-                },
-                | Role::Float(float, operation) => match operation {
-                    | ScalarMemoryOp::StoreLe => ScalarMemory::store(args),
-                    | ScalarMemoryOp::LoadLe => {
-                        return ScalarMemory::load(PrimitiveType::Float(float), args)
-                            .map_err(BuiltinFailure::Runtime);
-                    }
-                },
+                | Role::Integer(..)
+                | Role::Float(..)
+                | Role::MemoryLoadAddr
+                | Role::MemoryStoreAddr => {
+                    unreachable!("scalar accesses dispatch through MemoryAccess")
+                }
                 | Role::MemoryCopy
                 | Role::MemoryCopyFromByteArray
                 | Role::MemoryFill
@@ -118,9 +114,7 @@ impl BuiltinRuntime {
                 | Role::MemoryFromString
                 | Role::MemoryToString
                 | Role::MemoryToByteArray
-                | Role::MemoryOffset
-                | Role::MemoryLoadAddr
-                | Role::MemoryStoreAddr => crate::memory::MemoryRuntime::invoke(role, args, host),
+                | Role::MemoryOffset => crate::memory::MemoryRuntime::invoke(role, args, host),
                 | Role::Stdin => stdin(args),
                 | Role::Stdout => stdout(args),
                 | Role::Stderr => stderr(args),
@@ -141,25 +135,21 @@ impl BuiltinRuntime {
                 | Role::ReadLineAsInt => read_line_as_int_branch(args, input, host),
                 | Role::ReadTillEof => read_till_eof(args, input, host),
                 | Role::ArgAt => arg_at(args, argv),
-                | Role::RandomInt => random_int(args),
+                | Role::RandomInt => random_int(args, host),
                 | Role::Exit => exit(args),
             },
         }
         .map_err(BuiltinFailure::Exit)
     }
 
-    fn arithmetic(operation: PrimitiveOp, args: Vec<SemValue>) -> Result<HostAction, RuntimeError> {
+    fn arithmetic<T>(
+        operation: PrimitiveOp, args: Vec<SemValue<T>>,
+    ) -> Result<HostAction<T>, RuntimeError> {
         let [SemValue::Literal(first), SemValue::Literal(second)] = args.as_slice() else {
             unreachable!("checked arithmetic receives two literal operands")
         };
-        match operation.evaluate(&[first.clone(), second.clone()]) {
-            | Ok(value) => Ok(HostAction::Return(SemValue::Literal(value))),
-            | Err(PrimitiveError::DivisionByZero) => Err(RuntimeError::IntegerDivisionByZero),
-            | Err(PrimitiveError::RemainderByZero) => Err(RuntimeError::IntegerRemainderByZero),
-            | Err(PrimitiveError::OperandType) => {
-                unreachable!("checked arithmetic receives operands of its declared type")
-            }
-        }
+        let value = operation.evaluate(&[first.clone(), second.clone()])?;
+        Ok(HostAction::Return(SemValue::Literal(value)))
     }
 }
 
@@ -331,7 +321,7 @@ mod tests {
                 for divisor in [0, 2] {
                     let args = [7, divisor]
                         .map(|value| {
-                            SemValue::Literal(Literal::Integer(IntegerLiteral::from_value(
+                            <SemValue>::Literal(Literal::Integer(IntegerLiteral::from_value(
                                 value, integer,
                             )))
                         })

@@ -20,5 +20,7 @@ mod memory;
 mod representation;
 /// Small-step evaluator for [`zydeco_ir::CoreProgram`].
 pub mod eval;
+/// The machine that evaluates SPS and SPSLow.
+pub mod stack;
 /// Formatting for runtime semantic values.
 pub mod fmt;

@@ -1,4 +1,4 @@
-use crate::{builtin::BuiltinRuntime, env::EvalEnv, syntax::*};
+use crate::{builtin::BuiltinRuntime, env::EvalEnv, host::Host, syntax::*};
 use std::{
     io::{BufRead, Write},
     rc::Rc,
@@ -18,13 +18,14 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
         mut self,
         paths: std::collections::BTreeMap<zydeco_syntax::ForeignLibraryName, std::path::PathBuf>,
     ) -> Self {
-        self.foreign = self.foreign.with_paths(paths);
+        self.host = self.host.with_foreign_libraries(paths);
         self
     }
 
     /// Supply host package values applied in order before entering the program root.
     pub fn with_packages(mut self, plans: &[BuiltinPackagePlan]) -> Self {
-        self.packages = plans.iter().map(|plan| Self::materialize_package(&plan.value)).collect();
+        let packages = plans.iter().map(|plan| self.materialize_package(&plan.value));
+        self.packages = packages.collect();
         self
     }
 
@@ -32,34 +33,33 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
         input: &'rt mut dyn BufRead, output: &'rt mut dyn Write, stderr: &'rt mut dyn Write,
         args: &'rt [String], program: &'prog CoreProgram,
     ) -> Self {
-        Self {
-            input,
-            output,
-            stderr,
-            args,
-            host: crate::host::HostRuntime::new(),
-            foreign: crate::foreign::ForeignRuntime::new(),
-            stack: Vec::new(),
-            env: EvalEnv::new(),
-            packages: Vec::new(),
-            program,
-        }
+        Self::with_host(Host::new(input, output, stderr, args), program)
     }
 
-    fn materialize_package(value: &BuiltinPackageValue) -> SemValue {
+    /// Prepare a program for a host with restrictions or limits of its own.
+    pub fn with_host(host: Host<'rt>, program: &'prog CoreProgram) -> Self {
+        Self { host, stack: Vec::new(), env: EvalEnv::new(), packages: Vec::new(), program }
+    }
+
+    fn materialize_package(&mut self, value: &BuiltinPackageValue) -> SemValue {
         match value {
             | BuiltinPackageValue::Unit => SemValue::Triv(Triv),
-            | BuiltinPackageValue::Operation(role) => BuiltinRuntime::package_value(*role),
+            | BuiltinPackageValue::Operation(role) => {
+                self.host.allocate(1);
+                BuiltinRuntime::package_value(*role)
+            }
             | BuiltinPackageValue::Product(items) => {
-                SemValue::VCons(items.iter().map(Self::materialize_package).collect())
+                let values = items.iter().map(|item| self.materialize_package(item)).collect();
+                self.host.allocate(items.len());
+                SemValue::VCons(values)
             }
         }
     }
 
     /// Evaluate the program's root node until completion, exit, or runtime error.
     pub fn run(&mut self) -> ProgKont {
-        for package in self.packages.drain(..).rev() {
-            self.stack.push(SemCompu::App(package));
+        for package in std::mem::take(&mut self.packages).into_iter().rev() {
+            self.push(SemCompu::App(package));
         }
         let initial = match self.program.root() {
             | CoreRoot::Compu(root) => Focus::Compu(root),
@@ -74,12 +74,20 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
     fn run_from(&mut self, mut focus: Focus) -> ProgKont {
         loop {
             focus = match focus {
-                | Focus::Compu(compu) => self.step_compu(compu),
+                | Focus::Compu(compu) => match self.host.step() {
+                    | Ok(()) => self.step_compu(compu),
+                    | Err(error) => Focus::Done(ProgKont::Error(error)),
+                },
                 | Focus::Return(value) => self.step_return(value),
                 | Focus::Thunk(thunk) => self.step_thunk(thunk),
                 | Focus::Done(result) => return result,
             };
         }
+    }
+
+    fn push(&mut self, frame: SemCompu) {
+        self.host.allocate(1);
+        self.stack.push(frame);
     }
 
     fn step_compu(&mut self, compu: ir::CompuId) -> Focus {
@@ -94,7 +102,7 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
             },
             | ir::Computation::VApp(App(body, arg)) => {
                 let arg = self.eval_value(*arg);
-                self.stack.push(SemCompu::App(arg));
+                self.push(SemCompu::App(arg));
                 Focus::Compu(*body)
             }
             | ir::Computation::Ret(Return(v)) => Focus::Return(self.eval_value(*v)),
@@ -109,14 +117,11 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
                 Focus::Compu(*tail)
             }
             | ir::Computation::Do(Bind { binder, bindee, tail }) => {
-                self.stack.push(SemCompu::Kont {
-                    body: *tail,
-                    env: self.env.clone(),
-                    binder: *binder,
-                });
+                self.push(SemCompu::Kont { body: *tail, env: self.env.clone(), binder: *binder });
                 Focus::Compu(*bindee)
             }
             | ir::Computation::Fix { param, body } => {
+                self.host.allocate(1);
                 let thunk = SemValue::Thunk(Rc::new(ThunkBody::Fix {
                     param: *param,
                     body: *body,
@@ -144,7 +149,7 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
                 Focus::Compu(arm.tail)
             }
             | ir::Computation::Dtor { body, tag } => {
-                self.stack.push(SemCompu::Dtor(tag.clone()));
+                self.push(SemCompu::Dtor(tag.clone()));
                 Focus::Compu(*body)
             }
         }
@@ -182,19 +187,11 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
                     };
                     args.push(arg);
                 }
-                match BuiltinRuntime::invoke(
-                    *op,
-                    args,
-                    self.input,
-                    self.output,
-                    self.stderr,
-                    self.args,
-                    &mut self.host,
-                ) {
+                match self.host.call(*op, args) {
                     | Ok(HostAction::Return(value)) => Focus::Return(value),
                     | Ok(HostAction::Resume { continuation, arguments }) => {
                         for arg in arguments.into_iter().rev() {
-                            self.stack.push(SemCompu::App(arg));
+                            self.push(SemCompu::App(arg));
                         }
                         let SemValue::Thunk(ref cont) = continuation else {
                             panic!("continuation must be a thunk")
@@ -217,9 +214,9 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
                     };
                     arguments.push(argument);
                 }
-                match self.foreign.invoke(import, arguments) {
+                match self.host.call_foreign(import, arguments) {
                     | Ok(value) => Focus::Return(value),
-                    | Err(error) => Focus::Done(ProgKont::Error(error.into())),
+                    | Err(error) => Focus::Done(ProgKont::Error(error)),
                 }
             }
             | ThunkBody::Foreign(CheckedImport::Zydeco(_)) => {
@@ -241,15 +238,18 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
                 value
             }
             | ir::Value::Thunk(Thunk(body)) => {
+                self.host.allocate(1);
                 SemValue::Thunk(Rc::new(ThunkBody::Core { body: *body, env: self.env.clone() }))
             }
             | ir::Value::Ctor { tag, payload } => {
                 let arg = Rc::new(self.eval_value(*payload));
+                self.host.allocate(1);
                 SemValue::Ctor(Ctor(tag.name, arg))
             }
             | ir::Value::Triv(Triv) => SemValue::Triv(Triv),
             | ir::Value::VCons(vcons) => {
                 let items = vcons.items.iter().map(|item| self.eval_value(*item)).collect();
+                self.host.allocate(vcons.items.len());
                 SemValue::VCons(items)
             }
             | ir::Value::Proj { head, steps } => {
@@ -269,8 +269,12 @@ impl<'prog, 'rt> Runtime<'prog, 'rt> {
                 current
             }
             | ir::Value::Lit(lit) => SemValue::Literal(lit.clone()),
-            | ir::Value::IntrinsicOp(op) => BuiltinRuntime::intrinsic_value(*op),
+            | ir::Value::IntrinsicOp(op) => {
+                self.host.allocate(1);
+                BuiltinRuntime::intrinsic_value(*op)
+            }
             | ir::Value::Foreign(import) => {
+                self.host.allocate(1);
                 SemValue::Thunk(Rc::new(ThunkBody::Foreign(import.clone())))
             }
         })

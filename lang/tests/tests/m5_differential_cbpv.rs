@@ -14,6 +14,7 @@ use zydeco_cli::{CommandCompiler, RepresentationStrategy, SpsFragment, SpsPlan};
 use zydeco_cranelift::{Emitter, NativeEntry, NativeTarget};
 use zydeco_stackir::RootLowerer;
 use zydeco_stackir::passes::{SpsInspection, SpsSelection};
+use zydeco_tests::evaluation::Evaluation;
 
 #[derive(Clone, Copy)]
 struct SplitMix64(u64);
@@ -629,6 +630,12 @@ fn differential_cbpv_and_cbv_suite_matches_across_oracles() {
         let exec = compiler.executable(&file).unwrap_or_else(|err| {
             panic!("typecheck failed for {}:\n{err}\n{}", case.id, case.source)
         });
+
+        // Oracle 0: the stack machine on SPS and SPSLow against the reference interpreter.
+        let reference = Evaluation::core(&exec);
+        for plan in [SpsPlan::None, SpsPlan::Default] {
+            reference.assert_preserved(&exec, &SpsSelection { plan, ..Default::default() });
+        }
 
         // Oracle 1: SPS (`FragmentProgram::validate`) + SPSLow (`SpsLowProgram::validate`,
         // including entry contracts and protocols) across br, dup, full x {none, default}.
