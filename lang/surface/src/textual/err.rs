@@ -30,6 +30,24 @@ pub struct ParseDiagnostic<'a> {
 }
 
 impl ParseDiagnostic<'_> {
+    /// What is wrong, for a reader who sees the place of the issue anyway.
+    pub fn message(&self) -> String {
+        let expected = ExpectedTokens::suffix(self.issue.expected());
+        match &self.issue.kind {
+            | ParseIssueKind::Literal { .. }
+            | ParseIssueKind::UnrecognizedToken { token: DiagnosticToken::Invalid(_), .. }
+            | ParseIssueKind::ExtraToken { token: DiagnosticToken::Invalid(_) } => {
+                format!("{}{expected}", self.issue)
+            }
+            | ParseIssueKind::InvalidToken => "Invalid token".to_owned(),
+            | ParseIssueKind::UnrecognizedEof { .. } => format!("Unrecognized EOF{expected}"),
+            | ParseIssueKind::UnrecognizedToken { token, .. } => {
+                format!("Unrecognized token `{token}`{expected}")
+            }
+            | ParseIssueKind::ExtraToken { token } => format!("Extra token `{token}`"),
+        }
+    }
+
     /// Render this issue with its own location and token expectations.
     pub fn to_report(&self) -> Report<'static, (PathDisplay, Range<usize>)> {
         let Self { issue, file_map: info } = self;

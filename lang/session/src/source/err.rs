@@ -136,7 +136,7 @@ impl SourceParseError {
                 error
                     .diagnostics()
                     .map(|diagnostic| SourceDiagnostic {
-                        message: diagnostic.to_string(),
+                        message: diagnostic.message(),
                         site: diagnostic.issue.range.clone().map(|range| {
                             SourceDiagnosticSite::new(diagnostic.file_map.path(), range)
                         }),
@@ -233,6 +233,10 @@ impl SourceLoadError {
                     diagnostic
                 })
                 .collect(),
+            | Self::ImportPath { requested, source, .. } => {
+                let message = format!("cannot resolve import `{}`: {source}", requested.display());
+                vec![SourceDiagnostic { message, site: self.diagnostic_site() }]
+            }
             | _ => {
                 vec![SourceDiagnostic { message: self.to_string(), site: self.diagnostic_site() }]
             }

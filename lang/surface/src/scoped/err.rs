@@ -94,9 +94,9 @@ pub enum ResolveError {
     PackParameterNeedsEvidence(Sp<t::PatId>),
     #[error("A manifest `pack` parameter carries its evidence in `as`")]
     PackParameterRedundantEvidence(Sp<t::PatId>),
-    #[error("Unbound variable: {0}")]
+    #[error("Unbound variable: {}", .0.inner)]
     UnboundVar(Sp<VarName>),
-    #[error("Duplicate definition: {0} and {1}")]
+    #[error("Duplicate definition: {}", .0.inner)]
     DuplicateDefinition(Sp<VarName>, Sp<VarName>),
     #[error("`that` requires an enclosing `begin` block")]
     UnenclosedThat(Span),
