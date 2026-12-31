@@ -111,8 +111,11 @@ impl ProjectFailure {
         }
     }
 
-    pub(crate) fn diagnostics(&self, path: Option<&Path>, source: Option<&str>) -> Vec<Diagnostic> {
-        self.diagnostics.iter().map(|diagnostic| diagnostic.diagnostic(path, source)).collect()
+    /// The failures for the file at `path`. `read` gives the text of a source file.
+    pub(crate) fn diagnostics(
+        &self, path: Option<&Path>, read: impl Fn(&Path) -> Option<String>,
+    ) -> Vec<Diagnostic> {
+        self.diagnostics.iter().map(|diagnostic| diagnostic.diagnostic(path, &read)).collect()
     }
 }
 
@@ -129,32 +132,36 @@ impl ProjectDiagnostic {
         Self { message: message.into(), site, origin: ProjectFailureOrigin::Compiler }
     }
 
-    fn range(&self, published_path: &Path, source: &str) -> Option<Range> {
-        let site = self.site.as_ref()?;
-        let site_path =
-            SourcePath::identity(site.path()).unwrap_or_else(|_| site.path().to_path_buf());
-        let target_path =
-            SourcePath::identity(published_path).unwrap_or_else(|_| published_path.to_path_buf());
-        if site_path != target_path {
-            return None;
-        }
-        let file = FileMap::local(source, None);
+    fn range(site: &SourceDiagnosticSite, file: &FileMap) -> Option<Range> {
         Some(Range::new(
             ProjectState::position(file.line_col_utf16(site.range().start)?),
             ProjectState::position(file.line_col_utf16(site.range().end)?),
         ))
     }
 
-    fn diagnostic(&self, published_path: Option<&Path>, source: Option<&str>) -> Diagnostic {
-        let range = published_path
-            .zip(source)
-            .and_then(|(path, source)| self.range(path, source))
-            .unwrap_or_default();
+    fn diagnostic(
+        &self, published_path: Option<&Path>, read: &impl Fn(&Path) -> Option<String>,
+    ) -> Diagnostic {
+        let identity =
+            |path: &Path| SourcePath::identity(path).unwrap_or_else(|_| path.to_path_buf());
+        let mut range = None;
+        let mut message = self.message.clone();
+        if let Some(site) = &self.site {
+            let file = read(site.path()).map(|source| FileMap::local(source, None));
+            if published_path.is_some_and(|path| identity(path) == identity(site.path())) {
+                range = file.and_then(|file| Self::range(site, &file));
+            } else {
+                // A range always lies in the published file, so the message says where this is.
+                let start = file.and_then(|file| file.line_col_utf16(site.range().start));
+                let start = start.map(|start| format!(":{start}")).unwrap_or_default();
+                message = format!("{}{start}: {message}", site.path().display());
+            }
+        }
         Diagnostic {
-            range,
+            range: range.unwrap_or_default(),
             severity: Some(DiagnosticSeverity::ERROR),
             source: Some(self.origin.source().to_owned()),
-            message: self.message.clone(),
+            message,
             ..Diagnostic::default()
         }
     }
@@ -752,7 +759,7 @@ mod tests {
         std::fs::write(&path, source).unwrap();
         let error = zydeco_session::CompilerSession::default().analyze(&path).unwrap_err();
         let failure = ProjectFailure::from_analysis_error(&error);
-        let diagnostics = failure.diagnostics(Some(&path), Some(source));
+        let diagnostics = failure.diagnostics(Some(&path), |_| Some(source.to_owned()));
         assert_eq!(diagnostics.len(), 2);
         let mut lines =
             diagnostics.iter().map(|diagnostic| diagnostic.range.start.line).collect::<Vec<_>>();
@@ -774,7 +781,7 @@ mod tests {
         std::fs::write(&path, source).unwrap();
         let error = zydeco_session::CompilerSession::default().graph(&path).unwrap_err();
         let failure = ProjectFailure::from_source_error(&error);
-        let diagnostics = failure.diagnostics(Some(&path), Some(source));
+        let diagnostics = failure.diagnostics(Some(&path), |_| Some(source.to_owned()));
         assert_eq!(diagnostics.len(), 3);
         let mut lines =
             diagnostics.iter().map(|diagnostic| diagnostic.range.start.line).collect::<Vec<_>>();
@@ -791,8 +798,8 @@ mod tests {
         let source = "(let value = \"😀\" in missing, absent)";
         std::fs::write(&path, source).unwrap();
         let error = zydeco_session::CompilerSession::default().analyze(&path).unwrap_err();
-        let diagnostics =
-            ProjectFailure::from_analysis_error(&error).diagnostics(Some(&path), Some(source));
+        let diagnostics = ProjectFailure::from_analysis_error(&error)
+            .diagnostics(Some(&path), |_| Some(source.to_owned()));
         assert_eq!(diagnostics.len(), 2);
         for name in ["missing", "absent"] {
             let diagnostic =
@@ -817,8 +824,8 @@ mod tests {
         let source = "let first = in\nlet second =";
         std::fs::write(&path, source).unwrap();
         let error = zydeco_session::CompilerSession::default().analyze(&path).unwrap_err();
-        let diagnostics =
-            ProjectFailure::from_analysis_error(&error).diagnostics(Some(&path), Some(source));
+        let diagnostics = ProjectFailure::from_analysis_error(&error)
+            .diagnostics(Some(&path), |_| Some(source.to_owned()));
         assert_eq!(diagnostics.len(), 2);
         assert_eq!(diagnostics[0].range, Range::new(Position::new(0, 12), Position::new(0, 14)));
         assert_eq!(diagnostics[1].range, Range::new(Position::new(1, 12), Position::new(1, 12)));
@@ -836,6 +843,36 @@ mod tests {
     }
 
     #[test]
+    fn failures_in_another_file_say_where_it_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path().canonicalize().unwrap();
+        let write = |name: &str, source: &str| {
+            std::fs::write(directory.join(name), source).unwrap();
+            directory.join(name)
+        };
+        let other = write("other.zy", "let value =\n  (1, in\nvalue");
+        let main = write("main.zy", r#"let value = @(import("other.zy")) in value"#);
+        let messages = || {
+            let analysis = zydeco_session::CompilerSession::default().analyze(&main);
+            let failure = ProjectFailure::from_analysis_error(&analysis.unwrap_err());
+            let read = |path: &Path| std::fs::read_to_string(path).ok();
+            let diagnostics = failure.diagnostics(Some(&main), read).into_iter();
+            diagnostics.map(|diagnostic| (diagnostic.range, diagnostic.message)).collect::<Vec<_>>()
+        };
+        let [(range, message)] = &messages()[..] else { panic!("one diagnostic") };
+        assert_eq!(*range, Range::default());
+        assert!(
+            message.starts_with(&format!("{}:2:7: Unrecognized token `in`", other.display())),
+            "{message}"
+        );
+        // A failure in the file itself has a range and needs no words for it.
+        write("main.zy", "(1, in");
+        let [(range, message)] = &messages()[..] else { panic!("one diagnostic") };
+        assert_eq!(range.start, Position::new(0, 4));
+        assert!(message.starts_with("Unrecognized token `in`"), "{message}");
+    }
+
+    #[test]
     fn failed_analysis_ranges_are_measured_in_utf16() {
         let path = Path::new("unicode-error.zy");
         let failure = ProjectFailure {
@@ -845,7 +882,7 @@ mod tests {
             )],
         };
 
-        let diagnostics = failure.diagnostics(Some(path), Some("😀 ?"));
+        let diagnostics = failure.diagnostics(Some(path), |_| Some("😀 ?".to_owned()));
         let [diagnostic] = diagnostics.as_slice() else { panic!("one diagnostic") };
 
         assert_eq!(diagnostic.range, Range::new(Position::new(0, 3), Position::new(0, 4)));

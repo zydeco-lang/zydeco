@@ -301,14 +301,10 @@ impl Cajun {
             | RefreshOutcome::Superseded => Vec::new(),
             | RefreshOutcome::Failed(failure) => {
                 let path = self.resolve_path(&uri).await.ok();
-                let source = match path.as_deref() {
-                    | Some(path) => {
-                        let overlay = self.session.lock().await.source(path);
-                        overlay.or_else(|| std::fs::read_to_string(path).ok())
-                    }
-                    | None => None,
-                };
-                failure.diagnostics(path.as_deref(), source.as_deref())
+                let session = self.session.lock().await;
+                failure.diagnostics(path.as_deref(), |path| {
+                    session.source(path).or_else(|| std::fs::read_to_string(path).ok())
+                })
             }
         };
         if let Some(progress) = progress {
