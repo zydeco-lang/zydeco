@@ -136,7 +136,7 @@ impl SealedTypeEquation {
 
 /* --------------------------------- Pretty --------------------------------- */
 
-use pretty::RcDoc;
+use zydeco_syntax::fmt::RcDoc;
 
 impl<'a> Pretty<'a, Formatter<'a>> for DefId {
     fn pretty(&self, f: &'a Formatter) -> RcDoc<'a> {

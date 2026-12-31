@@ -18,7 +18,6 @@ zydeco-derive = { workspace = true }
 zydeco-syntax = { workspace = true }
 zydeco-ir = { workspace = true }
 derive_more = { workspace = true }
-pretty = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

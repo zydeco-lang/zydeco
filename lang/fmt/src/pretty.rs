@@ -19,11 +19,11 @@ use crate::{
 };
 use context::{GrammarContext, PatternRequirement, TermPrecedence, TermRequirement};
 use layout::*;
-use pretty::{DocAllocator, RcAllocator, RcDoc};
+use pretty::{DocAllocator, RcAllocator};
 use punning::{PunnedPatternPayload, PunnedTermPayload, Punning};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use zydeco_surface::{metadata::FormatMeta, textual::syntax::*};
-use zydeco_syntax::{Pretty, ViewSpine};
+use zydeco_syntax::{Pretty, ViewSpine, fmt::RcDoc};
 
 static DOC_ALLOCATOR: RcAllocator = RcAllocator;
 

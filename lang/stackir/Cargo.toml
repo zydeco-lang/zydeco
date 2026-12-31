@@ -17,7 +17,6 @@ zydeco-syntax = { workspace = true }
 zydeco-ir = { workspace = true }
 zydeco-derive = { workspace = true }
 derive_more = { workspace = true, features = ["as_ref", "display", "from"] }
-pretty = { workspace = true }
 serde = { workspace = true }
 indexmap = { workspace = true }
 thiserror = { workspace = true }

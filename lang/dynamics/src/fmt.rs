@@ -1,6 +1,6 @@
 use crate::syntax::*;
-use pretty::RcDoc;
 use zydeco_ir::{CoreProgram, fmt::Formatter as CoreFormatter};
+use zydeco_syntax::fmt::RcDoc;
 pub use zydeco_syntax::{Pretty, Ugly};
 
 /// Formatter borrowing the executed [`CoreProgram`] to render semantic values and continuations.

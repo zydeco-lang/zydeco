@@ -1,9 +1,9 @@
 //! Single-line debug formatter for concrete scoped surface syntax.
 
 use super::syntax::*;
-use pretty::RcDoc;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
+use zydeco_syntax::fmt::RcDoc;
 pub use zydeco_syntax::{Pretty, Ugly, ViewSpine};
 
 enum DefDisplayMode {

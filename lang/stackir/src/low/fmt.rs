@@ -1,7 +1,7 @@
 //! Printing for first-order SPSLow: its identifiers, its own forms, and its program.
 
 use super::{check::SpsLowProgram, syntax::*};
-use pretty::RcDoc;
+use zydeco_syntax::fmt::{MarkKind, RcDoc};
 
 pub use crate::fmt::Pretty;
 
@@ -11,12 +11,14 @@ impl<'a> Pretty<'a, Formatter<'a>> for DefId {
     fn pretty(&self, f: &'a Formatter) -> RcDoc<'a> {
         let name = f.admin.def_name(self);
         RcDoc::text(format!("{}[#{}]", name.plain(), self.index()))
+            .annotate(MarkKind::Definition.at(*self))
     }
 }
 
 impl<'a> Pretty<'a, Formatter<'a>> for VPatId {
     fn pretty(&self, f: &'a Formatter) -> RcDoc<'a> {
         zydeco_foundation::stack::maybe_grow(|| f.inner.vpats[self].pretty(f))
+            .annotate(MarkKind::Pattern.at(*self))
     }
 }
 
@@ -29,18 +31,21 @@ impl<'a> Pretty<'a, Formatter<'a>> for ValueId {
                 | None => value,
             }
         })
+        .annotate(MarkKind::Value.at(*self))
     }
 }
 
 impl<'a> Pretty<'a, Formatter<'a>> for StackId {
     fn pretty(&self, f: &'a Formatter) -> RcDoc<'a> {
         zydeco_foundation::stack::maybe_grow(|| f.inner.stacks[self].pretty(f))
+            .annotate(MarkKind::Stack.at(*self))
     }
 }
 
 impl<'a> Pretty<'a, Formatter<'a>> for CompuId {
     fn pretty(&self, f: &'a Formatter) -> RcDoc<'a> {
         zydeco_foundation::stack::maybe_grow(|| f.inner.compus[self].pretty(f))
+            .annotate(MarkKind::Computation.at(*self))
     }
 }
 

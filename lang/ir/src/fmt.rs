@@ -1,7 +1,7 @@
 //! Stack-safe debug formatting for [`CoreProgram`] and its dense nodes.
 
 use crate::syntax::*;
-use pretty::RcDoc;
+use zydeco_syntax::fmt::{MarkKind, RcDoc};
 pub use zydeco_syntax::{Pretty, Ugly};
 
 /// Formatter borrowing the owning [`CoreArena`] for variable names and child lookups.
@@ -19,25 +19,28 @@ impl<'arena> Formatter<'arena> {
 impl<'a> Pretty<'a, Formatter<'a>> for VarId {
     fn pretty(&self, f: &'a Formatter<'a>) -> RcDoc<'a> {
         let name = f.arena.vars[*self].as_str();
-        RcDoc::text(format!("{name}#{}", self.index()))
+        RcDoc::text(format!("{name}#{}", self.index())).annotate(MarkKind::Definition.at(*self))
     }
 }
 
 impl<'a> Pretty<'a, Formatter<'a>> for VPatId {
     fn pretty(&self, f: &'a Formatter<'a>) -> RcDoc<'a> {
         zydeco_foundation::stack::maybe_grow(|| f.arena.vpats[*self].pretty(f))
+            .annotate(MarkKind::Pattern.at(*self))
     }
 }
 
 impl<'a> Pretty<'a, Formatter<'a>> for ValueId {
     fn pretty(&self, f: &'a Formatter<'a>) -> RcDoc<'a> {
         zydeco_foundation::stack::maybe_grow(|| f.arena.values[*self].pretty(f))
+            .annotate(MarkKind::Value.at(*self))
     }
 }
 
 impl<'a> Pretty<'a, Formatter<'a>> for CompuId {
     fn pretty(&self, f: &'a Formatter<'a>) -> RcDoc<'a> {
         zydeco_foundation::stack::maybe_grow(|| f.arena.compus[*self].pretty(f))
+            .annotate(MarkKind::Computation.at(*self))
     }
 }
 

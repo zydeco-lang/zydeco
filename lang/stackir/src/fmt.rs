@@ -3,7 +3,7 @@
 //! The shared forms print once; each phase prints its identifiers, its own forms, and its program.
 
 use crate::{arena::DefinitionNames, syntax::*};
-use pretty::RcDoc;
+use zydeco_syntax::fmt::RcDoc;
 
 pub use zydeco_syntax::Pretty;
 

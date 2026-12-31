@@ -1,6 +1,32 @@
 //! The formatter traits.
 
-use pretty::RcDoc;
+use zydeco_foundation::dense::DenseId;
+
+/// A document whose parts remember the nodes that printed them. Plain rendering ignores the marks.
+pub type RcDoc<'a> = pretty::RcDoc<'a, Mark>;
+
+/// The node that printed one part of a document.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Mark {
+    pub kind: MarkKind,
+    pub index: usize,
+}
+
+/// The arena that a marked node belongs to.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum MarkKind {
+    Definition,
+    Pattern,
+    Value,
+    Stack,
+    Computation,
+}
+
+impl MarkKind {
+    pub fn at(self, id: impl DenseId) -> Mark {
+        Mark { kind: self, index: id.index() }
+    }
+}
 
 #[impl_tools::autoimpl(for<T: trait + ?Sized> &T, &mut T, Box<T>, std::rc::Rc<T>, std::sync::Arc<T>)]
 pub trait Pretty<'a, Fmter> {
