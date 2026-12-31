@@ -1,9 +1,11 @@
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 use tower_lsp::{
     jsonrpc,
-    lsp_types::{Location, TextEdit, Url, WorkspaceEdit},
+    lsp_types::{TextEdit, Url, WorkspaceEdit},
 };
 use zydeco_surface::textual::{LexicalRole, LexicalTokens};
+
+use crate::punning::FieldPun;
 
 /// The JSON-RPC code carrying LSP's `RequestFailed`, whose message clients
 /// display when a rename cannot proceed.
@@ -123,15 +125,27 @@ impl Renamer {
         }
     }
 
-    /// Group the definition and use locations of one symbol into a workspace edit.
-    pub(crate) fn apply(self, locations: Vec<Location>) -> WorkspaceEdit {
-        let replacement = self.replacement;
+    /// Rewrite the occurrence of the current name that covers `name` in `source`.
+    ///
+    /// The symbol is the variable, so a pun has to spell its field separately once they differ.
+    pub(crate) fn rewrite(
+        &self, source: &str, name: Range<usize>, pun: Option<FieldPun>,
+    ) -> (Range<usize>, String) {
+        match pun.filter(|_| source[name.clone()] != self.replacement) {
+            | Some(pun) => pun.expand(source, name, &self.replacement),
+            | None => (name, self.replacement.clone()),
+        }
+    }
+
+    /// Group the edits of one symbol by file, in source order.
+    pub(crate) fn workspace_edit(
+        edits: impl IntoIterator<Item = (Url, TextEdit)>,
+    ) -> WorkspaceEdit {
         let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
-        locations.into_iter().for_each(|location| {
-            changes
-                .entry(location.uri)
-                .or_default()
-                .push(TextEdit { range: location.range, new_text: replacement.clone() });
+        edits.into_iter().for_each(|(uri, edit)| changes.entry(uri).or_default().push(edit));
+        changes.values_mut().for_each(|edits| {
+            edits.sort_by_key(|edit| edit.range.start);
+            edits.dedup();
         });
         WorkspaceEdit { changes: Some(changes), document_changes: None, change_annotations: None }
     }

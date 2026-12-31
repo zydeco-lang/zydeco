@@ -6,6 +6,7 @@ mod document_links;
 mod format;
 mod hover;
 mod progress;
+mod punning;
 mod rename;
 mod semantic;
 mod span_index;

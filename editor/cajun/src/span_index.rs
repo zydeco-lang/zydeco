@@ -1,14 +1,20 @@
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 use zydeco_foundation::span::FileId;
 use zydeco_surface::{
     scoped::{
         arena::ScopedArena,
-        syntax::{DefId, Term, TermId},
+        syntax::{DefId, EntityId, Named, Pattern, ProjectionPattern, Term, TermId},
     },
     textual::syntax::SpanArena,
 };
 
-use crate::cursor::RangeEnd;
+use crate::{
+    cursor::RangeEnd,
+    punning::{FieldPun, PunMarker},
+};
 
 #[derive(Clone, Copy, Debug)]
 struct SpanEntry<T> {
@@ -117,6 +123,8 @@ pub(crate) struct FileSpanIndex {
     terms: IntervalTree<TermId>,
     /// Sorted by range, so the scoped definitions lowered from one binder are adjacent.
     definitions: Vec<(DefId, Range<usize>)>,
+    /// Keyed by where the punned identifier starts.
+    puns: HashMap<usize, FieldPun>,
 }
 
 impl FileSpanIndex {
@@ -146,6 +154,11 @@ impl FileSpanIndex {
         let end = self.definitions.partition_point(|(_, other)| key(other) <= key(range));
         &self.definitions[start..end]
     }
+
+    /// The field pun whose identifier starts at `offset`.
+    pub(crate) fn pun_at(&self, offset: usize) -> Option<FieldPun> {
+        self.puns.get(&offset).copied()
+    }
 }
 
 #[derive(Default)]
@@ -153,6 +166,7 @@ struct FileSpanBuilder {
     symbols: Vec<SpanEntry<DefId>>,
     terms: Vec<SpanEntry<TermId>>,
     definitions: Vec<(DefId, Range<usize>)>,
+    puns: HashMap<usize, FieldPun>,
 }
 
 /// Partitioned per-[`FileId`] interval indexes covering all source defs, uses, and terms.
@@ -240,6 +254,39 @@ impl SpanIndex {
             }
         }
 
+        let patterns = scoped.pats.iter().filter_map(|(field, pattern)| match pattern {
+            | Pattern::Named(Named(_, payload)) => {
+                Some((field.into(), (*payload).into(), PunMarker::Equals))
+            }
+            | Pattern::Project(ProjectionPattern(_, payload)) => {
+                Some((field.into(), (*payload).into(), PunMarker::Slash))
+            }
+            | _ => None,
+        });
+        let terms = scoped.terms.iter().filter_map(|(field, term)| match term {
+            | Term::Named(Named(_, payload)) => {
+                Some((field.into(), (*payload).into(), PunMarker::Equals))
+            }
+            | _ => None,
+        });
+        let locate = |entity: EntityId| {
+            let origin = scoped.origins.source(&entity)?;
+            source_map.range(spans[&origin])
+        };
+        for (field, payload, marker) in patterns.chain(terms) {
+            let Some(((file, field), (_, payload))) = locate(field).zip(locate(payload)) else {
+                continue;
+            };
+            let Some(builder) = builders.get_mut(file.id().0 as usize) else {
+                continue;
+            };
+            if let Some(pun) =
+                FieldPun::recognize(marker, file.source(), field.start, payload.start)
+            {
+                builder.puns.insert(payload.start, pun);
+            }
+        }
+
         let files = builders
             .into_iter()
             .map(|mut builder| {
@@ -250,6 +297,7 @@ impl SpanIndex {
                     symbols: IntervalTree::build(builder.symbols),
                     terms: IntervalTree::build(builder.terms),
                     definitions: builder.definitions,
+                    puns: builder.puns,
                 }
             })
             .collect();

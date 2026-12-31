@@ -41,6 +41,13 @@ A `let fix` binder is one symbol, and so is an annotated parameter,
 although name resolution gives each a separate definition in every scope that sees it.
 A `@[monadic]` block looks up `Monad` and `Algebra` without spelling them,
 so find-references lists the whole block and a rename of either name is refused.
+
+A field pun such as `= x` or `/x` spells a field and a variable with one identifier.
+A rename changes only the variable, so it writes the field out: the puns become `#x = y` and `/x = y`.
+A plain existential binder such as `exists (X : VType)` is an exception.
+Its name is also the field that clients select, and no longer form accepts the same witnesses,
+so a rename changes that field too.
+
 Edits are grouped per file and applied only after a revision-gated refresh,
 so a stale buffer cannot contribute half-rewritten occurrences.
 `prepareRename` returns the identifier's range and the definition's stored name as the editable placeholder.

@@ -6,7 +6,7 @@ use std::{
 use tower_lsp::lsp_types::{
     Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DocumentSymbol, Hover,
     HoverContents, Location, MarkupContent, MarkupKind, NumberOrString, Position,
-    PrepareRenameResponse, Range, SemanticToken, SymbolKind, Url, WorkspaceEdit,
+    PrepareRenameResponse, Range, SemanticToken, SymbolKind, TextEdit, Url, WorkspaceEdit,
 };
 use zydeco_foundation::{
     arena::ArenaAccess,
@@ -23,8 +23,7 @@ use zydeco_statics::{
 };
 use zydeco_surface::{
     scoped::arena::ScopedArena,
-    scoped::syntax::{DefId, TermId},
-    textual::syntax::EntityId,
+    scoped::syntax::{DefId, EntityId, TermId},
 };
 use zydeco_syntax::Pretty;
 
@@ -268,8 +267,11 @@ impl ProjectState {
     ) -> Option<Vec<Location>> {
         let definition = self.symbol_at(file_path, position)?.definition;
         let declaration =
-            include_declaration.then(|| self.definition_location(definition)).into_iter().flatten();
-        Some(Self::ordered_locations(declaration.chain(self.use_locations(definition)).collect()))
+            include_declaration.then(|| self.definition_range(definition)).into_iter().flatten();
+        let locations = declaration
+            .chain(self.use_ranges(definition))
+            .filter_map(|(file, bytes)| self.location(file, bytes));
+        Some(Self::ordered_locations(locations.collect()))
     }
 
     /// Offer the identifier under or immediately before the position for interactive renaming.
@@ -295,13 +297,21 @@ impl ProjectState {
             self.symbol_at(file_path, position).ok_or(RenameRejection::Unresolved)?;
         let declaration = self.renamable_definition(definition)?;
         let renamer = Renamer::adopt(self.scoped().defs[&definition].as_str(), new_name)?;
-        let uses = self.use_locations(definition);
-        let locations = Self::ordered_locations(std::iter::once(declaration).chain(uses).collect());
-        Ok(renamer.apply(locations))
+        let edits = std::iter::once(declaration).chain(self.use_ranges(definition)).filter_map(
+            |(file, name)| {
+                let pun = self.span_index.file(file.id())?.pun_at(name.start);
+                let (bytes, new_text) = renamer.rewrite(file.source(), name, pun);
+                let Location { uri, range } = self.location(file, bytes)?;
+                Some((uri, TextEdit { range, new_text }))
+            },
+        );
+        Ok(Renamer::workspace_edit(edits))
     }
 
     /// The definition site of a symbol that a rename can rewrite at every occurrence.
-    fn renamable_definition(&self, definition: DefId) -> Result<Location, RenameRejection> {
+    fn renamable_definition(
+        &self, definition: DefId,
+    ) -> Result<(&FileMap, std::ops::Range<usize>), RenameRejection> {
         if self.is_implicit_definition(definition) {
             return Err(RenameRejection::Synthesized);
         }
@@ -310,7 +320,7 @@ impl ProjectState {
             let name = self.scoped().defs[&definition].as_str().to_owned();
             return Err(RenameRejection::ImplicitlyUsed { name });
         }
-        self.definition_location(definition).ok_or(RenameRejection::Synthesized)
+        self.definition_range(definition).ok_or(RenameRejection::Synthesized)
     }
 
     pub(crate) fn hover(
@@ -580,11 +590,15 @@ impl ProjectState {
     }
 
     fn definition_location(&self, definition: DefId) -> Option<Location> {
+        let (file, bytes) = self.definition_range(definition)?;
+        self.location(file, bytes)
+    }
+
+    fn definition_range(&self, definition: DefId) -> Option<(&FileMap, std::ops::Range<usize>)> {
         if self.scoped().is_default_prelude_definition(definition) {
             return None;
         }
-        let entity = self.scoped().origins.source(&definition.into())?;
-        self.entity_location(&entity)
+        self.entity_range(definition.into())
     }
 
     /// Every scoped definition of the binder that introduces `definition`.
@@ -595,10 +609,7 @@ impl ProjectState {
     /// them across separately resolved units of one file.
     fn binder_definitions(&self, definition: DefId) -> impl Iterator<Item = DefId> + '_ {
         let copies = self
-            .scoped()
-            .origins
-            .source(&definition.into())
-            .and_then(|entity| self.entity_range(&entity))
+            .entity_range(definition.into())
             .and_then(|(file, range)| Some(self.span_index.file(file.id())?.definitions_at(&range)))
             .unwrap_or_default();
         // Prelude overrides share one annotation range without sharing a binder, so they are not
@@ -608,10 +619,12 @@ impl ProjectState {
     }
 
     /// Where the symbol is used, whichever scoped definition of its binder a use resolves to.
-    fn use_locations(&self, definition: DefId) -> impl Iterator<Item = Location> + '_ {
+    fn use_ranges(
+        &self, definition: DefId,
+    ) -> impl Iterator<Item = (&FileMap, std::ops::Range<usize>)> {
         self.binder_definitions(definition)
             .flat_map(|definition| self.scoped().users.forth(&definition))
-            .filter_map(|term| self.term_location(*term))
+            .filter_map(|term| self.entity_range((*term).into()))
     }
 
     fn type_definition_link(&self, definition: DefId) -> Option<TypeDefinitionLink> {
@@ -632,17 +645,12 @@ impl ProjectState {
         Some(SealedTypeEquationPreview::new(rendered))
     }
 
-    fn term_location(&self, term: TermId) -> Option<Location> {
-        let entity = self.scoped().origins.source(&term.into())?;
-        self.entity_location(&entity)
+    fn entity_range(&self, entity: EntityId) -> Option<(&FileMap, std::ops::Range<usize>)> {
+        let origin = self.scoped().origins.source(&entity)?;
+        self.source_map()?.range(self.analysis.spans()[&origin])
     }
 
-    fn entity_range(&self, entity: &EntityId) -> Option<(&FileMap, std::ops::Range<usize>)> {
-        self.source_map()?.range(self.analysis.spans()[entity])
-    }
-
-    fn entity_location(&self, entity: &EntityId) -> Option<Location> {
-        let (file, bytes) = self.entity_range(entity)?;
+    fn location(&self, file: &FileMap, bytes: std::ops::Range<usize>) -> Option<Location> {
         let uri = self.file_uri(file.id())?.clone();
         Some(Location { uri, range: Self::byte_range_in_file(file, bytes)? })
     }
@@ -887,6 +895,23 @@ mod tests {
                 "rename from {occurrence:?}"
             );
         }
+    }
+
+    /// The source after renaming the symbol at `position`, whose occurrences are all in this file.
+    fn renamed(
+        project: &ProjectState, path: &Path, source: &str, position: Position, replacement: &str,
+    ) -> String {
+        let uri = Url::from_file_path(path.canonicalize().unwrap()).unwrap();
+        let file = FileMap::local(source, None);
+        let byte = |Position { line, character }| {
+            file.offset_utf16(LineCol { line, column: character }).unwrap()
+        };
+        let changes = project.rename(path, position, replacement).unwrap().changes.unwrap();
+        assert_eq!(changes.len(), 1);
+        changes[&uri].iter().rev().fold(source.to_owned(), |mut text, edit| {
+            text.replace_range(byte(edit.range.start)..byte(edit.range.end), &edit.new_text);
+            text
+        })
     }
 
     fn definition_url(path: &Path, position: Position) -> Url {
@@ -1180,6 +1205,85 @@ value
             Err(RenameRejection::Unresolved),
             "the type arguments are not part of the name"
         );
+    }
+
+    #[test]
+    fn renaming_a_punned_variable_keeps_its_field() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.zy");
+        // The fields called `second` are never punned, even where the variable has the same name.
+        let source = concat!(
+            "let first = 1 in\n",
+            "let library = pack (= Item as Int) where = first : Item, #second = first end in\n",
+            "let (/Item; /first; /second = second : Item) = library in\n",
+            "let (= /- a = b -/ first, #second = copy) = (= first, #second = second) in\n",
+            "ret (first, copy)\n",
+        );
+        std::fs::write(&path, source).unwrap();
+        let (project, _session) = ProjectState::load(&path, &HashMap::new()).unwrap();
+        assert!(project.diagnostics(&path).is_empty());
+
+        for (binder, replacement, rewritten) in [
+            (
+                "first = 1",
+                "renamed",
+                [
+                    ("let first = 1", "let renamed = 1"),
+                    (
+                        "= first : Item, #second = first",
+                        "#first = renamed : Item, #second = renamed",
+                    ),
+                ],
+            ),
+            (
+                "Item as Int",
+                "Renamed",
+                [
+                    ("(= Item as Int)", "(#Item = Renamed as Int)"),
+                    ("= first : Item,", "= first : Renamed,"),
+                ],
+            ),
+            (
+                "Item; /first",
+                "Renamed",
+                [("(/Item;", "(/Item = Renamed;"), ("second : Item)", "second : Renamed)")],
+            ),
+            (
+                "first; /second",
+                "renamed",
+                [("/first;", "/first = renamed;"), ("(= first,", "(#first = renamed,")],
+            ),
+            (
+                "second : Item)",
+                "renamed",
+                [
+                    ("/second = second", "/second = renamed"),
+                    ("#second = second", "#second = renamed"),
+                ],
+            ),
+            (
+                "first, #second = copy",
+                "renamed",
+                [
+                    ("(= /- a = b -/ first,", "(#first = /- a = b -/ renamed,"),
+                    ("ret (first,", "ret (renamed,"),
+                ],
+            ),
+        ] {
+            let position = source_position(source, binder);
+            let expected = rewritten.iter().fold(source.to_owned(), |text, (old, new)| {
+                assert_eq!(source.matches(old).count(), 1, "{old:?}");
+                text.replace(old, new)
+            });
+            let actual = renamed(&project, &path, source, position, replacement);
+            assert_eq!(actual, expected, "rename {binder:?}");
+            let edited = HashMap::from([(path.clone(), actual)]);
+            let (edited, _session) = ProjectState::load(&path, &edited).unwrap();
+            assert_eq!(edited.diagnostics(&path), [], "rename {binder:?}");
+        }
+
+        let punned = source_position(source, "first; /second");
+        assert_eq!(renamed(&project, &path, source, punned, "first"), source, "the name is kept");
     }
 
     #[test]
