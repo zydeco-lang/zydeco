@@ -32,6 +32,12 @@ Retain bug reproducers as regression tests.
 When changing validation, pair accepted inputs with rejected counterparts and assert the intended error.
 Update affected callers and documentation with the implementation.
 
+After changing command-line options, regenerate the tracked [shell completions](cli/completions):
+
+```sh
+ZYDECO_UPDATE_COMPLETIONS=1 cargo test -p zydeco-cli --lib completions
+```
+
 ## Run Tests
 
 While iterating, select the affected crate, integration target, or fixture:

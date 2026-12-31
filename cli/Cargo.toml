@@ -36,13 +36,9 @@ sha3 = { workspace = true }
 tempfile = { workspace = true }
 
 [dev-dependencies]
+clap_complete = { workspace = true }
 wasm-encoder = { workspace = true }
 wasmparser = { workspace = true }
-
-[build-dependencies]
-clap = { workspace = true }
-clap_complete = { workspace = true }
-zydeco-surface = { workspace = true }
 
 [[bin]]
 name = "zydeco"

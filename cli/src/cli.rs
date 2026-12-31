@@ -293,3 +293,33 @@ pub struct PipelineOptions {
     #[arg(long)]
     pub dump_passes: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Cli;
+    use clap::{CommandFactory, ValueEnum};
+    use clap_complete::{Generator, Shell, generate};
+    use std::path::Path;
+
+    const UPDATE: &str = "ZYDECO_UPDATE_COMPLETIONS";
+
+    /// A test owns the tracked scripts because a build script would compile
+    /// the front end a second time for the build host.
+    #[test]
+    fn completions_match_the_command_line() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("completions");
+        for &shell in Shell::value_variants() {
+            let mut script = Vec::new();
+            generate(shell, &mut Cli::command(), "zydeco", &mut script);
+            let path = directory.join(shell.file_name("zydeco"));
+            if std::env::var_os(UPDATE).is_some() {
+                std::fs::write(&path, &script).unwrap();
+            }
+            assert!(
+                std::fs::read(&path).unwrap() == script,
+                "{} is outdated; rerun this test with {UPDATE}=1",
+                path.display(),
+            );
+        }
+    }
+}
