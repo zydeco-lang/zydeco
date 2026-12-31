@@ -18,7 +18,7 @@ impl Fixture {
         path
     }
 
-    fn trace(&self, arguments: &[&str], input: &str) -> Output {
+    fn trace(&self, arguments: &[&str], input: impl AsRef<[u8]>) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_zydeco"))
             .current_dir(self.0.path())
             .arg("trace")
@@ -28,7 +28,8 @@ impl Fixture {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        // A command that refuses its options may be gone before it gets this.
+        let _ = child.stdin.take().unwrap().write_all(input.as_ref());
         child.wait_with_output().unwrap()
     }
 }
@@ -60,8 +61,19 @@ let code = @(import(code)) in
         events(&output),
         ["start", "check", run, "lower", run, "normalize", run, "close", run]
     );
+    // This fragment has a name for every stack that it builds.
+    let output = fixture.trace(&[&options[..], &["--sps-fragment", "full"]].concat(), draft);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("let • = arg(0) :: • in"));
     // Without the text, there is nothing to trace.
     let output = fixture.trace(&["draft.zy"], draft);
     assert!(!output.status.success() && output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("draft.zy"));
+}
+
+#[test]
+fn a_pass_that_does_not_exist_is_refused_before_the_program_is_read() {
+    let options = ["--stdin", "draft.zy", "--sps-passes", "tidy"];
+    let output = Fixture::new().trace(&options, b"not a text: \xff");
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && message.contains("tidy"), "{message}");
 }

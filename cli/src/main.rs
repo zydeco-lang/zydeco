@@ -101,13 +101,14 @@ impl Application {
                 LinkedLibraries::load(&execution.link_libraries)?,
             ),
             | Commands::Trace { file, stdin, run, sps } => {
+                let selection = SpsSelection::try_from(sps)?;
                 if stdin {
                     let text = std::io::read_to_string(std::io::stdin());
                     let text = text.map_err(ApplicationError::StandardInput)?;
                     self.compiler = self.compiler.with_overlay(&file, text)?;
                 }
                 let output = std::io::BufWriter::new(std::io::stdout().lock());
-                self.compiler.with_sps(sps.try_into()?).trace(&file, run, output)?;
+                self.compiler.with_sps(selection).trace(&file, run, output)?;
                 Ok(0)
             }
             | Commands::Repl => {
