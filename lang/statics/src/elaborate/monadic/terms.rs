@@ -299,6 +299,9 @@ pub(super) fn value_pattern_translation(
             (env, pattern)
         }
     };
+    if let Some(origin) = tycker.statics.pats.source(&vpat.into()) {
+        tycker.statics.pats.record(origin, vpat_.into());
+    }
     Ok((env, vpat_))
 }
 

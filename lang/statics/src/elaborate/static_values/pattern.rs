@@ -81,12 +81,36 @@ impl StaticElaborator<'_, '_> {
         zydeco_foundation::stack::maybe_grow(|| self.bind_inner(pattern, value, env))
     }
 
+    /// Remember where the source names a value, for the residual variable that may come to hold it.
+    fn name_value(&mut self, value: &StaticValue, name: Span) {
+        if let Some(share) = value.0.shared {
+            self.shares[share].name.get_or_insert(name);
+            return;
+        }
+        match value.0.form {
+            | ValueForm::RuntimeVar(var) => {
+                self.facts.vars.insert_or_get(var, name);
+            }
+            | ValueForm::Thunk { .. } => {
+                self.thunk_names.entry(value.0.uid).or_insert(name);
+            }
+            | _ => {}
+        }
+    }
+
     fn bind_inner(
         &mut self, pattern: VPatId, value: StaticValue, env: &mut Environment,
     ) -> Result<()> {
         match self.tycker.statics.vpats[&pattern].clone() {
             | ValuePattern::Hole(_) | ValuePattern::Triv(_) => {}
-            | ValuePattern::Var(definition) => env.values += [(definition, value)],
+            | ValuePattern::Var(definition) => {
+                // The checker makes up variables too, like one for each argument of a clause.
+                let name = self.pat_span(pattern);
+                if !name.is_dummy() {
+                    self.name_value(&value, name);
+                }
+                env.values += [(definition, value)];
+            }
             | ValuePattern::Named(Named(name, inner)) => {
                 let payload = self.open_named(pattern, name, inner, value, env)?;
                 self.bind(inner, payload, env)?;
@@ -311,7 +335,7 @@ impl StaticElaborator<'_, '_> {
                 let scope = self.current_scope();
                 let name = self.var_name(definition);
                 let (ir_pat, value) = self.named_variable(Some(name), Some(pattern), ty, scope);
-                env.values += [(definition, value)];
+                self.bind(pattern, value, env)?;
                 return Ok(ir_pat);
             }
             | ValuePattern::Named(Named(_, inner)) | ValuePattern::SCons(ConsN(_, inner)) => {

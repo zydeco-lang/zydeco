@@ -187,6 +187,8 @@ It exposes only caller-visible witnesses and returns opaque evidence when reduct
 [`StaticElaborator`](../../../../lang/statics/src/elaborate/static_values/mod.rs) stores an optional
 residual [`CoreProgram`](../../../../lang/ir/src/syntax.rs) in `StaticsArena::core`:
 an unapplied static library export can be checked without having a runtime representation of its own.
+`StaticsArena::core_facts` keeps what tools show: the type of every residual node and,
+for a variable that stands for one of the source, the place that binds it.
 Reification builds self-contained residual nodes into `CoreArena`, erasing static evidence,
 resolving projections and tags, memoizing repeated thunks by `(CompuId, Arc<EnvKey>)`,
 extracting partial source protocols in [protocol extraction](../../../../lang/statics/src/elaborate/protocols.rs),

@@ -189,6 +189,38 @@ end
 }
 
 #[test]
+fn residual_nodes_have_the_types_of_their_own_copy() {
+    let source = r#"
+let val later (A : VType) (value : A) : Thk (Ret A) = { ret value } in
+do number <- ! (later Int 1);
+do letter <- ! (later Char 'a');
+! exit 0
+"#;
+    let (statics, _) = SourceCase::checked_arena(source).unwrap();
+    let core = statics.core.as_ref().expect("checked sources are elaborated");
+    let types = &statics.core_facts;
+    // Both computations are copies of the same `ret value`.
+    let returned = core.compus.iter().filter_map(|(compu, node)| {
+        let ir::Computation::Ret(Return(value)) = node else { return None };
+        let ir::Value::Lit(literal) = &core.values[*value] else { return None };
+        let Fillable::Done(Type::App(App(_, result))) = &statics.types_pre[&types.compus[compu]]
+        else {
+            panic!("`ret` has a type of the form `Ret A`")
+        };
+        let primitive = |ty| match &statics.types_pre[ty] {
+            | Fillable::Done(Type::Primitive(PrimitiveTy(primitive))) => *primitive,
+            | other => panic!("expected a primitive type, found {other:?}"),
+        };
+        Some((literal.clone(), primitive(result), primitive(&types.values[*value])))
+    });
+    let (int, char) = (PrimitiveType::Integer(IntegerType::Int), PrimitiveType::Char);
+    assert_eq!(
+        returned.collect::<Vec<_>>(),
+        [(Literal::Integer(IntegerLiteral::Int(1)), int, int), (Literal::Char('a'), char, char),]
+    );
+}
+
+#[test]
 fn static_arguments_and_results_can_be_functions_and_packages() {
     let source = include_str!(
         "../../cases/static-elimination/static_arguments_and_results_can_be_functions_and_packages.zy"

@@ -236,6 +236,7 @@ impl StaticElaborator<'_, '_> {
         &mut self, span: Span, node: ir::ValuePattern, ty: TypeId,
     ) -> ir::VPatId {
         let id = self.core.vpats.alloc(node);
+        self.facts.vpats.insert_new(id, ty);
         let protocol = self.protocols.value(&self.tycker.statics, ty);
         self.core.pattern_protocols.insert_new(id, protocol);
         if !span.is_dummy() {
@@ -254,6 +255,7 @@ impl StaticElaborator<'_, '_> {
         &mut self, span: Span, node: ir::Value, ty: TypeId,
     ) -> ir::ValueId {
         let id = self.core.values.alloc(node);
+        self.facts.values.insert_new(id, ty);
         let protocol = self.protocols.value(&self.tycker.statics, ty);
         self.core.value_protocols.insert_new(id, protocol);
         if !span.is_dummy() {
@@ -268,6 +270,7 @@ impl StaticElaborator<'_, '_> {
         let span = self.term_span(source);
         let is_fix = matches!(node, ir::Computation::Fix { .. });
         let id = self.core.compus.alloc(node);
+        self.facts.compus.insert_new(id, ty);
         if let Some(codata) = codata {
             let protocol = self.protocols.codata(&self.tycker.statics, codata);
             self.core.compu_protocols.insert_new(id, protocol);
@@ -291,7 +294,8 @@ impl StaticElaborator<'_, '_> {
         &mut self, name: Option<VarName>, ty: TypeId, scope: usize,
     ) -> (ir::VarId, StaticValue) {
         let var = self.core.vars.alloc(name.unwrap_or_else(|| VarName::new("__static_value__")));
-        let source = ValueId::from_index(0);
+        // No value introduces a parameter, so its source is an identifier that no value has.
+        let source = ValueId::from_index(self.tycker.statics.values.len());
         let val = self.make_value(source, ty, scope, ValueForm::RuntimeVar(var));
         (var, val)
     }
@@ -309,8 +313,10 @@ impl StaticElaborator<'_, '_> {
         &mut self, bindings: Vec<CoreBinding>, mut tail: ir::ValueId,
     ) -> ir::ValueId {
         let tail_protocol = self.core.value_protocols.get(tail).cloned();
+        let ty = self.facts.values[tail];
         for CoreBinding { binder, bindee, span } in bindings.into_iter().rev() {
             let id = self.core.values.alloc(ir::Value::Let(Let { binder, bindee, tail }));
+            self.facts.values.insert_new(id, ty);
             if let Some(protocol) = &tail_protocol {
                 self.core.value_protocols.insert_new(id, protocol.clone());
             }
@@ -326,8 +332,10 @@ impl StaticElaborator<'_, '_> {
         &mut self, bindings: Vec<CoreBinding>, mut tail: ir::CompuId,
     ) -> ir::CompuId {
         let tail_protocol = self.core.compu_protocols.get(tail).cloned();
+        let ty = self.facts.compus[tail];
         for CoreBinding { binder, bindee, span } in bindings.into_iter().rev() {
             let id = self.core.compus.alloc(ir::Computation::Let(Let { binder, bindee, tail }));
+            self.facts.compus.insert_new(id, ty);
             if let Some(protocol) = &tail_protocol {
                 self.core.compu_protocols.insert_new(id, protocol.clone());
             }
@@ -365,16 +373,28 @@ impl StaticElaborator<'_, '_> {
     fn materialize_share(
         &mut self, share_id: ShareId, use_site: ValueId, use_ty: TypeId,
     ) -> Result<ir::ValueId> {
-        let (owner_scope, span, inner) = {
+        let (owner_scope, span, name, inner) = {
             let slot = &self.shares[share_id];
-            (slot.owner_scope, slot.span, slot.value.clone())
+            (slot.owner_scope, slot.span, slot.name, slot.value.clone())
         };
         let bindee = self.reify_unshared(&inner)?;
         let var = self.core.vars.alloc(VarName::new("__static_value__"));
-        let binder = self.alloc_core_vpat(Span::dummy(), ir::ValuePattern::Var(var), inner.0.ty);
-        self.scopes[owner_scope].bindings.push(CoreBinding { binder, bindee, span });
+        self.bind_residual(owner_scope, var, name, bindee, inner.0.ty, span);
         self.shares[share_id].materialized = Some(var);
         Ok(self.alloc_core_value(use_site, ir::Value::Var(var), use_ty))
+    }
+
+    /// Bind a value in front of a scope.
+    fn bind_residual(
+        &mut self, scope: usize, var: ir::VarId, name: Option<Span>, bindee: ir::ValueId,
+        ty: TypeId, span: Span,
+    ) {
+        if let Some(name) = name {
+            self.facts.vars.insert_new(var, name);
+        }
+        let name = name.unwrap_or_else(Span::dummy);
+        let binder = self.alloc_core_vpat(name, ir::ValuePattern::Var(var), ty);
+        self.scopes[scope].bindings.push(CoreBinding { binder, bindee, span });
     }
 
     fn reify_unshared(&mut self, value: &StaticValue) -> Result<ir::ValueId> {
@@ -400,7 +420,7 @@ impl StaticElaborator<'_, '_> {
                 return Ok(id.take().expect("unshared runtime term cannot be reified twice"));
             }
             | ValueForm::Thunk { body, env } => {
-                return self.reify_thunk(value.0.source, value.0.ty, *body, env);
+                return self.reify_thunk(value, *body, env);
             }
             | ValueForm::Product(fields) => {
                 let arity = self.product_arity(value.0.ty)?;
@@ -429,8 +449,9 @@ impl StaticElaborator<'_, '_> {
     }
 
     fn reify_thunk(
-        &mut self, source: ValueId, ty: TypeId, body: CompuId, env: &Environment,
+        &mut self, value: &StaticValue, body: CompuId, env: &Environment,
     ) -> Result<ir::ValueId> {
+        let (source, ty) = (value.0.source, value.0.ty);
         let env_key = self.thunk_env_key(body, env);
         let key = (body, env_key);
         if let Some(&var) = self.memoized_thunks.get(&key) {
@@ -444,9 +465,8 @@ impl StaticElaborator<'_, '_> {
         let compu = compu?;
         let thunk_id = self.alloc_core_value(source, ir::Value::Thunk(Thunk(compu)), ty);
         let var = self.core.vars.alloc(VarName::new("__thunk__"));
-        let binder = self.alloc_core_vpat(Span::dummy(), ir::ValuePattern::Var(var), ty);
-        let span = self.term_span(source);
-        self.scopes[target_scope].bindings.push(CoreBinding { binder, bindee: thunk_id, span });
+        let (name, span) = (self.thunk_names.get(&value.0.uid).copied(), self.term_span(source));
+        self.bind_residual(target_scope, var, name, thunk_id, ty, span);
         self.memoized_thunks.insert(key.clone(), var);
         self.scopes[target_scope].memo_keys.push(key);
         Ok(self.alloc_core_value(source, ir::Value::Var(var), ty))
@@ -522,6 +542,7 @@ impl StaticElaborator<'_, '_> {
             let share_id = self.shares.alloc(ShareSlot {
                 owner_scope,
                 span,
+                name: None,
                 value: inner.clone(),
                 materialized: None,
             });

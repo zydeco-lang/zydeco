@@ -264,8 +264,10 @@ impl<'a> Tycker<'a> {
     }
 
     pub fn elaborate_static_root(&mut self, root: TermAnnId) -> Result<()> {
-        let core = crate::elaborate::static_values::StaticElaborator::run(self, root)?;
+        let residual = crate::elaborate::static_values::StaticElaborator::run(self, root)?;
+        let (core, facts) = residual.unzip();
         self.statics.core = core.map(std::sync::Arc::new);
+        self.statics.core_facts = facts.map(std::sync::Arc::new).unwrap_or_default();
         Ok(())
     }
 

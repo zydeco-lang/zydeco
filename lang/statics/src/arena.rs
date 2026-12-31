@@ -745,6 +745,8 @@ pub struct StaticsArena {
     /// Shared executable residual program produced by static elaboration. Source
     /// annotations and original nodes remain available for static queries.
     pub core: Option<Arc<zydeco_ir::CoreProgram>>,
+    /// What the checker knows about the nodes and variables of [`Self::core`].
+    pub core_facts: Arc<crate::elaborate::static_values::CoreFacts>,
 
     /// kind arena before normalization
     pub kinds_pre: KindArena,

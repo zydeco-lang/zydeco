@@ -12,7 +12,7 @@ use crate::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use zydeco_foundation::{
-    dense::{DenseArena, DenseId},
+    dense::{DenseArena, DenseId, SecondaryMap},
     err::Report,
     prelude::ArenaAccess,
     span::Span,
@@ -21,6 +21,18 @@ use zydeco_ir::{
     CoreArena, CoreProgram, CoreRoot, DataId as IrDataId, ProductProjection, VCons as IrVCons,
     syntax as ir,
 };
+
+/// What the checker knows about a residual program, by the identifiers of that program. A node that
+/// static evaluation copied has the type of its own copy.
+#[derive(Clone, Debug, Default)]
+pub struct CoreFacts {
+    pub vpats: SecondaryMap<ir::VPatId, TypeId>,
+    pub values: SecondaryMap<ir::ValueId, TypeId>,
+    pub compus: SecondaryMap<ir::CompuId, TypeId>,
+    /// Where the source binds the variable behind a residual one. Variables that elaboration
+    /// invents have no such place.
+    pub vars: SecondaryMap<ir::VarId, Span>,
+}
 
 /// A static requirement that remains at an executable boundary.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -135,6 +147,8 @@ zydeco_foundation::define_idx! {
 struct ShareSlot {
     owner_scope: usize,
     span: Span,
+    /// Where the source first names the value.
+    name: Option<Span>,
     value: StaticValue,
     materialized: Option<ir::VarId>,
 }
@@ -252,6 +266,7 @@ struct MatchFailure<'a> {
 pub(crate) struct StaticElaborator<'a, 'db> {
     tycker: &'a mut Tycker<'db>,
     core: CoreArena,
+    facts: CoreFacts,
     protocols: crate::elaborate::protocols::SourceProtocols,
     data_map: FxHashMap<DataId, IrDataId>,
     types: FxHashMap<(TypeId, TypeAssignments), TypeId>,
@@ -261,6 +276,8 @@ pub(crate) struct StaticElaborator<'a, 'db> {
     thunk_free_defs: FxHashMap<CompuId, Arc<[DefId]>>,
     value_free_defs: FxHashMap<ValueId, Arc<[DefId]>>,
     memoized_thunks: FxHashMap<(CompuId, Arc<EnvKey>), ir::VarId>,
+    /// Where the source first names a thunk, by the identity of the value.
+    thunk_names: FxHashMap<u64, Span>,
     shares: DenseArena<ShareId, ShareSlot>,
     scopes: Vec<ScopeFrame>,
     free_vars: FxHashMap<DefId, ir::VarId>,
@@ -285,6 +302,7 @@ impl<'a, 'db> StaticElaborator<'a, 'db> {
         Self {
             tycker,
             core: CoreArena::default(),
+            facts: CoreFacts::default(),
             protocols: crate::elaborate::protocols::SourceProtocols::default(),
             data_map: FxHashMap::default(),
             types: FxHashMap::default(),
@@ -294,6 +312,7 @@ impl<'a, 'db> StaticElaborator<'a, 'db> {
             thunk_free_defs: FxHashMap::default(),
             value_free_defs: FxHashMap::default(),
             memoized_thunks: FxHashMap::default(),
+            thunk_names: FxHashMap::default(),
             shares: DenseArena::default(),
             scopes: Vec::new(),
             free_vars: FxHashMap::default(),
@@ -306,7 +325,9 @@ impl<'a, 'db> StaticElaborator<'a, 'db> {
         }
     }
 
-    pub(crate) fn run(tycker: &'a mut Tycker<'db>, root: TermAnnId) -> Result<Option<CoreProgram>> {
+    pub(crate) fn run(
+        tycker: &'a mut Tycker<'db>, root: TermAnnId,
+    ) -> Result<Option<(CoreProgram, CoreFacts)>> {
         let purpose = if matches!(root, TermAnnId::Value(..)) {
             Purpose::SelectExports
         } else {
@@ -323,12 +344,13 @@ impl<'a, 'db> StaticElaborator<'a, 'db> {
             TermAnnId::Compu(root, root_ty),
             Purpose::SelectExports,
         )?;
-        Ok(program.expect("computation root must yield a core program"))
+        let (program, _) = program.expect("computation root must yield a core program");
+        Ok(program)
     }
 
     fn run_with_purpose(
         tycker: &'a mut Tycker<'db>, root: TermAnnId, purpose: Purpose,
-    ) -> Result<Option<CoreProgram>> {
+    ) -> Result<Option<(CoreProgram, CoreFacts)>> {
         let mut evaluator = Self::with_purpose(tycker, purpose);
         let env = Environment::default();
         let root = match root {
@@ -355,7 +377,7 @@ impl<'a, 'db> StaticElaborator<'a, 'db> {
             }
         };
         evaluator.core.protocols = Arc::new(evaluator.protocols.graph);
-        Ok(Some(CoreProgram::new(evaluator.core, root)))
+        Ok(Some((CoreProgram::new(evaluator.core, root), evaluator.facts)))
     }
 
     pub(crate) fn inspect(
