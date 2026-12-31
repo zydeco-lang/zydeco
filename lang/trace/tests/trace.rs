@@ -316,7 +316,16 @@ in
             assert_eq!(symbols, [written[variable]].into(), "`{variable}` in program {program}");
         }
     }
-    // These variables are of the compiler's making, one for each read, and no later pass renews them.
+    // Nothing wrote the pattern that takes the captured variable, but the variable has one.
+    let last = trace.programs.len() - 1;
+    let captured = trace.history(last, trace.find(last, "icap"));
+    assert_eq!(captured, ["icap", "i", "i", "i", "i", "i : Int"]);
+}
+
+#[test]
+fn a_read_has_a_variable_of_its_own() {
+    // The compiler makes these variables, one for each read. A later pass may copy a read, but it
+    // does not make another variable of it.
     let read = r#"param (/OS; /memory_ops; /process) : @(import("lib/std/builtin.zy")) in
 let (/numeric) = @(import("lib/std/primitive/package.zy")) in
 let (/memory; /scalar) = memory_ops in
@@ -330,10 +339,33 @@ let read = scalar/int/load_le in
     assert_eq!(symbols.collect::<BTreeSet<_>>().len(), 2);
     let again = read.passes.iter().rfind(|(_, pass)| pass["name"] == "normalize").unwrap();
     assert_eq!(again.1["result"], "unchanged");
-    // Nothing wrote the pattern that takes the captured variable, but the variable has one.
-    let last = trace.programs.len() - 1;
-    let captured = trace.history(last, trace.find(last, "icap"));
-    assert_eq!(captured, ["icap", "i", "i", "i", "i", "i : Int"]);
+    // Only the second normalization finds this function small enough to copy.
+    let steps = (0..22).map(|at| format!("do x{} <- ret x{at}; ", at + 1)).collect::<String>();
+    let copied = format!(
+        r#"param (/OS; /memory_ops; /process) : @(import("lib/std/builtin.zy")) in
+let (/numeric) = @(import("lib/std/primitive/package.zy")) in
+let (/memory; /scalar) = memory_ops in
+let int = numeric/int in
+let read = scalar/int/load_le in
+! memory/allocate OS 8 8 process/exit {{ fn base =>
+  let fix loop (n : Int) : OS =
+    let ! get (x0 : Int) (then : Thk (Int -> OS)) : OS =
+      {steps}! read OS base {{ fn v => do sum <- ! int/add v x22; ! then sum }}
+    in
+    ! get n {{ fn a => ! get a {{ fn b => ! loop b }} }}
+  in
+  ! loop 0 }}"#
+    );
+    let copied = Trace::complete(&copied, &[]);
+    let reads = |program: usize| {
+        let names = copied.names(program).filter(|(name, _)| name == "__memory_read__");
+        names.map(|(_, symbol)| symbol).collect::<Vec<_>>()
+    };
+    // The read is unfolded in the first normalization, which makes the fourth program.
+    let (unfolded, last) = (reads(3), reads(copied.programs.len() - 1));
+    assert!(last.len() > unfolded.len());
+    let symbols = unfolded.into_iter().chain(last).collect::<BTreeSet<_>>();
+    assert_eq!(symbols.len(), 1);
 }
 
 fn with_numbers(body: &str) -> String {
@@ -499,7 +531,13 @@ do n <- ! start 9; ! process/exit n"#,
         &[("contify", "no-continuation", "down ! arg(n) :: •")],
     ),
     (CURRIED, &[("localize", "uncurried", "fix sum ! arg(10) ::")]),
-    (CURRIED_FUNCTION, &[("localize", "uncurried", "let __static_value__ = { • -> let arg(a)")]),
+    (
+        CURRIED_FUNCTION,
+        &[
+            ("normalize", "too-large", "__static_value__ ! arg(1) ::"),
+            ("localize", "uncurried", "let __static_value__ = { • -> let arg(a)"),
+        ],
+    ),
     (
         r#"
 let fix loop (i : Int) (then : Thk OS) : OS =
@@ -535,6 +573,28 @@ do one <- ! { fn (a : Int) => (comatch | .first => ret a | .second => ret 2 end 
     ),
     (
         r#"
+let Counter = codata | .up : Int -> Ret Int | .down : Int -> Ret Int end in
+let counter : Thk Counter = {
+  comatch | .up n => ! int/add n 1 | .down n => ! int/sub n 1 end
+} in
+do a <- ! counter .up 5; do b <- ! counter .down a; ! process/exit b"#,
+        &[("normalize", "destructor-selected", "cocase • | .up ->")],
+    ),
+    (
+        r#"
+let ! mix (a : Int) : Ret Int =
+  do b <- ! int/add a 1; do c <- ! int/mul b a; do d <- ! int/sub c b; do e <- ! int/add c a;
+  do f <- ! int/mul e d; do g <- ! int/sub f a; ! int/add g b
+in
+let ! twice (n : Int) : Ret Int = do m <- ! mix n; ! mix m in
+do a <- ! twice 1; do b <- ! twice a; ! process/exit b"#,
+        &[
+            ("normalize", "too-large", "__static_value__ ! arg(n) ::"),
+            ("normalize", "too-large", "__static_value__ ! arg(m) ::"),
+        ],
+    ),
+    (
+        r#"
 let fix count (n : Int) (total : Int) : OS =
   do step <- ! int/gt (Ret Int) n 5 { ret 2 } { ret 1 };
   do next <- ! int/sub n step; do more <- ! int/add total step;
@@ -556,6 +616,66 @@ let fix run (a : Int) (b : Int) (c : Int) : Ret Int =
 in
 do n <- ! run 5 0 1; ! process/exit n"#,
         &[("localize", "too-many-captures", "let __static_value__ = { • -> fix lower")],
+    ),
+    (
+        r#"
+let ! mix (a : Int) : Ret Int =
+  do b <- ! int/add a 1; do c <- ! int/mul b a; do d <- ! int/sub c b; do e <- ! int/add c a;
+  do f <- ! int/mul e d; do g <- ! int/sub f a; ! int/add g b
+in
+let ! wrap (x : Int) : Ret Int = ! mix x in
+let fix each (visit : Thk (Int -> Ret Int)) (n : Int) : Ret Int =
+  ! int/gt (Ret Int) n 9 { ret n } { do more <- ! visit n; ! each visit more }
+in
+do a <- ! wrap 1; do b <- ! wrap a; do c <- ! each wrap b; ! process/exit c"#,
+        &[("normalize", "kept-for-copies", "__static_value__ ! arg(x) :: •")],
+    ),
+    (
+        r#"
+let ! mix (a : Int) : Ret (Thk (Int -> Ret Int)) =
+  ret { fn b =>
+    do c <- ! int/add a b; do d <- ! int/mul c a; do e <- ! int/sub d b; do f <- ! int/mul e c;
+    do g <- ! int/add f d; do h <- ! int/sub g e; do i <- ! int/mul h f; ! int/sub i g }
+in
+let fix each (visit : Thk (Int -> Ret (Thk (Int -> Ret Int)))) (n : Int) : Ret Int =
+  ! int/gt (Ret Int) n 9 { ret n } { do rest <- ! visit n; do more <- ! rest 1; ! each visit more }
+in
+let fix all (visit : Thk (Int -> Ret Int)) (n : Int) : Ret Int =
+  ! int/gt (Ret Int) n 9 { ret n } { do more <- ! visit n; ! all visit more }
+in
+do one <- ! mix 1; do a <- ! all one 2; do b <- ! each mix a; ! process/exit b"#,
+        &[("normalize", "kept-for-copies", "__static_value___worker ! arg(a) :: arg(b) :: •")],
+    ),
+    (
+        r#"
+let fix loop (b : Int) : OS =
+  do c <- ! int/sub b 1;
+  ! { fn (a : Int) =>
+      let ! again (x : Int) : OS = ! loop a in
+      ! int/eq OS b 0 { ! again 1 } { ! again 2 } } c
+in
+! loop 5"#,
+        &[("normalize", "name-replaced", "a")],
+    ),
+    (
+        r#"
+let Box : VType = data | +Box : Int end in
+let Sum : VType = data | +Left : Int | +Right : Box * Int end in
+let fix eat (a : Box) (b : Box) : Ret Int =
+  match a | +Box(n) => ! int/gt (Ret Int) n 9 { ret n } { ! eat b a } end
+in
+let fix loop (n : Int) : Ret Int =
+  do sum <- (do m <- ! int/add n 1; ret +Right(+Box(m), n) : Ret Sum);
+  match sum
+  | +Left(x) => ret x
+  | +Right(box, rest) => do _ <- ! eat box box; ! loop rest
+  end
+in
+do n <- ! loop 0; ! process/exit n"#,
+        &[
+            ("normalize", "branch-selected", "case sum | Left(x)"),
+            ("normalize", "unused-binding", "case sum | Left(x)"),
+        ],
     ),
     (
         STREAM,

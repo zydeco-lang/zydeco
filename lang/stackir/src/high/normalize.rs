@@ -13,7 +13,10 @@ use super::{
     traverse::{Node, Traversal, Visitor},
     variables::Vars as _,
 };
-use crate::{SpsFragment, remark::Obstacle};
+use crate::{
+    SpsFragment,
+    remark::{Obstacle, Rule},
+};
 use derive_more::{AsMut, AsRef};
 use std::{collections::HashMap, convert::Infallible, rc::Rc};
 use zydeco_foundation::{fold::Explicit, pass::CompilerPass};
@@ -49,9 +52,12 @@ enum KnownValue {
     Triv,
     External(ExternalFunction),
     BuiltinBody(CompuId),
+    /// A closure with exactly one use, whose body moves to that use.
     Closure {
         body: CompuId,
         env: EnvId,
+        /// The variable that it is bound to, which others may stand for.
+        owner: DefId,
     },
     /// A small non-recursive closure or comatch eligible for multi-use inlining with freshened
     /// binders. `fallback` forwards surviving value-position uses to an existing output binding.
@@ -60,6 +66,9 @@ enum KnownValue {
         env: EnvId,
         fallback: Option<DefId>,
     },
+    /// A closure with several uses that is not copied to them, which only its calls ask for.
+    /// Everything else treats it as unknown.
+    LargeClosure,
     /// A procedure with exactly one call, whose body moves to that call.
     Procedure {
         body: CompuId,
@@ -179,6 +188,9 @@ struct Normalization {
     delayed_stacks: Vec<ScopedStack>,
     /// The site of the stack let behind each delayed frame, under the full fragment.
     frame_names: HashMap<StackId, crate::ir::TermId>,
+    /// The only use of each closure or procedure whose body stands there now, until it is known
+    /// whether the binding goes.
+    entered: HashMap<DefId, Option<crate::ir::TermId>>,
     /// Whether each delayed stack and every frame beneath it already freshens its binders.
     delayed_stacks_freshened: Vec<bool>,
     counts: InputCounts,
@@ -208,6 +220,7 @@ impl Normalization {
             envs,
             delayed_stacks: Vec::new(),
             frame_names: HashMap::new(),
+            entered: HashMap::new(),
             delayed_stacks_freshened: Vec::new(),
             counts,
             inlined_nodes_remaining,
@@ -361,7 +374,7 @@ impl Normalization {
     fn shared(&self, id: ValueId, env: EnvId) -> Rc<KnownValue> {
         let known = self.known(id, env);
         match known.as_ref() {
-            | KnownValue::Closure { body, env: closure_env } => {
+            | KnownValue::Closure { body, env: closure_env, .. } => {
                 let fallback = match self.source.inner.values[&id] {
                     | Value::Var(def) => Some(self.output_def(env, def)),
                     | _ => None,
@@ -401,7 +414,9 @@ impl Normalization {
             | Value::Var(def) => {
                 let (known, output) = self.lookup_binding(env, *def);
                 match known.as_ref() {
-                    | KnownValue::Unknown => Rc::new(KnownValue::Alias(output)),
+                    | KnownValue::Unknown | KnownValue::LargeClosure => {
+                        Rc::new(KnownValue::Alias(output))
+                    }
                     | KnownValue::SmallClosure { body, env: closure_env, fallback } => {
                         Rc::new(KnownValue::SmallClosure {
                             body: *body,
@@ -470,9 +485,10 @@ impl Normalization {
         match known.as_ref() {
             | KnownValue::Alias(alias) => Some(*alias),
             | KnownValue::SmallClosure { fallback: Some(alias), .. } => Some(*alias),
-            | KnownValue::Unknown | KnownValue::Product(_) | KnownValue::Constructor { .. } => {
-                Some(output)
-            }
+            | KnownValue::Unknown
+            | KnownValue::LargeClosure
+            | KnownValue::Product(_)
+            | KnownValue::Constructor { .. } => Some(output),
             | KnownValue::Literal(_) if self.value_uses(def) != 1 => Some(output),
             | _ => None,
         }
@@ -480,14 +496,14 @@ impl Normalization {
 
     fn binding_fact(&self, binder: VPatId, value: ScopedValue) -> Rc<KnownValue> {
         let known = self.known(value.node, value.env);
-        let single = matches!(self.source.inner.vpats[&binder], ValuePattern::Var(def)
-            if self.value_uses(def) == 1);
-        if single {
+        if let ValuePattern::Var(owner) = self.source.inner.vpats[&binder]
+            && self.value_uses(owner) == 1
+        {
             if matches!(known.as_ref(), KnownValue::Unknown)
                 && let Value::Ext(ValueExt::Closure(Closure { body, .. })) =
                     self.source.inner.values[&value.node]
             {
-                return Rc::new(KnownValue::Closure { body, env: value.env });
+                return Rc::new(KnownValue::Closure { body, env: value.env, owner });
             }
             if let Value::Ctor(Ctor(tag, payload_node)) = &self.source.inner.values[&value.node]
                 && matches!(self.source.inner.values[payload_node], Value::VCons(_))
@@ -504,7 +520,7 @@ impl Normalization {
             known
         } else {
             match known.as_ref() {
-                | KnownValue::Closure { body, env } => {
+                | KnownValue::Closure { body, env, .. } => {
                     let fallback = match self.source.inner.values[&value.node] {
                         | Value::Var(def) => Some(self.output_def(value.env, def)),
                         | _ => None,
@@ -518,14 +534,16 @@ impl Normalization {
                     }
                 }
                 | KnownValue::Unknown => {
-                    if let Value::Ext(ValueExt::Closure(Closure { body, .. })) =
+                    let Value::Ext(ValueExt::Closure(Closure { body, .. })) =
                         self.source.inner.values[&value.node]
-                        && inline::is_small_closure(&self.source.inner, body)
-                    {
-                        Rc::new(KnownValue::SmallClosure { body, env: value.env, fallback: None })
+                    else {
+                        return Rc::default();
+                    };
+                    Rc::new(if inline::is_small_closure(&self.source.inner, body) {
+                        KnownValue::SmallClosure { body, env: value.env, fallback: None }
                     } else {
-                        Rc::default()
-                    }
+                        KnownValue::LargeClosure
+                    })
                 }
                 | KnownValue::Constructor { tag, payload, alias_payload, .. } => {
                     Rc::new(KnownValue::Constructor {
@@ -582,7 +600,8 @@ impl Normalization {
                     self.arena.admin.remark(site, Obstacle::CapturesHostOrString);
                     return None;
                 }
-                | KnownValue::Alias(alias) => (Rc::new(KnownValue::Alias(*alias)), *alias),
+                | KnownValue::Alias(alias) => (Rc::new(KnownValue::Alias(*alias)), output),
+                | KnownValue::LargeClosure => (Rc::new(KnownValue::LargeClosure), output),
                 | KnownValue::Triv => (Rc::new(KnownValue::Triv), output),
                 | KnownValue::BuiltinBody(builtin) => {
                     (Rc::new(KnownValue::BuiltinBody(*builtin)), output)
@@ -598,7 +617,7 @@ impl Normalization {
                     }),
                     output,
                 ),
-                | KnownValue::Closure { body, env }
+                | KnownValue::Closure { body, env, .. }
                     if inline::is_small_closure(&self.source.inner, *body) =>
                 {
                     (
@@ -622,6 +641,9 @@ impl Normalization {
             bindings.insert(def, EnvBinding { known: sanitized, output });
         }
         self.inlined_nodes_remaining -= summary.cost;
+        if target != body {
+            self.arena.admin.remark(self.source.admin.term_site(body), Rule::DestructorSelected);
+        }
         let body_env = EnvId(self.envs.len());
         self.envs.push(Environment {
             parent: None,
@@ -660,6 +682,7 @@ impl Normalization {
                         work.extend(fields.iter().rev().cloned().map(Frame::Enter));
                     }
                     | KnownValue::Unknown
+                    | KnownValue::LargeClosure
                     | KnownValue::Literal(_)
                     | KnownValue::External(_)
                     | KnownValue::BuiltinBody(_)
@@ -835,15 +858,18 @@ impl Normalization {
     /// load must bind a distinct observation, including while older observations
     /// remain live across a later store and load. A load that only moves is still the same one.
     fn load_pattern(&mut self, result: VPatId, env: EnvId) -> (VPatId, EnvId) {
+        let read = VarName::new("__memory_read__");
         let renamings: HashMap<_, _> = result
             .vars(&self.source)
             .into_iter()
             .map(|original| {
-                // Every unfolded operation reads a value of its own.
-                let fresh = if self.envs[env.0].freshen {
-                    self.arena.admin.alloc_def(VarName::new("__memory_read__"))
-                } else {
+                let fresh = if !self.envs[env.0].freshen {
                     original
+                } else if self.arena.admin.def_name(&original) == read {
+                    self.arena.admin.alloc_like(original)
+                } else {
+                    // Every unfolded operation reads a value of its own.
+                    self.arena.admin.alloc_def(read)
                 };
                 (original, fresh)
             })
@@ -862,6 +888,15 @@ impl Normalization {
             result,
         );
         (pattern, env)
+    }
+
+    /// Explain why a body stands at the only use of these, now that their binding went or stayed.
+    fn settle(&mut self, bound: impl IntoIterator<Item = DefId>, rule: Rule) {
+        for def in bound {
+            if let Some(site) = self.entered.remove(&def) {
+                self.arena.admin.remark(site, rule);
+            }
+        }
     }
 
     fn delay_stack(&mut self, stack: ScopedStack) -> ScopedStackId {

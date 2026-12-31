@@ -47,6 +47,8 @@ pub enum Rule {
     ProcedureMoved,
     #[display("Small enough to copy to its call.")]
     ProcedureCopied,
+    #[display("What this calls runs right here, but stays for copies of this call.")]
+    KeptForCopies,
     #[display("The continuation is known, so the value goes straight to it.")]
     ReturnForwarded,
     #[display("The argument is known here.")]
